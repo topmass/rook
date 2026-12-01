@@ -395,6 +395,84 @@ def pi_session(path):
     return sid or Path(path).stem.rpartition("_")[2], name, cwd, messages
 
 
+PI_SLACK = 5  # Seconds between Rook's send record and Pi's record of the prompt, for rounding and file times.
+PI_TAIL = 1 << 20  # The end of a session file that a search for Rook's prompt reads, in bytes.
+# Pi retries a failed request by itself, and writes nothing until the retry ends. An error this quiet is its last.
+# ponytail: a guess at Pi's longest retry; a retry that streams longer is told as a failure first.
+PI_RETRY_SECONDS = 5 * 60
+
+
+def pi_lines(path, offset):
+    """(start, end, entry) of each whole line of a Pi session file from the line at or after byte offset. A line
+    still being written has no newline yet, and is left for the next read."""
+    with open(path, "rb") as lines:
+        if offset:
+            lines.seek(offset - 1)
+            offset += len(lines.readline()) - 1  # The rest of a line cut by the offset.
+        for line in lines:
+            if not line.endswith(b"\n"):
+                return
+            start, offset = offset, offset + len(line)
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                yield start, offset, entry
+
+
+def pi_turn(digest, at, place=None, root=PI_SESSIONS):
+    """Follow the Pi turn that Rook's prompt started, by the prompt's digest and send time. place is where the last
+    read stopped, {"path", "offset"}, or None to search the session files changed since the send. Return (place,
+    turn), or (None, None) when no single file holds the prompt. turn has stop None while it runs, else Pi's
+    stopReason, or "owner" when a newer prompt came first. Its id names the entry that ended it."""
+    if place is None:
+        found = []
+        for path in pi_files(root):
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            if info.st_mtime < at - PI_SLACK:
+                continue
+            mine = None  # The newest copy of the prompt, so a prompt sent twice ties to its last send.
+            for _, end, entry in pi_lines(path, max(0, info.st_size - PI_TAIL)):
+                message = entry.get("message") if entry.get("type") == "message" else None
+                if (isinstance(message, dict) and message.get("role") == "user"
+                        and isinstance(message.get("timestamp"), (int, float))
+                        and message["timestamp"] / 1000 >= at - PI_SLACK  # Pi's own time, in milliseconds.
+                        and hashlib.sha256(pi_text(message.get("content")).strip().encode()).hexdigest() == digest):
+                    mine = end
+            if mine is not None:
+                found.append({"path": str(path), "offset": mine})
+        if len(found) != 1:  # Not written yet, or the same prompt in two sessions at once: the screen decides.
+            return None, None
+        place = found[0]
+    path, offset, failed = place["path"], place["offset"], None
+    mtime = os.stat(path).st_mtime
+    for start, end, entry in pi_lines(path, offset):
+        message = entry.get("message") if entry.get("type") == "message" else None
+        role = message.get("role") if isinstance(message, dict) else None
+        stop = message.get("stopReason") if role == "assistant" else None
+        if role == "user":  # The owner typed in Pi. Rook's turn ends there, and the owner's own turn is not news.
+            return {"path": path, "offset": start}, {"stop": "owner", "id": entry.get("id"), "mtime": mtime}
+        if stop == "error":  # Pi may retry it: a later entry carries the turn on.
+            failed = (start, entry)
+            continue
+        failed = None
+        if stop and stop != "toolUse":
+            return ({"path": path, "offset": start},
+                    {"stop": stop, "id": entry.get("id"), "text": pi_text(message.get("content"))
+                     or message.get("errorMessage") or "", "mtime": mtime})
+        offset = end
+    if failed and time.time() - mtime > PI_RETRY_SECONDS:
+        message = failed[1]["message"]
+        return ({"path": path, "offset": failed[0]},
+                {"stop": "error", "id": failed[1].get("id"), "mtime": mtime,
+                 "text": message.get("errorMessage") or pi_text(message.get("content")) or ""})
+    return {"path": path, "offset": failed[0] if failed else offset}, {"stop": None, "mtime": mtime}
+
+
 def pi_files(root=PI_SESSIONS):
     """Pi's session files, newest first. A file deleted during the scan is left out."""
     found = []
