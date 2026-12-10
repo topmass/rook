@@ -953,7 +953,8 @@ class Stage:
         self._next_rank = 0  # The first row under the window that may still have room.
 
     def fitted(self, half_w):
-        """A cached copy of this stage narrowed to stay inside half_w logical px of Rook's centre (such as the rail)."""
+        """A cached copy of this stage narrowed to stay inside half_w logical px of Rook's centre (such as the rail).
+        The orbit keeps inside it at its widest, as it spreads for many threads (see count_scale)."""
         key = max(100, int(round(half_w)))
         if (found := self._fitted.get(key)) is not None:
             return found
@@ -962,8 +963,9 @@ class Stage:
         rings = tuple((min(r, limit), seats) for r, seats in self.rings) if self.rings else None
         rooms = tuple((most, min(room, limit)) for most, room in self.rooms) if self.rooms else None
         found = Stage(
-            rx=min(self.rx, limit), ry=min(self.ry, 56.0), cy=self.cy, size=self.size, name_scale=self.name_scale,
-            grain_rad=self.grain_rad, trace=self.trace, tilt=self.tilt, warp=self.warp, box=box, grains=self.grains,
+            rx=min(self.rx, limit / count_scale(math.inf)[1]), ry=self.ry, cy=self.cy, size=self.size,
+            name_scale=self.name_scale, grain_rad=self.grain_rad, trace=self.trace, tilt=self.tilt, warp=self.warp,
+            box=box, grains=self.grains,
             dim=self.dim, names=self.names, stands=self.stands, rings=rings, hint=self.hint,
             name_room=min(self.name_room, limit), rooms=rooms, arc=self.arc, base=self.base)
         self._fitted[key] = found
@@ -1141,6 +1143,13 @@ CRESCENT = Stage(rx=272.0, ry=62.0, cy=20.0, size=15.0, name_scale=1.0, grain_ra
 ORRERY = Stage(rx=250.0, ry=66.0, cy=24.0, size=15.0, name_scale=1.0, grain_rad=1.12, trace=TRACE, grains=160,
                warp=-0.22, box=(370.0, -120.0, 303.0), hint=HINT_BOX)
 MAIN_ORBITS = (CRESCENT, ORRERY)
+# The Panel (the right-edge rail): the orrery always out about the docked loop, fitted to the rail's half width with
+# fitted(). Its box is the docked window grown down to the hero's status line: 112 px above the loop (the window's
+# top less a margin) and 196 below it. As the orrery's, its far side passes behind the loop and its front swings down
+# through the hero with names under it, the detail line's room below. It is the orrery's own (base), so it opens on
+# the same ripple, hides names behind the loop and draws no landed lines.
+PANEL = Stage(rx=250.0, ry=70.0, cy=24.0, size=13.0, name_scale=0.9, grain_rad=1.12, trace=TRACE, grains=160,
+              warp=-0.22, box=(370.0, -112.0, 196.0), hint=HINT_BOX, base=ORRERY)
 EDGE_U = 0.035  # A crescent's ends: a planet dissolves over this share of the round as it leaves, and forms as it comes.
 HOVER_LIFT = 0.16  # On a main overlay orbit a hovered planet rises toward you by this share of its size,
 HOVER_DIM = 0.45  # the others dim by this share, and the orbit eases to a stop while the pointer rests on it.
