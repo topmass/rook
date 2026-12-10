@@ -12148,7 +12148,7 @@ def _rail_feed(state, flights=()):
 
 
 def _rail_link(value):
-    return isinstance(value, str) and value.startswith(("https://", "http://"))
+    return isinstance(value, str) and value.lower().startswith(("https://", "http://"))
 
 
 def _rail_span(text, tone):
@@ -12829,6 +12829,8 @@ class Overlay(Gtk.Application):
 
     def _rail_prs_updated(self):
         """The pull request poller has new rows (an idle call on the main thread): lay the lists out again."""
+        if not getattr(self, "rail_open", False) or getattr(self, "quitting", False) or self.rail_win is None:
+            return False
         self._rail_read()
         return False
 
@@ -12902,7 +12904,9 @@ class Overlay(Gtk.Application):
             parts.append(_rail_span(badge, {"passing": "pass", "running": "run", "failing": "fail"}[checks]))
         if tag:
             parts.append(_rail_span(tag, {"approved": "pass", "changes": "fail", "review": "draft"}.get(tag, tone)))
-        return self._rail_row(str(pr.get("title") or ""), "  ·  ".join(parts), pr.get("url"), tone=tone, below=True,
+        url = pr.get("url")
+        link = url if _rail_link(url) else None
+        return self._rail_row(str(pr.get("title") or ""), "  ·  ".join(parts), link, tone=tone, below=True,
                               markup=True)
 
     def _rail_row(self, text, note, link=None, opens=None, tone=None, below=False, markup=False):
@@ -18287,6 +18291,19 @@ def _check_rail_lists(ov, gtk, Fake):
             Fake.made.clear()
             ov._rail_read()
             assert not Fake.made
+            # Unsafe or empty PR URLs never become clickable buttons; case-insensitive https links still open.
+            for bad in ("", "file:///etc/passwd", "javascript:alert(1)"):
+                row = ov._rail_pr_row({**pr(("acme", "demo", 10), "Bad URL"), "url": bad})
+                assert not isinstance(row, gtk.Button), (bad, type(row))
+            upper = ov._rail_pr_row({**pr(("acme", "demo", 11), "Upper URL"), "url": "HTTPS://github.com/acme/demo/pull/11"})
+            assert isinstance(upper, gtk.Button)
+            # Stale poller idle callbacks do nothing once the panel is closed, quitting, or has no window.
+            saved_open, saved_quit, saved_win = getattr(ov, "rail_open", False), getattr(ov, "quitting", False), ov.rail_win
+            for ro, q, w in ((False, False, saved_win), (True, True, saved_win), (True, False, None)):
+                ov.rail_open, ov.quitting, ov.rail_win, ov._rail_shown = ro, q, w, None
+                Fake.made.clear()
+                assert ov._rail_prs_updated() is False and not Fake.made
+            ov.rail_open, ov.quitting, ov.rail_win = saved_open, saved_quit, saved_win
             # Nothing waits on the owner: no NEEDS YOU at all. GitHub not signed in, with no pull request: one line.
             needs[0], ov._rail_shown = [], None
             poller.snap = {"status": "unauthenticated", "updated": 2.0, "prs": []}
