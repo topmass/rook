@@ -12242,9 +12242,10 @@ class Overlay(Gtk.Application):
         self._rail_timer = self._rail_pulse = self._rail_beat = self._rail_watch = 0
         self._rail_shown = None  # The lists the rail shows, so an unchanged read lays nothing out again.
         # The panel's fade (from, to, start, seconds) and its timer; the monitor its layer is set on; when it last
-        # mapped; and the scene the stream's push is on.
+        # mapped; the scene the stream's push is on; glide/remap timer ids, wake hold time, and recent close-remaps.
         self._rail_fading, self._rail_fade_id, self._rail_on, self._rail_mapped_at, self._rail_pushed = (
             None, 0, None, 0.0, None)
+        self._rail_glide_id, self._rail_remap_id, self._rail_wake_until, self._rail_remaps = 0, 0, 0.0, []
 
     # ---- window ----
     def do_activate(self):
@@ -12565,6 +12566,8 @@ class Overlay(Gtk.Application):
             return False
         self.rail_width, self._rail_monitor = _rail_width(width, monitor.get_geometry().width), monitor
         self._rail_connector = monitor.get_connector()
+        self._rail_cancel_remap()
+        self._rail_remaps = []
         if self.rail_win is None:
             self._build_rail()
         if self._rail_on is not monitor:  # gtk4-layer-shell remaps a mapped window it moves: only on a new monitor.
@@ -12591,6 +12594,7 @@ class Overlay(Gtk.Application):
         if not self.rail_open:
             return
         self._rail_preview("live")
+        self._rail_cancel_remap()
         self.rail_open, self._rail_monitor, self._rail_connector = False, None, None
         self._rail_sync_layout()
         LayerShell.set_exclusive_zone(self.rail_win, 0)
@@ -12607,7 +12611,10 @@ class Overlay(Gtk.Application):
         seconds with its grains streaming behind (_rail_push), then place it as usual. With no spot, no place yet, the
         companion stage, or a hidden window, place it now."""
         if spot is None or self.left is None or self.companion_stage is not None or not self.win.get_visible():
-            self._rail_glide = None
+            if getattr(self, "_rail_glide_id", 0):
+                GLib.source_remove(self._rail_glide_id)
+                self._rail_glide_id = 0
+            self._rail_glide, self._rail_wake_until = None, 0.0
             self._rail_push((0.0, 0.0))
             self._place("the rail opened" if self.rail_open else "the rail closed")
             return
@@ -12615,32 +12622,40 @@ class Overlay(Gtk.Application):
         if lift != self.scene.lift:  # The forms move to their new heights on their own springs as Rook glides.
             self.scene.lift = lift
             self.area.set_content_height(lift + ORB_H)
-        if self._rail_glide is None:
-            GLib.timeout_add(TICK_MS, self._rail_glide_step)
-        self._rail_glide = ((self.left, self.top), (left, top), time.monotonic(), seconds)
+        # Widen the drawing area to the column's full WIDTH (zero window resize or margin shift) so the stream wake
+        # never clips at ORB_W / 2 during the glide or its post-landing settle.
+        self.area.set_content_width(WIDTH)
+        now = time.monotonic()
+        self._rail_wake_until = now + seconds + 0.5
+        if not getattr(self, "_rail_glide_id", 0):
+            self._rail_glide_id = GLib.timeout_add(TICK_MS, self._rail_glide_step)
+        self._rail_glide = ((self.left, self.top), (left, top), now, seconds)
 
     def _rail_glide_step(self):
         if self._rail_glide is None:
+            self._rail_glide_id = 0
             self._rail_push((0.0, 0.0))  # Cut short (see _replace): no push left on the grains.
             return False
         start, end, t0, seconds = self._rail_glide
-        (x, y), done, push = _rail_glide_at(start, end, t0, time.monotonic(), seconds)
+        now = time.monotonic()
+        (x, y), done, push = _rail_glide_at(start, end, t0, now, seconds)
         self._move_window(x, y)
         self._rail_push(push)
         if not done:
             return True
-        self._rail_glide, self.home_xy = None, (x, y)
+        self._rail_glide, self._rail_glide_id, self.home_xy = None, 0, (x, y)
+        self._rail_wake_until = now + 0.5  # Hold WIDTH until the landing whip and trailing grains settle.
         self._place("Rook glided into the rail" if self.rail_open else "Rook glided home from the rail")
         return False
 
     def _rail_push(self, push):
         """The stream's push on the grains of the scene drawn now, and none left on a scene a preview swapped out. The
         companion stage pushes its own, and the listening helix glides as one piece (see CompanionStage.step)."""
-        was, self._rail_pushed = self._rail_pushed, None
+        was, self._rail_pushed = getattr(self, "_rail_pushed", None), None
         if was is not None:
             was.push = (0.0, 0.0)
-        scene = self.scene
-        if push == (0.0, 0.0) or self.companion_stage is not None or (
+        scene = getattr(self, "scene", None)
+        if push == (0.0, 0.0) or scene is None or getattr(self, "companion_stage", None) is not None or (
                 scene.state == "listening" or "helix" in (scene.form, scene.prev) or scene.helix_fade > 0.0):
             return
         scene.push, self._rail_pushed = push, scene
@@ -12670,8 +12685,14 @@ class Overlay(Gtk.Application):
             self.rail_win.set_visible(False)
         return False
 
+    def _rail_cancel_remap(self):
+        if getattr(self, "_rail_remap_id", 0):
+            GLib.source_remove(self._rail_remap_id)
+            self._rail_remap_id = 0
+
     def _rail_remap(self, why):
         """Give the open panel a new layer surface, on its live monitor, keeping its fade, and log why."""
+        self._rail_remap_id = 0
         if not self.rail_open or self.rail_win is None:
             return False
         live = self._rail_live_monitor()
@@ -12688,9 +12709,15 @@ class Overlay(Gtk.Application):
         return False
 
     def _rail_closing(self, _win):
-        """Hyprland closed the panel's surface (respect_close): keep the window, and map it again while open."""
-        if self.rail_open:
-            GLib.idle_add(self._rail_remap, "Hyprland closed its surface")
+        """Hyprland closed the panel's surface (respect_close): keep the window, and schedule one debounced remap while
+        open. Repeated closes in a short window cap out so _rail_tick's 3 s layer check handles persistent recovery."""
+        if self.rail_open and not getattr(self, "_rail_remap_id", 0):
+            now = time.monotonic()
+            remaps = [t for t in getattr(self, "_rail_remaps", ()) if now - t < 10.0]
+            self._rail_remaps = remaps
+            if len(remaps) < 3:
+                remaps.append(now)
+                self._rail_remap_id = GLib.timeout_add(300, self._rail_remap, "Hyprland closed its surface")
         return True
 
     def _rail_unmapped(self, _win):
@@ -12941,9 +12968,12 @@ class Overlay(Gtk.Application):
         return True
 
     def _rail_unserve(self):
-        watch, self._rail_watch = getattr(self, "_rail_watch", 0), 0
-        if watch:
-            GLib.source_remove(watch)
+        self._rail_cancel_remap()
+        for name in ("_rail_watch", "_rail_glide_id", "_rail_fade_id"):
+            source = getattr(self, name, 0)
+            setattr(self, name, 0)
+            if source:
+                GLib.source_remove(source)
         sock, self._rail_sock = getattr(self, "_rail_sock", None), None
         if sock is not None:
             sock.close()
@@ -12959,7 +12989,12 @@ class Overlay(Gtk.Application):
     def _replace(self, why):
         """Give the window a new layer surface on the monitor _place picks, and log why."""
         shown = self.win.get_visible()
-        self._rail_glide = None
+        if getattr(self, "_rail_glide_id", 0):
+            GLib.source_remove(self._rail_glide_id)
+            self._rail_glide_id = 0
+        self._rail_glide, self._rail_wake_until = None, 0.0
+        self._rail_push((0.0, 0.0))
+        self._rail_cancel_remap()
         self.win.set_visible(False)
         if getattr(self, "rail_open", False):
             live = self._rail_live_monitor()
@@ -15534,6 +15569,8 @@ class Overlay(Gtk.Application):
         else:
             guide = self.scene.guide_shown and self.scene.guide_shown[2]  # At home it may be wider than the loop.
             width = min(WIDTH, max(ORB_W, 2 * math.ceil(self.scene.guide_w / 2 + GUIDE_MARGIN))) if guide else ORB_W
+            if now < getattr(self, "_rail_wake_until", 0.0):
+                width = WIDTH  # Hold full column width until the glide wake and landing whip settle.
             grow = 0
             if self.scene.flights is not None and self.scene.flights.visible():
                 width = WIDTH  # The flights' orbit, inside the window the loop already has.
@@ -17880,16 +17917,19 @@ def _check_rail():
             ov._rail_connector = None
             ov._rail_timer = ov._rail_pulse = ov._rail_beat = ov._rail_watch = 0
             ov._rail_fading, ov._rail_fade_id, ov._rail_on, ov._rail_mapped_at, ov._rail_pushed = None, 0, None, 0.0, None
+            ov._rail_glide_id, ov._rail_remap_id, ov._rail_wake_until, ov._rail_remaps = 0, 0, 0.0, []
             card_end = [12]
             ov.card = types.SimpleNamespace(set_margin_end=lambda v: card_end.__setitem__(0, v))
             ov.companion_stage, ov._home_was, ov._buffer = None, None, b""
             ov.wow = ov.game_focused = False
             ov.companion_screen = None
-            visible, placed, moved, built = [False], [], [], []
+            visible, placed, moved, built, area_w = [False], [], [], [], [ORB_W]
             ov.win = types.SimpleNamespace(get_visible=lambda: visible[0], get_display=lambda: None)
             # Hyprland's home for Rook on this monitor, as _placement gives it.
             globals()["_placement"] = lambda *_a: (ov.monitor, 2190, 0, 196, 1440.0, 72, None, (0, 0, 5120, 1410))
-            ov.area = types.SimpleNamespace(set_content_height=lambda _h: None)
+            ov.area = types.SimpleNamespace(set_content_height=lambda _h: None,
+                                            set_content_width=lambda w: area_w.__setitem__(0, w),
+                                            get_content_width=lambda: area_w[0], get_content_height=lambda: 0)
             ov._spring_back = lambda: None
             ov._place = lambda why: placed.append((why, ov._rail_spot(ov.monitor)))
             ov._move_window = lambda x, y: moved.append((x, y))
@@ -18000,6 +18040,7 @@ def _check_rail():
                 assert ask({"action": "toggle"})["open"] is False and zones[-1] == 0 and ov.rail_win.shown[0]
                 assert ov._rail_fading[1] == 0.0  # The panel folds away, and hides once it has.
                 assert ov._rail_glide is not None and ov._rail_glide[:2] == ((4510, RAIL_TOP), (2190, 0))
+                assert area_w[0] == WIDTH, f"glide must widen area to WIDTH ({WIDTH}), got {area_w[0]}"
                 start, end, t0, seconds = ov._rail_glide
                 ov._rail_glide = (start, end, t0 - seconds / 2, seconds)
                 assert ov._rail_glide_step() is True and start[0] > moved[-1][0] > end[0]
@@ -18007,7 +18048,15 @@ def _check_rail():
                 ov._rail_glide = (start, end, t0 - seconds, seconds)
                 assert ov._rail_glide_step() is False and moved[-1] == end and ov.home_xy == end
                 assert placed[-1] == ("Rook glided home from the rail", None) and ov._rail_glide is None
-                assert real.push == (0.0, 0.0) and ov._rail_pushed is None
+                assert ov._rail_glide_id == 0 and real.push == (0.0, 0.0) and ov._rail_pushed is None
+                # After landing, _size_canvas holds WIDTH until _rail_wake_until passes, then shrinks to ORB_W.
+                ov._centred, ov._win_width, ov._widen_to, ov._dispatch_cx = True, WIDTH, None, None
+                ov.carry = ov.flight = None
+                ov.column = types.SimpleNamespace(set_size_request=lambda *_: None, get_width=lambda: WIDTH)
+                Overlay._size_canvas(ov, ov._rail_wake_until - 0.1)
+                assert area_w[0] == WIDTH, "landing settle must keep area at WIDTH"
+                Overlay._size_canvas(ov, ov._rail_wake_until + 0.1)
+                assert area_w[0] == ORB_W, f"area should return to ORB_W after settle, got {area_w[0]}"
                 fade_ends(ov)
                 assert not ov.rail_win.shown[0] and opacity[0] == 0.0
                 assert ask({"action": "status"})["open"] is False
@@ -18056,8 +18105,8 @@ def _check_rail_window():
         STYLE_PROVIDER_PRIORITY_APPLICATION=Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     names = ("init_for_window", "set_namespace", "set_layer", "set_keyboard_mode", "set_anchor", "set_respect_close")
     saved = {n: getattr(LayerShell, n, None) for n in names}
-    saved_gtk, saved_hypr, saved_idle = Gtk, _hypr_socket, GLib.idle_add
-    layer, idles = [], []
+    saved_gtk, saved_hypr = Gtk, _hypr_socket
+    layer = []
     try:
         for n in names:
             setattr(LayerShell, n, lambda *a, n=n: layer.append((n, *a[1:])))
@@ -18084,7 +18133,8 @@ def _check_rail_window():
             else:
                 setattr(LayerShell, n, fn)
 
-    # Hyprland closes the open panel's surface: close-request keeps the window and maps it again, full height.
+    # Hyprland closes the open panel's surface: close-request keeps the window and schedules one debounced remap,
+    # deduplicating rapid closes and capping bursts so a failing output cannot busy-loop.
     shown, sizes, logged = [True], [], []
     mon = types.SimpleNamespace(get_connector=lambda: "DP-1", is_valid=lambda: True)
     ov.rail_win = types.SimpleNamespace(set_visible=lambda v: (shown.__setitem__(0, v), logged.append(v)),
@@ -18093,14 +18143,24 @@ def _check_rail_window():
     ov.rail_body = types.SimpleNamespace(set_size_request=lambda *_: None)
     ov.rail_foot = types.SimpleNamespace(set_label=lambda _t: None)
     ov.rail_open, ov.rail_width, ov._rail_monitor, ov._rail_on, ov._rail_mapped_at = True, 360, mon, mon, 0.0
+    ov._rail_remap_id, ov._rail_remaps = 0, []
     ov._rail_beat, ov._rail_read, ov._rail_status_line = RAIL_FEED_SECONDS - 1, lambda: None, lambda: None
-    saved_zone = LayerShell.set_exclusive_zone
+    saved_zone, saved_timeout = LayerShell.set_exclusive_zone, GLib.timeout_add
+    timeouts = []
     LayerShell.set_exclusive_zone = lambda *_: None
-    GLib.idle_add = lambda fn, *a: idles.append((fn, a)) or 9
+    GLib.timeout_add = lambda ms, fn, *a: timeouts.append((ms, fn, a)) or len(timeouts)
     try:
-        assert Overlay._rail_closing(ov, None) is True and len(idles) == 1
-        fn, args = idles.pop()
-        assert fn(*args) is False and logged == [False, True] and shown[0] and sizes == [(360, 0)]
+        assert Overlay._rail_closing(ov, None) is True and len(timeouts) == 1 and timeouts[0][0] == 300
+        assert Overlay._rail_closing(ov, None) is True and len(timeouts) == 1  # Deduplicated while pending.
+        _, fn, args = timeouts.pop()
+        assert fn(*args) is False and ov._rail_remap_id == 0 and logged == [False, True] and shown[0] and sizes == [(360, 0)]
+        # Burst of repeated closes caps at 3 remaps in 10 s instead of busy-looping.
+        for _ in range(5):
+            assert Overlay._rail_closing(ov, None) is True
+            if timeouts:
+                _, fn, args = timeouts.pop()
+                assert fn(*args) is False
+        assert len(ov._rail_remaps) == 3 and not timeouts
         # The layer check: the open panel mapped long enough, with no rook-rail layer in Hyprland's list, is off.
         listed = {"DP-1": {"levels": {"2": [{"namespace": "rook-overlay"}]}}}
         globals()["_hypr_socket"] = lambda _r, raw=False: listed
@@ -18113,11 +18173,11 @@ def _check_rail_window():
         listed["DP-1"]["levels"]["2"].pop()
         ov._rail_mapped_at = time.monotonic()
         assert Overlay._off_screen(ov, rail=True) is False  # Within the map grace.
-        ov._rail_mapped_at, ov.rail_open = 0.0, False
-        assert Overlay._off_screen(ov, rail=True) is False and Overlay._rail_closing(ov, None) is True and not idles
+        ov._rail_mapped_at, ov.rail_open, ov._rail_remaps = 0.0, False, []
+        assert Overlay._off_screen(ov, rail=True) is False and Overlay._rail_closing(ov, None) is True and not timeouts
     finally:
         LayerShell.set_exclusive_zone = saved_zone
-        globals()["_hypr_socket"], GLib.idle_add = saved_hypr, saved_idle
+        globals()["_hypr_socket"], GLib.timeout_add = saved_hypr, saved_timeout
 
     # relay.py panel, and rail as its old name, against a stand-in overlay on a scratch socket.
     import select
