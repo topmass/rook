@@ -5234,7 +5234,7 @@ class FlightsState:
     around everything else. Hidden, they cost nothing per frame: events still apply, at once and unseen. No GTK: the
     overlay, the captures and the checks drive it the same way."""
 
-    def __init__(self, view="hover", staged=False):
+    def __init__(self, view="hover", staged=False, rail_half=None):
         self.view = view
         self.flock = None  # The Familiars of the stage in use: made on first use, and again when the stage changes.
         self.staged = staged  # On the companion stage.
@@ -5256,7 +5256,7 @@ class FlightsState:
         self.fan_k = 0.0  # How far a send on the main overlay holds the view (its names give way to the fan's).
         self._geometry = {}
         self._widths = {}  # Ink widths for the model's measures (see width).
-        self.rail_half = None  # Half the docked rail's width when Rook lives in the rail; None on the desktop.
+        self.rail_half = rail_half  # Half the docked rail's width when Rook lives in the rail; None on the desktop.
 
     # ---- the model ----
     def _ride(self, scene, now, dt, fan):
@@ -5830,6 +5830,7 @@ class Scene:
         self.flights_staged = False  # On the companion stage: set by the window.
         self.flights_hidden = False  # The overlay is hiding (dark, or a game without the game mode): set by the window.
         self.flights_panel = False  # The answer panel is open or opening, which flights give way to: set by the window.
+        self.rail_half = None  # Half the docked rail's width while docked, passed to FlightsState when lazily created.
         # The media viewer's act, while it shows (see Portal), and how far its look has taken over the swarm's.
         self.view = None
         self.view_mix = 0.0
@@ -6555,7 +6556,7 @@ class Scene:
         if (isinstance(msg.get("flights"), list) and self.flights_view != "off" and not self.flights_faulted
                 and (msg["flights"] or self.flights)):
             if self.flights is None:  # Made only once a thread is in flight: until then flights cost nothing.
-                self.flights = FlightsState(self.flights_view, self.flights_staged)
+                self.flights = FlightsState(self.flights_view, self.flights_staged, self.rail_half)
             try:  # A fault turns flights off; the rest of this message still applies.
                 self.flights.apply(msg["flights"], now, self)
             except Exception as error:
@@ -8418,7 +8419,7 @@ class Scene:
             sprite, sw, sh = self._label_sprite(cr, "READ MORE")
             bx, by, bw, bh = self.caption_box
             # Under the lines; on the companion stage's foot line (centred there), beside the line's end.
-            beside = CAPTION_COLUMN is not None and not want
+            beside = CAPTION_LEFT and not want
             mx, my = (bx + bw + READ_MORE_GAP, by + bh / 2) if beside else (bx + bw / 2, by + bh + READ_MORE_GAP)
             if PALETTE["label_plate"]:
                 ix, iy, iw, ih = self._label_ink(cr, "READ MORE")
@@ -12507,13 +12508,15 @@ class Overlay(Gtk.Application):
                 for scene in (getattr(self, "scene", None), getattr(self, "_rail_live", None)):
                     if scene is not None:
                         scene.refont()
-        if (card := getattr(self, "card", None)) is not None and getattr(self, "companion_stage", None) is None:
+        if (card := getattr(self, "card", None)) is not None:
             shift = max(0, round(CARD_W / 2 - self.rail_width / 2 + 12)) if docked else 0
             card.set_margin_end(12 + 2 * shift)
         half = self.rail_width / 2.0 if docked else None
         for scene in (getattr(self, "scene", None), getattr(self, "_rail_live", None)):
-            if scene is not None and scene.flights is not None:
-                scene.flights.rail_half = half
+            if scene is not None:
+                scene.rail_half = half
+                if scene.flights is not None:
+                    scene.flights.rail_half = half
 
     def _rail_spot(self, monitor, elsewhere=False):
         """Docked: Rook's (monitor, left, top, lift, rest pad), its presence at the centre of the open rail's top, on
@@ -12610,7 +12613,7 @@ class Overlay(Gtk.Application):
         if self._rail_live is None:
             self._spring_back()  # The real grains back from the chip before their scene steps aside.
             live, preview = self.scene, Scene(now)
-            for name in ("lift", "rest_pad", "monitor_width", "spring_back", "game_origin", "game_scale"):
+            for name in ("lift", "rest_pad", "monitor_width", "spring_back", "game_origin", "game_scale", "rail_half"):
                 setattr(preview, name, getattr(live, name))
             if live.pack_name != preview.pack_name:
                 preview.set_pack(live.pack_name, now)
@@ -12845,6 +12848,9 @@ class Overlay(Gtk.Application):
     # window is mapped and nothing shows. Only a new surface on a live monitor brings Rook back.
     def _replace(self, why):
         """Give the window a new layer surface on the monitor _place picks, and log why."""
+        shown = self.win.get_visible()
+        self._rail_glide = None
+        self.win.set_visible(False)
         if getattr(self, "rail_open", False):
             live = self._rail_live_monitor()
             if live is None:
@@ -12859,8 +12865,6 @@ class Overlay(Gtk.Application):
                 self.rail_foot.set_label(f"rook · rail · {self.rail_width}px")
                 self.rail_win.set_visible(True)
                 self._rail_sync_layout()
-        shown = self.win.get_visible()
-        self.win.set_visible(False)
         if self.scene.flights is not None:
             self.scene.flights.clear_hover()
         self._place(f"placed again: {why}")
@@ -14207,7 +14211,7 @@ class Overlay(Gtk.Application):
             return False
         if (pin := self._pinned()) and self._focus_name != pin["name"]:
             return False  # Rook lives on its companion screen: focus elsewhere never moves or regathers it.
-        if (rail_mon := self._rail_pinned()) and self._focus_name != rail_mon:
+        if not pin and (rail_mon := self._rail_pinned()) and self._focus_name != rail_mon:
             return False  # Rook is docked in the rail: focus elsewhere never moves or regathers it.
         if self.scene.is_home(now, self._held()):
             self._place(f"at rest, {self._focus_why}")
@@ -17776,22 +17780,34 @@ def _check_rail():
                 assert ask({"action": "open", "width": 360})["width"] == 360
                 assert CAPTION_COLUMN == 324 and card_end[0] == 12 + 2 * round(CARD_W / 2 - 180 + 12)
                 assert real.flights._stage(True).rx <= 152.0 and real.flights._stage(False, True).rx <= 152.0
+                # ALWAYS.fitted solves cleanly for n=1..20 across every rail width (280..480) without ValueError.
+                for rw in (280, 360, 480):
+                    st = familiars.ALWAYS.fitted(rw / 2.0)
+                    for count in (1, 4, 12, 20):
+                        st.use(count)
+                        assert st.seat(count - 1) is not None
                 # Multi-monitor focus on another screen never pulls or regathers Rook while docked in the rail.
                 ov._focus_name, ov._focus_why, ov._focus_move = "eDP-1", "test", None
                 regathered = []
                 ov._regather = lambda why: regathered.append(why)
                 assert ov._follow_focus() is False and not regathered
-                # Monitor sleep/disconnect: an invalid rail monitor closes the rail cleanly on _replace.
+                # Monitor sleep/disconnect: _replace clears glide, closes the rail and runs _place on a live monitor.
+                visible[0] = True
+                ov.win = types.SimpleNamespace(get_visible=lambda: visible[0],
+                                               set_visible=lambda v: visible.__setitem__(0, v), get_display=lambda: None)
                 dead = _Mon("DP-1", 5120)
                 dead.is_valid = lambda: False
                 ov._rail_monitor = dead
-                assert ov._rail_live_monitor() is None and ov._rail_spot(ov.monitor) is None
-                ov._rail_monitor = ov.monitor
+                placed.clear()
+                ov._replace("monitor slept")
+                assert not ov.rail_open and ov._rail_glide is None and placed and placed[-1][0].startswith("placed again")
+                visible[0] = False
                 assert ask({"action": "open", "width": 9999})["width"] == 480
                 assert ask({"action": "demo", "mode": "think"})["demo"] == "think"
                 assert ov.scene is not real and ov.scene.state == "thinking" and real.state == "ready"
                 assert ask({"action": "demo", "mode": "orrery"})["demo"] == "orrery"
                 assert ov.scene.flights is not flights and real.flights is flights and flights.known == known
+                assert ov.scene.flights.rail_half == 240.0 and ov.scene.flights._stage(False).box[0] <= 240.0
                 assert ask({"action": "demo", "mode": "bogus"})["ok"] is False and ov.rail_demo == "orrery"
                 assert ask({"action": "jump"})["ok"] is False
                 # Rook speaks while a preview shows: the real scene is back before the message reaches it.

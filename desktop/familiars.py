@@ -960,12 +960,12 @@ class Stage:
         limit = max(72.0, float(key) - 28.0)
         box = (min(self.box[0], float(key)), self.box[1], self.box[2]) if self.box else None
         rings = tuple((min(r, limit), seats) for r, seats in self.rings) if self.rings else None
-        rooms = tuple((most, min(room, max(72.0, float(key) - 16.0))) for most, room in self.rooms) if self.rooms else None
+        rooms = tuple((most, min(room, limit)) for most, room in self.rooms) if self.rooms else None
         found = Stage(
             rx=min(self.rx, limit), ry=min(self.ry, 56.0), cy=self.cy, size=self.size, name_scale=self.name_scale,
             grain_rad=self.grain_rad, trace=self.trace, tilt=self.tilt, warp=self.warp, box=box, grains=self.grains,
             dim=self.dim, names=self.names, stands=self.stands, rings=rings, hint=self.hint,
-            name_room=min(self.name_room, max(72.0, float(key) - 16.0)), rooms=rooms, arc=self.arc, base=self.base)
+            name_room=min(self.name_room, limit), rooms=rooms, arc=self.arc, base=self.base)
         self._fitted[key] = found
         return found
 
