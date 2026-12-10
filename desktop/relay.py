@@ -3770,10 +3770,11 @@ def reload_overlay_command(argv):
 
 
 def rail_command(argv):
-    """relay.py rail: open, close or toggle Rook's rail on the right edge, preview a form in it, or say how it stands.
-    It talks to the overlay's own socket, never to Rook, so it works while Rook is busy."""
+    """relay.py panel (and its old name, relay.py rail): open, close or toggle Rook's panel on the right edge,
+    preview a form in it, or say how it stands. It talks to the overlay's own socket, never to Rook, so it works while
+    Rook is busy."""
     demos = ("live", "rest", "listen", "think", "speak", "orrery")  # overlay.RAIL_DEMOS
-    usage = f"Usage: relay.py rail [open|close|toggle|status|demo {'|'.join(demos)}] [--width N]"
+    usage = f"Usage: relay.py panel [open|close|toggle|status|demo {'|'.join(demos)}] [--width N]"
     argv, width = list(argv), None
     if "--width" in argv:
         at = argv.index("--width")
@@ -3799,15 +3800,15 @@ def rail_command(argv):
             with sock.makefile(encoding="utf-8") as answer:
                 reply = json.loads(answer.readline() or "null")
     except (OSError, ValueError):
-        sys.exit(f"The overlay is not running, or is older than the rail: nothing answers at {path}.")
+        sys.exit(f"The overlay is not running, or is older than the panel: nothing answers at {path}.")
     if not isinstance(reply, dict) or not reply.get("ok"):
         sys.exit((reply or {}).get("error") if isinstance(reply, dict) else "The overlay gave no answer.")
     if not reply.get("open"):
-        print("The rail is closed.")
+        print("The panel is closed.")
         return
     where = f" on {reply['monitor']}" if reply.get("monitor") else ""
     demo = f", previewing {reply['demo']}" if reply.get("demo") else ""
-    print(f"The rail is open, {reply.get('width')} px wide{where}{demo}.")
+    print(f"The panel is open, {reply.get('width')} px wide{where}{demo}.")
 
 
 def record_send(write, *args, **kwargs):
@@ -4176,7 +4177,7 @@ def main():
         return
     if sys.argv[1:] == ["refresh"]:
         return refresh_command()
-    if len(sys.argv) >= 2 and sys.argv[1] == "rail":
+    if len(sys.argv) >= 2 and sys.argv[1] in ("panel", "rail"):
         return rail_command(sys.argv[2:])
     if len(sys.argv) >= 3 and sys.argv[1:3] == ["reload", "overlay"]:
         return reload_overlay_command(sys.argv[3:])
