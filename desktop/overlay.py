@@ -5256,6 +5256,7 @@ class FlightsState:
         self.fan_k = 0.0  # How far a send on the main overlay holds the view (its names give way to the fan's).
         self._geometry = {}
         self._widths = {}  # Ink widths for the model's measures (see width).
+        self.rail_half = None  # Half the docked rail's width when Rook lives in the rail; None on the desktop.
 
     # ---- the model ----
     def _ride(self, scene, now, dt, fan):
@@ -5279,9 +5280,9 @@ class FlightsState:
         (away), else the crescent while hovered or sending, or the always view's ring seats."""
         if self.staged:
             return familiars.COMPANION
-        if away:
-            return familiars.ORRERY
-        return familiars.ALWAYS if self.view == "always" and not hovered else familiars.CRESCENT
+        stage = familiars.ORRERY if away else (
+            familiars.ALWAYS if self.view == "always" and not hovered else familiars.CRESCENT)
+        return stage.fitted(self.rail_half) if self.rail_half else stage
 
     def _flock(self, stage=None):
         if self.flock is None:
@@ -12213,7 +12214,8 @@ class Overlay(Gtk.Application):
         # showing and the live scene it stands in for, its socket, and its timers.
         self.rail_win, self.rail_open, self.rail_width = None, False, RAIL_WIDTH
         self._rail_glide = self.rail_demo = self._rail_live = self._rail_sock = self._rail_monitor = None
-        self._rail_timer = self._rail_pulse = self._rail_beat = 0
+        self._rail_connector = None
+        self._rail_timer = self._rail_pulse = self._rail_beat = self._rail_watch = 0
         self._rail_shown = None  # The lists the rail shows, so an unchanged read lays nothing out again.
 
     # ---- window ----
@@ -12472,12 +12474,55 @@ class Overlay(Gtk.Application):
             GLib.idle_add(self._surface_up, why)  # After a failure, each placement tries the surface again.
 
     # ---- the rail ----
+    def _rail_pinned(self):
+        """The rail monitor's connector name while Rook is docked there (not in a game or on a companion screen)."""
+        if (getattr(self, "rail_open", False) and not getattr(self, "in_game", False)
+                and getattr(self, "companion_stage", None) is None):
+            return getattr(self, "_rail_connector", None)
+        return None
+
+    def _rail_live_monitor(self):
+        """The rail's live Gdk.Monitor, rebinding by connector after sleep or wake, or None when it is gone."""
+        mon = getattr(self, "_rail_monitor", None)
+        if mon is not None and (not hasattr(mon, "is_valid") or mon.is_valid()):
+            return mon
+        connector = getattr(self, "_rail_connector", None)
+        display = self.win.get_display() if getattr(self, "win", None) is not None else None
+        if connector and display is not None:
+            for item in display.get_monitors():
+                if (not hasattr(item, "is_valid") or item.is_valid()) and item.get_connector() == connector:
+                    self._rail_monitor = item
+                    return item
+        self._rail_monitor = None
+        return None
+
+    def _rail_sync_layout(self):
+        """Fit captions, permission cards and flights inside the docked rail, or restore normal desktop bounds."""
+        global CAPTION_COLUMN
+        docked = getattr(self, "rail_open", False) and getattr(self, "companion_stage", None) is None
+        if getattr(self, "companion_stage", None) is None:
+            column = max(200, self.rail_width - 36) if docked else None
+            if column != CAPTION_COLUMN:
+                CAPTION_COLUMN = column
+                for scene in (getattr(self, "scene", None), getattr(self, "_rail_live", None)):
+                    if scene is not None:
+                        scene.refont()
+        if (card := getattr(self, "card", None)) is not None and getattr(self, "companion_stage", None) is None:
+            shift = max(0, round(CARD_W / 2 - self.rail_width / 2 + 12)) if docked else 0
+            card.set_margin_end(12 + 2 * shift)
+        half = self.rail_width / 2.0 if docked else None
+        for scene in (getattr(self, "scene", None), getattr(self, "_rail_live", None)):
+            if scene is not None and scene.flights is not None:
+                scene.flights.rail_half = half
+
     def _rail_spot(self, monitor, elsewhere=False):
         """Docked: Rook's (monitor, left, top, lift, rest pad), its presence at the centre of the open rail's top, on
         the rail's monitor. None while the rail is closed, or while Rook lives elsewhere (the companion screen or the
         game)."""
-        monitor = getattr(self, "_rail_monitor", None) or monitor
-        if not getattr(self, "rail_open", False) or elsewhere or monitor is None:
+        if not getattr(self, "rail_open", False) or elsewhere:
+            return None
+        monitor = self._rail_live_monitor()
+        if monitor is None:
             return None
         return (monitor, _rail_left(monitor.get_geometry().width, self.rail_width), RAIL_TOP, RAIL_LIFT,
                 RAIL_LIFT + ORB // 2)
@@ -12489,6 +12534,7 @@ class Overlay(Gtk.Application):
         if monitor is None:
             return False
         self.rail_width, self._rail_monitor = _rail_width(width, monitor.get_geometry().width), monitor
+        self._rail_connector = monitor.get_connector()
         if self.rail_win is None:
             self._build_rail()
         LayerShell.set_monitor(self.rail_win, monitor)
@@ -12497,6 +12543,7 @@ class Overlay(Gtk.Application):
         LayerShell.set_exclusive_zone(self.rail_win, self.rail_width)  # Hyprland moves the tiled windows aside.
         self.rail_win.set_visible(True)
         self.rail_open = True
+        self._rail_sync_layout()
         self.rail_foot.set_label(f"rook · rail · {self.rail_width}px")
         self._rail_shown = None
         self._rail_read()
@@ -12511,7 +12558,8 @@ class Overlay(Gtk.Application):
         if not self.rail_open:
             return
         self._rail_preview("live")
-        self.rail_open, self._rail_monitor = False, None
+        self.rail_open, self._rail_monitor, self._rail_connector = False, None, None
+        self._rail_sync_layout()
         LayerShell.set_exclusive_zone(self.rail_win, 0)
         self.rail_win.set_visible(False)
         if self._rail_timer:
@@ -12567,6 +12615,7 @@ class Overlay(Gtk.Application):
             if live.pack_name != preview.pack_name:
                 preview.set_pack(live.pack_name, now)
             self.scene, self._rail_live = preview, live
+            self._rail_sync_layout()
         self.rail_demo = mode
         flights = {"flights_view": "always", "flights": RAIL_DEMO_FLIGHTS} if mode == "orrery" else {"flights": []}
         self.scene.handle({"state": {"rest": "ready", "listen": "listening", "think": "thinking", "speak": "speaking",
@@ -12702,9 +12751,9 @@ class Overlay(Gtk.Application):
         self.rail_win, self.rail_body = win, body
 
     def _rail_status(self):
-        monitor = getattr(self, "_rail_monitor", None) or self.monitor
-        return {"ok": True, "open": self.rail_open, "width": self.rail_width,
-                "monitor": monitor.get_connector() if monitor is not None else None, "demo": self.rail_demo}
+        name = getattr(self, "_rail_connector", None) or (
+            self.monitor.get_connector() if self.monitor is not None else None)
+        return {"ok": True, "open": self.rail_open, "width": self.rail_width, "monitor": name, "demo": self.rail_demo}
 
     def _rail_do(self, msg):
         """One command from relay.py rail (see _rail_serve), and its reply."""
@@ -12749,7 +12798,7 @@ class Overlay(Gtk.Application):
             print(f"the rail cannot be reached: {error}", file=sys.stderr, flush=True)
             return
         self._rail_sock = sock
-        GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, sock.fileno(), GLib.IO_IN, self._rail_accept)
+        self._rail_watch = GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, sock.fileno(), GLib.IO_IN, self._rail_accept)
 
     def _rail_accept(self, _fd, _cond):
         """One connection: one JSON line in, one JSON line out."""
@@ -12779,6 +12828,9 @@ class Overlay(Gtk.Application):
         return True
 
     def _rail_unserve(self):
+        watch, self._rail_watch = getattr(self, "_rail_watch", 0), 0
+        if watch:
+            GLib.source_remove(watch)
         sock, self._rail_sock = getattr(self, "_rail_sock", None), None
         if sock is not None:
             sock.close()
@@ -12793,6 +12845,20 @@ class Overlay(Gtk.Application):
     # window is mapped and nothing shows. Only a new surface on a live monitor brings Rook back.
     def _replace(self, why):
         """Give the window a new layer surface on the monitor _place picks, and log why."""
+        if getattr(self, "rail_open", False):
+            live = self._rail_live_monitor()
+            if live is None:
+                self._close_rail()
+            elif self.rail_win is not None:
+                self.rail_width = _rail_width(self.rail_width, live.get_geometry().width)
+                self.rail_win.set_visible(False)
+                LayerShell.set_monitor(self.rail_win, live)
+                self.rail_body.set_size_request(self.rail_width, -1)
+                self.rail_win.set_default_size(self.rail_width, 1)
+                LayerShell.set_exclusive_zone(self.rail_win, self.rail_width)
+                self.rail_foot.set_label(f"rook · rail · {self.rail_width}px")
+                self.rail_win.set_visible(True)
+                self._rail_sync_layout()
         shown = self.win.get_visible()
         self.win.set_visible(False)
         if self.scene.flights is not None:
@@ -13862,6 +13928,8 @@ class Overlay(Gtk.Application):
         monitors = _hypr_socket("j/monitors")
         # While the companion screen is connected Rook belongs there, so this also brings Rook back when it is plugged in.
         pin = desk.companion_screen_monitor(monitors, self.companion_screen)
+        if not pin and self._rail_pinned():
+            return True  # Rook is docked in the rail: focus on another monitor never pulls it away.
         name = pin["name"] if pin else next((m.get("name") for m in monitors if m.get("focused")), None) \
             if isinstance(monitors, list) else None
         if name and self.monitor is not None and name != self.monitor.get_connector() and self._focus_move is None:
@@ -13889,10 +13957,12 @@ class Overlay(Gtk.Application):
                 stage is not None and old is not None and (stage.w, stage.h) == (old.w, old.h)):
             return
         self.companion_stage, self._hud = stage, {}
-        column = COMPANION_COLUMN if stage is not None else None
+        column = COMPANION_COLUMN if stage is not None else (
+            max(200, self.rail_width - 36) if getattr(self, "rail_open", False) else None)
         if (stage is None) != (old is None) or column != CAPTION_COLUMN:
             CAPTION_LEFT, CAPTION_COLUMN = stage is not None, column  # The stage's column, one line a page.
             self.scene.refont()
+        self._rail_sync_layout()
         scene = self.scene
         scene.push, scene.diagram_room, scene.label_offset, scene.label_fade = (0.0, 0.0), None, None, 1.0
         if stage is None:
@@ -14137,6 +14207,8 @@ class Overlay(Gtk.Application):
             return False
         if (pin := self._pinned()) and self._focus_name != pin["name"]:
             return False  # Rook lives on its companion screen: focus elsewhere never moves or regathers it.
+        if (rail_mon := self._rail_pinned()) and self._focus_name != rail_mon:
+            return False  # Rook is docked in the rail: focus elsewhere never moves or regathers it.
         if self.scene.is_home(now, self._held()):
             self._place(f"at rest, {self._focus_why}")
             return False
@@ -15371,8 +15443,8 @@ class Overlay(Gtk.Application):
             cur_left = self.left if self.left is not None else (self.home_xy[0] if self.home_xy else 0)
             pres_x = cur_left + old_cx
             bx, bw = (self.bounds[0], self.bounds[2]) if self.bounds is not None else (0, int(self.scene.monitor_width or 2000))
-            if getattr(self, "rail_open", False) and self._rail_monitor is not None:
-                bw = self._rail_monitor.get_geometry().width - bx  # Docked: the fan may reach over the rail, not past the edge.
+            if getattr(self, "rail_open", False) and (rmon := self._rail_live_monitor()) is not None:
+                bw = rmon.get_geometry().width - bx  # Docked: the fan may reach over the rail, not past the edge.
             if win_w == WIDTH:
                 new_left = int(round(pres_x - WIDTH / 2.0))
                 new_cx = None
@@ -17651,7 +17723,10 @@ def _check_rail():
             ov.scene, ov.monitor, ov.left, ov.top, ov.answers, ov.in_game = real, _Mon("DP-1", 5120), 2190, 0, [], False
             ov.rail_win, ov.rail_open, ov.rail_width = None, False, RAIL_WIDTH
             ov._rail_glide = ov.rail_demo = ov._rail_live = ov._rail_sock = ov._rail_monitor = None
-            ov._rail_timer = ov._rail_pulse = ov._rail_beat = 0
+            ov._rail_connector = None
+            ov._rail_timer = ov._rail_pulse = ov._rail_beat = ov._rail_watch = 0
+            card_end = [12]
+            ov.card = types.SimpleNamespace(set_margin_end=lambda v: card_end.__setitem__(0, v))
             ov.companion_stage, ov._home_was, ov._buffer = None, None, b""
             ov.wow = ov.game_focused = False
             ov.companion_screen = None
@@ -17693,6 +17768,26 @@ def _check_rail():
                                                                   "monitor": "DP-1", "demo": None}
                 assert zones == [480] and ov.rail_win.shown[0] and built == [1]
                 assert placed[-1] == ("the rail opened", (ov.monitor, 4510, RAIL_TOP, RAIL_LIFT, RAIL_LIFT + ORB // 2))
+                # Docked layout fits captions, permission card and flights inside the rail and never clips mon_w.
+                assert CAPTION_COLUMN == 444 and card_end[0] == 12
+                assert real.flights.rail_half == 240.0
+                assert real.flights._stage(True).rx <= 212.0 and real.flights._stage(False, True).rx <= 212.0
+                # Narrow rail shifts the 440 px permission card left so its right edge stays inside mon_w.
+                assert ask({"action": "open", "width": 360})["width"] == 360
+                assert CAPTION_COLUMN == 324 and card_end[0] == 12 + 2 * round(CARD_W / 2 - 180 + 12)
+                assert real.flights._stage(True).rx <= 152.0 and real.flights._stage(False, True).rx <= 152.0
+                # Multi-monitor focus on another screen never pulls or regathers Rook while docked in the rail.
+                ov._focus_name, ov._focus_why, ov._focus_move = "eDP-1", "test", None
+                regathered = []
+                ov._regather = lambda why: regathered.append(why)
+                assert ov._follow_focus() is False and not regathered
+                # Monitor sleep/disconnect: an invalid rail monitor closes the rail cleanly on _replace.
+                dead = _Mon("DP-1", 5120)
+                dead.is_valid = lambda: False
+                ov._rail_monitor = dead
+                assert ov._rail_live_monitor() is None and ov._rail_spot(ov.monitor) is None
+                ov._rail_monitor = ov.monitor
+                assert ask({"action": "open", "width": 9999})["width"] == 480
                 assert ask({"action": "demo", "mode": "think"})["demo"] == "think"
                 assert ov.scene is not real and ov.scene.state == "thinking" and real.state == "ready"
                 assert ask({"action": "demo", "mode": "orrery"})["demo"] == "orrery"
@@ -17723,6 +17818,7 @@ def _check_rail():
                 assert ov._rail_glide_step() is False and moved[-1] == end and ov.home_xy == end
                 assert placed[-1] == ("Rook glided home from the rail", None) and ov._rail_glide is None
                 assert ask({"action": "status"})["open"] is False
+                assert CAPTION_COLUMN is None and card_end[0] == 12 and real.flights.rail_half is None
                 ov._rail_unserve()
                 assert not os.path.exists(path)
             finally:
