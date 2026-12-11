@@ -20,7 +20,6 @@ for its whole life. A settled planet costs one rotation of its own small point s
 from __future__ import annotations
 
 import bisect
-import itertools
 import math
 import random
 import re
@@ -48,25 +47,32 @@ FAMILIES = (
 )
 # An agent family's tint. The dust shader reads a grain's tone index plus HUE_STEP times its family's hue as that
 # family's own tones: hue k is the Devs look's hues[k - 1] (themes/devs/manifest.json, in this order: Codex silver,
-# Antigravity blue, Claude apricot). The Pod (Herdr, Pi or unknown) keeps Rook's gold, as does every grain while the
+# Antigravity sapphire, Claude copper). The Pod (Herdr, Pi or unknown) keeps Rook's gold, as does every grain while the
 # planet_colors setting is off. The overlay sets PLANET_HUES live; it covers the planets, moons, pulses and names.
 HUE_STEP = 4.0
 HUES = {"star": 1, "whorl": 2, "bell": 3}
 PLANET_HUES = True
-# A tinted moon or pulse stays Rook's gold dust, flecked with its family's colour: grain i is a fleck when
-# (i * FLECK_STRIDE) % 1 < FLECK_SHARE. The golden-ratio stride spreads the flecks evenly with no pattern, so any run of
-# grains, even a small moon's eight, holds close to FLECK_SHARE of them. phone/flights.js draws the same.
-FLECK_SHARE = 0.4
-FLECK_STRIDE = 0.6180339887
-FLECKS = tuple(float(i * FLECK_STRIDE % 1.0 < FLECK_SHARE) for i in range(POOL))
-# A tinted planet keeps Rook's gold core and limb, and its family's colour sits on its elements: the share of each
-# part's grains that take it (part 0 the storm, 1 the rings or halo, 2 the limb, 3 the bands as (even, odd), so a family
-# can stripe alternate bands), picked by the same golden-ratio stride. Codex wears silver-white stripes on every band
-# and silver in its rings; Antigravity blue rings, alternate blue bands and a few blue flecks on the limb; Claude an
-# apricot storm and rings, with light apricot flecks on its bands. phone/flights.js mirrors this as its ELEMENTS.
-ELEMENTS = {"star": {0: 0.0, 1: 0.5, 2: 0.0, 3: (1.0, 1.0)},
-            "whorl": {0: 0.5, 1: 0.8, 2: 0.1, 3: (0.85, 0.0)},
-            "bell": {0: 1.0, 1: 0.6, 2: 0.0, 3: (0.3, 0.3)}}
+# A tinted planet stays Rook's gold, and its family's colour lives in one place on it, the way light would fall there.
+# Each grain blends from gold into the colour by a weight, never a grain of one beside a grain of the other: the weight
+# rides in the grain's tone as its fraction (tone + HUE_STEP * hue + weight), and the shader mixes by it. A grain at
+# (x, y, z) on the unit sphere (y down, z toward the viewer) weighs top * smooth(a + kn * night + kz * z + kp * pole):
+# night is how far it faces away from the key light, pole how near it lies to the spin axis. A ring grain weighs
+# top * smooth(ra + rn * night). The weight's shape is each family's own:
+# - Codex: a platinum rim light, a crescent on the limb's night side; a pearl sheen deepening round its rings.
+# - Claude: a copper-ember heart, the disc's middle aglow under a gold limb; its rings a faint copper.
+# - Antigravity: a sapphire aurora over both poles, above a gold equator; gold rings.
+# A moon takes its family's shape about the screen's vertical, and a pulse's head its colour, which its tail and its
+# landing give back to gold. phone/flights.js mirrors GLOWS. Each: ((a, kn, kz, kp), (ra, rn), top).
+GLOWS = {"star": ((0.2, 1.4, -2.6, 0.0), (0.3, 0.6), 0.9),
+         "bell": ((-0.7, 0.0, 1.9, 0.0), (0.22, 0.0), 0.85),
+         "whorl": ((-1.55, 0.0, 0.0, 2.75), (-1.0, 0.0), 0.9)}
+
+
+def _weight(glow, x, y, z, ax=0.0, ay=1.0, az=0.0):
+    """A surface grain's tint weight at (x, y, z) on the unit sphere, for glow (see GLOWS), spin axis (ax, ay, az)."""
+    (a, kn, kz, kp), _, top = glow
+    return top * smooth(a - kn * (x * _LIGHT[0] + y * _LIGHT[1] + z * _LIGHT[2]) + kz * z
+                        + kp * abs(x * ax + y * ay + z * az))
 
 
 def _words(text):
@@ -369,7 +375,6 @@ def build_planet(key, n, tall):
         grains = _Grains(grains)
         grains.caps, grains.dense = _caps(grains, sp, tall)
         grains.orders = [g[7] for g in grains]
-        grains.tints = {}  # Per family: each grain's tone offset (see _tints).
         _PLANETS[(key, n, tall_k)] = grains
     return _PLANETS[(key, n, tall_k)]
 
@@ -417,7 +422,7 @@ BLOOM_AIM = 2.0  # The caps aim this far against the knee (past it, so a lit arc
 class _Grains(list):
     """A planet's grain records with their light caps and which are dense (see _caps), so the caps live exactly as
     long as the grains."""
-    __slots__ = ("caps", "dense", "orders", "tints")
+    __slots__ = ("caps", "dense", "orders")
 
 
 def _spark(gid):
@@ -584,36 +589,23 @@ def _cap(caps, f):
     return caps[i] if i >= CAP_STEPS - 1 else caps[i] + (caps[i + 1] - caps[i]) * (x - i)
 
 
-def _tints(grains, family):
-    """Each of a planet's grains' tone offsets for its family's colour (see ELEMENTS): HUE_STEP times its hue on the
-    grains of its elements that take it, else 0. Cached on its grains."""
-    if family not in grains.tints:
-        hue, el = HUE_STEP * HUES.get(family, 0), ELEMENTS.get(family)
-        seen, band, lat, out = [0, 0, 0, 0], -1, None, []
-        for gx, _, gz, _, part, *_ in grains:
-            if part == 3 and (gx, gz) != lat:  # A band keeps its latitude's cos and sin, and its grains run together.
-                band, lat = band + 1, (gx, gz)
-            share = 0.0 if el is None else el[3][band % 2] if part == 3 else el[part]
-            out.append(hue if seen[part] * FLECK_STRIDE % 1.0 < share else 0.0)
-            seen[part] += 1
-        grains.tints[family] = tuple(out)
-    return grains.tints[family]
-
-
-def _planet_shape(grains, mats, bx, by, s, light, breath, rad, flare=None, tints=None):
+def _planet_shape(grains, mats, bx, by, s, light, breath, rad, flare=None, tint=None):
     """A planet's grains as dust rows at (bx, by), s px per unit. mats (see Body.mats): m0 turns its surface, m1
     holds its rings, mt tilts its bands, whose grains flow along them by flow (radians) as it spins. light
     scales it all, and breath every grain again (an asking planet breathes). The key light shades it (see _lit); its
     far side is hidden; a ring dims behind the planet and vanishes where the disc hides it. flare (angle, k): the limb
     on that side rises to 1.3 times as a pulse leaves. Each grain's light is worked out as it shows on screen, then
-    raised to SCREEN_GAMMA once for the overlay's linear values. tints: each grain's tone offset for its family's
-    colour (see _tints), or None for Rook's gold."""
+    raised to SCREEN_GAMMA once for the overlay's linear values. tint: (its family's tone offset, its GLOWS entry),
+    so each grain blends into the colour by its weight (see GLOWS), or None for Rook's gold."""
     m0, m1, mt, flow = mats
     out = []
     ext = out.extend
-    for (gx, gy, gz, glow, part, _, base, _), (held, tone, size), tint in zip(
-            grains, _still(grains, mats), tints or itertools.repeat(0.0)):
-        tone += tint
+    if tint:  # Its weight's terms folded into one linear form (see _weight), for the hot loop below.
+        hue, ((ga, kn, kz, kp), (ra, rn), top) = tint
+        cx, cy, cz = -kn * _LIGHT[0], -kn * _LIGHT[1], kz - kn * _LIGHT[2]
+        rx, ry = -rn * _LIGHT[0], -rn * _LIGHT[1]
+        ax, ay, az = kp * mt[1], kp * mt[4], kp * mt[7]  # The spin axis on screen (the bands' y), times kp.
+    for (gx, gy, gz, glow, part, _, base, _), (held, tone, size) in zip(grains, _still(grains, mats)):
         if held.__class__ is tuple:  # The limb and the rings: still.
             xv, yv, zv, b = held
             b *= breath
@@ -644,6 +636,17 @@ def _planet_shape(grains, mats, bx, by, s, light, breath, rad, flare=None, tints
                 ext((bx, by, 0.0, 0.0, 0.0, 0.0, rad, base, 1.0, tone, 1.0))
                 continue
             b = glow * breath * _lit(xv, yv, zv) * (1.0 if zv >= 0.1 else smooth(zv / 0.1))
+        if tint:
+            if part == 1:
+                w = ra + (rx * xv + ry * yv) / (math.hypot(xv, yv) or 1.0) if rn else ra
+            else:
+                w = ga + cx * xv + cy * yv + cz * zv
+                if kp:
+                    w += abs(ax * xv + ay * yv + az * zv)
+            if w > 0.0:
+                w = top * (1.0 if w >= 1.0 else w * w * (3.0 - 2.0 * w))
+                if w > 0.004:
+                    tone += hue + (w if w < 0.999 else 0.999)
         q = s / (1.0 - zv * PERSP * 0.5)
         zn = 0.45 * zv
         ext((bx + xv * q, by + yv * q, b ** SCREEN_GAMMA * light, zn if -1.0 < zn < 1.0 else (1.0 if zn > 0 else -1.0), 0.0, 0.0,
@@ -681,9 +684,10 @@ def _moon_grains(ms, s, n, limb):
     return _MOONS[key][1]
 
 
-def _moon_shape(ms, cx, cy, s, light, rad, n, limb, hue=0.0):
-    """A moon at (cx, cy), s px its radius, in n slots (see _moon_grains). The slots past its grains are unlit. hue is
-    its family's tone offset (see HUES), taken by its flecks (see FLECKS)."""
+def _moon_shape(ms, cx, cy, s, light, rad, n, limb, tint=None):
+    """A moon at (cx, cy), s px its radius, in n slots (see _moon_grains). The slots past its grains are unlit. tint:
+    (its family's tone offset, its GLOWS entry), so it wears its family's shape of the colour as a planet does, about
+    the screen's vertical, or None for Rook's gold."""
     out = []
     pts = _moon_grains(ms, s, n, limb)
     for i in range(n):
@@ -691,8 +695,12 @@ def _moon_shape(ms, cx, cy, s, light, rad, n, limb, hue=0.0):
             out.extend((cx, cy, 0.0, 0.0, 0.0, 0.0, rad, 0.5, 1.0, 1.0, 1.0))
             continue
         px, py, b = pts[i]
-        out.extend((cx + px * s, cy + py * s, b ** SCREEN_GAMMA * light, 0.0, 0.0, 0.0, rad * 0.9, 0.5, 1.0,
-                    min(2, ms.tone + TONE_LIFT) + hue * FLECKS[i], 1.0))
+        tone = min(2, ms.tone + TONE_LIFT)
+        if tint:
+            w = _weight(tint[1], px, py, math.sqrt(max(0.0, 1.0 - px * px - py * py)))
+            if w > 0.004:
+                tone += tint[0] + min(w, 0.999)
+        out.extend((cx + px * s, cy + py * s, b ** SCREEN_GAMMA * light, 0.0, 0.0, 0.0, rad * 0.9, 0.5, 1.0, tone, 1.0))
     return out
 
 
@@ -2206,8 +2214,14 @@ class Familiars:
     # One planet. ----------------------------------------------------------------------------------------------------
     @staticmethod
     def hue(family):
-        """The tone offset a moonlet or pulse of this family flecks with: its tint while planet_colors is on."""
+        """The tone offset a pulse of this family takes: its tint while planet_colors is on."""
         return HUE_STEP * HUES.get(family, 0) if PLANET_HUES else 0.0
+
+    @staticmethod
+    def tint(family):
+        """(tone offset, GLOWS entry) a planet or moonlet of this family draws with while planet_colors is on, else
+        None: Rook's gold."""
+        return (HUE_STEP * HUES[family], GLOWS[family]) if PLANET_HUES and family in GLOWS else None
 
     def _body_rows(self, b, now):
         if b.slot is None:
@@ -2238,13 +2252,13 @@ class Familiars:
             k = smooth((now - b.old[2]) / XFADE)
             if k < 1.0:
                 old = _planet_shape(b.old[1], mats, x, y, size, light * (1.0 - k), breath, rad, flare,
-                                    _tints(b.old[1], b.family) if PLANET_HUES else None)
+                                    self.tint(b.family))
                 for o, f in _spark_rows(self._gids(b.old[0], len(b.old[1])), b.old[1]):
                     old[o] *= f
                 chunks.append((b.old[0], old))
                 fade = k
         pts = _planet_shape(b.grains, mats, x, y, size, light * fade, breath, rad, flare,
-                            _tints(b.grains, b.family) if PLANET_HUES else None)
+                            self.tint(b.family))
         orders = b.grains.orders
         if b.bang_at is not None and now - b.bang_at < BANG:
             pts = _bang(pts, orders, x, y, size, now - b.bang_at)
@@ -2462,7 +2476,7 @@ class Familiars:
         n = yg.grains
         if yg.limb is None:
             yg.limb = max(8, min(n - 3, round(TAU * s / MOON_STEP)))
-        pts = _moon_shape(yg.spec, cx, cy, s, light, rad, n, yg.limb, self.hue(yg.family))
+        pts = _moon_shape(yg.spec, cx, cy, s, light, rad, n, yg.limb, self.tint(yg.family))
         key = (yg.slot, n)  # Its grains are close: a sparkle slot among them loses its boost (see _sparks).
         if yg.sparks is None or yg.sparks[0] != key:
             yg.sparks = (key, [(11 * i + 2, SPARK_KEEP) for i, gid in enumerate(self._gids(yg.slot, n)) if _spark(gid)])
@@ -3303,12 +3317,12 @@ def _comet(out, x0, y0, mx, my, x1, y1, t, flight, rad, head, hue=0.0):
     """A pulse's BEAM_GRAINS rows into out, t s after it left a planet's limb (x0, y0) for the loop (x1, y1) on the
     curve through the control point (mx, my): its head at head (against the loop's rest grain) and its tail the head's
     recent past, fading and shedding a little sideways. It eases out of the limb and reaches the loop at most of its
-    speed, and fades as the loop takes it in: nothing passes the end, nothing is left. hue is its planet's tint, taken
-    by its flecks (see FLECKS)."""
+    speed, and fades as the loop takes it in: nothing passes the end, nothing is left. hue is its planet's tone offset
+    (see HUES): its head wears the colour, and its tail and its landing give it back to Rook's gold (see GLOWS)."""
     d = math.hypot(x1 - x0, y1 - y0) or 1.0
     ux, uy = (x1 - x0) / d, (y1 - y0) / d
     for j in range(BEAM_GRAINS):  # Always BEAM_GRAINS rows, so the rows after keep their instance numbers.
-        tone = 2.0 + hue * FLECKS[j]
+        tone = 2.0
         # The first BEAM_KNOT grains ride close together as the comet's bright head; the rest trail it.
         lag = BEAM_LAG * (0.25 * j if j < BEAM_KNOT else 0.25 * BEAM_KNOT + 0.65 * (j - BEAM_KNOT))
         p = (t - lag) / flight
@@ -3319,6 +3333,8 @@ def _comet(out, x0, y0, mx, my, x1, y1, t, flight, rad, head, hue=0.0):
         m = 1.0 - h
         gx, gy = m * m * x0 + 2.0 * m * h * mx + h * h * x1, m * m * y0 + 2.0 * m * h * my + h * h * y1
         tail = max(0, j - BEAM_KNOT)
+        if hue:
+            tone += hue + 0.9 * (1.0 - tail / (BEAM_GRAINS - BEAM_KNOT)) * (1.0 - smooth((p - 0.45) / 0.5))
         sway = ((j * 0.754878 + 0.31) % 1.0 - 0.5) * (0.35 * tail if tail else 1.4)  # The tail sheds sideways.
         gx, gy = gx - uy * sway, gy + ux * sway
         if tail:

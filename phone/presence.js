@@ -564,7 +564,7 @@ const RookPresence = (() => {
     ctx.beginPath();
     for (const i of sparks) ctx.rect(x[i] - 1.8, y[i] - 1.8, 3.6, 3.6);
     ctx.fill();
-    // The layer's grains as soft squares in gold or their tint, their light as alpha.
+    // The layer's grains as soft squares in gold blended into their tint by its weight, their light as alpha.
     const tints = [data.tones[1], ...(data.look?.hues || []).map((h) => {
       const top = Math.max(...h.tones_lin[1]);
       return h.tones_lin[1].map((v) => (v / top) ** (1 / 2.2));
@@ -574,7 +574,9 @@ const RookPresence = (() => {
       const a = Math.min(1, extra.rows[k + 2] * view.intensity * 0.8);
       if (a <= 0.01) continue;
       const s = 1.6 + 0.5 * extra.rows[k + 3];
-      const [lr, lg, lb] = tints[extra.hues?.[j] ?? 0] || tints[0];
+      const h = extra.hues?.[j] ?? 0, hk = h % 1, [r0, g0, b0] = tints[0];
+      const [r1, g1, b1] = tints[Math.floor(h)] || tints[0];
+      const lr = r0 + (r1 - r0) * hk, lg = g0 + (g1 - g0) * hk, lb = b0 + (b1 - b0) * hk;
       ctx.fillStyle = `rgba(${Math.round(lr * 255)},${Math.round(lg * 255)},${Math.round(lb * 255)},${a})`;
       ctx.fillRect(extra.rows[k] - s / 2, extra.rows[k + 1] - s / 2, s, s);
     }
@@ -712,7 +714,7 @@ ${table("HUE_SPARK", hues.map((h) => h.spark_lin))}`;
 layout(location = 0) in vec4 a0;  // x, y, depth brightness, z
 layout(location = 1) in vec2 a1;  // vx, vy
 layout(location = 2) in vec3 a2;  // base, tone, blue rank
-layout(location = 3) in float a3;  // tint: 0 Rook's gold, k the look's hues[k - 1]
+layout(location = 3) in float a3;  // tint: 0 Rook's gold, k + w the look's hues[k - 1] blended in by w
 uniform int spark;
 uniform float intensity, share, scale, err, u_time;
 uniform vec2 origin, size_px;
@@ -721,7 +723,9 @@ flat out vec3 v_col;
 ${HUE_GLSL}
 void main() {
   float b = a2.x;
-  int hue = min(int(a3 + 0.5), ${hues.length});
+  int hue = min(int(a3), ${hues.length});
+  float hk = hue > 0 ? fract(a3) : 0.0;  // familiars.GLOWS: how far this grain blends from gold into its tint.
+  int hi = max(hue, 1) - 1;
   float d_val = a0.z;
   uint gid = uint(gl_InstanceID);
   bool is_spark = ((gid * 2654435761u) % 100u) < ${sparkCut}u;
@@ -736,7 +740,7 @@ void main() {
   float rad;
   vec3 col;
   vec3 ember = ${v3(dk.ember_lin)};
-  vec3 sp_col = mix(hue > 0 ? HUE_SPARK[hue - 1] : ${v3(dk.spark_lin)}, ember, err);
+  vec3 sp_col = mix(mix(${v3(dk.spark_lin)}, HUE_SPARK[hi], hk), ember, err);
   float stretch = 0.0;
   vec2 vdir = vec2(1.0, 0.0);
   if (spark == 1) {
@@ -752,13 +756,13 @@ void main() {
       col = sp_col * ((0.72 + 0.28 * norm_b) * ${f(look.sparkle_boost)} * tw * d_val * intensity * ${f(look.energy_gain)});
     } else {
       t = a2.z < min(share, ${f(look.blue_max_share)}) ? 3 : int(a2.y);
-      col = t == 3 ? ${v3(dk.accent_lin)} : hue > 0 ? HUE_TONES[3 * hue - 3 + t]
-        : t == 0 ? ${v3(t0)} : t == 1 ? ${v3(t1)} : ${v3(t2)};
+      col = t == 3 ? ${v3(dk.accent_lin)} : t == 0 ? ${v3(t0)} : t == 1 ? ${v3(t1)} : ${v3(t2)};
       col = mix(col, ember, err);
-      if (t < 3 && hue == 0 && zi != 0.0) {  // The gold's warmth by depth; a tint keeps its own.
+      if (t < 3 && zi != 0.0) {  // The gold's warmth by depth; a tint keeps its own.
         col.g = clamp(col.g * (1.0 + 0.12 * zi), 0.34, 0.95);
         col.b = clamp(col.b * (1.0 + 0.28 * zi), 0.03, 0.60);
       }
+      if (t < 3) col = mix(col, mix(HUE_TONES[3 * hi + t], ember, err), hk);
       col *= (0.38 + 0.50 * norm_b) * d_val * intensity * ${f(look.energy_gain)};
     }
     if (is_spark || t < 3) {
@@ -767,7 +771,7 @@ void main() {
       vec3 nrm = normalize(vec3(a0.x / 52.0 + 0.55 * h1, a0.y / 52.0 + 0.55 * h2,
                                 max(0.05, 0.65 + 0.55 * zi) + 0.25 * sin(u_time * 0.9 + float(gid) * 0.73)));
       float ndh = dot(nrm, vec3(-0.30, -0.42, 0.856));
-      if (ndh > 0.55) col += mix(hue > 0 ? HUE_SPARK[hue - 1] : vec3(1.0, 0.84, 0.44), ember, err)
+      if (ndh > 0.55) col += mix(mix(vec3(1.0, 0.84, 0.44), HUE_SPARK[hi], hk), ember, err)
         * (pow(ndh, 20.0) * 1.45 * ${f(look.glint_strength)} * d_val * intensity * ${f(look.energy_gain)});
     }
     float spd = length(a1);

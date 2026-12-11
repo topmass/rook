@@ -669,17 +669,13 @@ def check():
             out.append({h: lit.count(h) / len(lit) for h in set(lit)} if lit else {0: 1.0})
         return out
 
-    def flecked(b, hue):  # Each moon: Rook's gold dust, with close to FLECK_SHARE of it in the family's colour.
-        return all(set(s) == {0, hue} and abs(s[hue] - fm.FLECK_SHARE) < 0.12 for s in hues(b, True))
-
     def names():  # Each shown name's colour, by its text.
         return {s[0]: s[9] for s in fl.spots if s[7] == "name"}
     gold, look = [{0: 1.0}], ov.devs_pack.LOOK["hues"]
     claude, codex = look[fm.HUES["bell"] - 1], look[fm.HUES["star"] - 1]
     assert claude["agent"] == "claude" and codex["agent"] == "codex", "the Devs look's hues in familiars.HUES' order"
-    assert hues(b0, parts=(2,)) == gold and set(hues(b0)[0]) == {0, fm.HUES["bell"]}, "Claude: a gold limb, apricot on"
-    assert hues(fl.flock.bodies["oak/t2"], parts=(2,)) == gold, "Codex: a gold limb"
-    assert flecked(b0, fm.HUES["bell"]), "and each small moon flecked in its agent's colour, with one setting"
+    assert hues(b0, parts=(2,)) == gold and set(hues(b0)[0]) == {0, fm.HUES["bell"]}, "Claude: a gold limb, copper in"
+    assert all(set(m) == {0, fm.HUES["bell"]} for m in hues(b0, True)), "its moons in its colour too, with one setting"
     assert names().get(ov._cased(b0.shown, "name")) == tuple(claude["label"]), ("a name in its agent's colour", names())
     feed(sc, {"planet_colors": False}, t[0])
     run_for(0.1)
@@ -690,21 +686,37 @@ def check():
     assert ov._name_tint("bell") == tuple(claude["light_label"]) and ov._name_tint("pod") is None, "light: deep ink"
     ov._use_theme("dark")
     assert ov._name_tint("star") == tuple(codex["label"]) and ov._name_tint(None) is None, "dark: pale"
-    # The elements: each family's colour sits on its parts at its shares (familiars.ELEMENTS), over many worlds.
-    for fam, el in fm.ELEMENTS.items():
-        hue, worlds = fm.HUE_STEP * fm.HUES[fam], [fm.build_planet(f"world/{k}", 160, 33.0) for k in range(24)]
-        for part in range(3):
-            got = [tint == hue for g in worlds for tint, grain in zip(fm._tints(g, fam), g) if grain[4] == part
-                   and grain[3]]
-            assert got and abs(sum(got) / len(got) - el[part]) < 0.12, (fam, part, sum(got) / len(got), el[part])
-        for g in worlds:  # Each band (its grains run together, at one latitude) at its share: even, then odd.
-            bands = {}
-            for tint, grain in zip(fm._tints(g, fam), g):
-                if grain[4] == 3:
-                    bands.setdefault((grain[0], grain[2]), []).append(tint == hue)
-            for j, band in enumerate(bands.values()):
-                assert abs(sum(band) / len(band) - el[3][j % 2]) < 0.15, (fam, j, sum(band) / len(band))
-        assert not any(fm._tints(worlds[0], "pod")), "Herdr, Pi or unknown: pure gold"
+    # Each family's colour lives where its light would fall (familiars.GLOWS), blended from the gold by a weight,
+    # over many worlds and spins: (part, x, y, z on the unit sphere, weight, hue, sin of a band's latitude) per lit grain.
+    def weighed(fam):
+        out = []
+        for k in range(12):
+            g, sp = fm.build_planet(f"world/{k}", 160, 33.0), fm.planet_spec(f"world/{k}")
+            tilt = fm._mul(fm._rz(sp.tilt), fm._rx(-sp.pitch))
+            mats = (fm._mul(tilt, fm._ry(k)), fm._mul(fm._rz(sp.ring_roll), fm._rx(-sp.ring_pitch)), tilt, -k)
+            rows = fm._planet_shape(g, mats, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, None, fm.Familiars.tint(fam))
+            for j, grain in enumerate(g):  # Not the rings: their weight is their own.
+                x, y, v, tone = rows[11 * j], rows[11 * j + 1], rows[11 * j + 2], rows[11 * j + 9]
+                if v > 0.0 and grain[4] != 1:
+                    z = math.sqrt(max(0.0, 1.0 - x * x - y * y))  # Perspective moves it a little: near enough.
+                    out.append((grain[4], x, y, z, tone % 1.0 if tone >= fm.HUE_STEP else 0.0, int(tone // fm.HUE_STEP),
+                                grain[2]))
+        return out
+    night = lambda x, y: -(x * fm._LIGHT[0] + y * fm._LIGHT[1])  # A limb grain's facing away from the key light.
+    mean = lambda ws: sum(ws) / len(ws)
+    for fam in ("star", "bell", "whorl"):
+        got = weighed(fam)
+        assert {h for *_, w, h, _ in got if w} == {fm.HUES[fam]}, (fam, "its own colour only")
+        assert len({round(w, 1) for *_, w, _, _ in got if 0.05 < w < 0.85}) >= 4, (fam, "blended, never confetti")
+    codex, claude, ag = weighed("star"), weighed("bell"), weighed("whorl")
+    limb = lambda got: [(x, y, w) for p, x, y, z, w, *_ in got if p == 2]
+    assert mean([w for x, y, w in limb(codex) if night(x, y) > 0.5]) > 0.6, "Codex: a platinum rim on the night side"
+    assert max(w for x, y, w in limb(codex) if night(x, y) < -0.2) < 0.05, "and its lit limb gold"
+    assert max(w for p, x, y, z, w, *_ in claude if p == 2) == 0.0, "Claude: a gold limb"
+    assert mean([w for p, x, y, z, w, *_ in claude if z > 0.85]) > 0.6, "about a copper-ember heart"
+    assert max(w for p, *_, w, _, lat in ag if p == 3 and abs(lat) < 0.35) == 0.0, "Antigravity: gold equatorial bands"
+    assert sum(w > 0.6 for x, y, w in limb(ag)) > 0.2 * len(limb(ag)), "and a sapphire aurora over its poles"
+    assert all(t is None for t in map(fm.Familiars.tint, ("pod", None))), "Herdr, Pi or unknown: pure gold"
     feed(sc, {"flights": roster([0, 1, 2], young={0: 1})}, t[0])
     assert len([y for y in b0.young if y.gone is None]) == 1 and b1.answered_at == t[0], "a young home, an answer"
     feed(sc, {"flights": roster([0, 1, 2], asking=(1,), young={0: 1})}, t[0])

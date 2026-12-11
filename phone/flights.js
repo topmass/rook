@@ -86,21 +86,19 @@ const RookFlights = (() => {
     const ring = pick < 35 ? 0 : pick < 70 ? 1 : pick < 85 ? 2 : 3;  // RING_ODDS: none, one, two, halo.
     const tilt = [-35, -15, 15, 35][Math.floor(rnd() * 4)] * PI / 180;
     const bands = 2 + Math.floor(rnd() * 3);
-    const kind = [], pa = [], pb = [], order = [], el = [];
-    // el is each grain's element for its tint (see ELEMENTS): 0 the limb, 1 the face, 2 an even band, 3 an odd band,
-    // 4 the rings or halo.
-    const add = (k, a, b, o, e) => { kind.push(k); pa.push(a); pb.push(b); order.push(o); el.push(e); };
-    for (let k = 0; k < 36; k++) add(0, TAU * k / 36, 0, 0.2 * k / 36, 0);
-    for (let k = 0; k < 40; k++) add(1, Math.asin(1 - 2 * (k + 0.5) / 40), k * 2.39996, 0.25 + 0.25 * ((k * 0.618) % 1), 1);
+    const kind = [], pa = [], pb = [], order = [];
+    const add = (k, a, b, o) => { kind.push(k); pa.push(a); pb.push(b); order.push(o); };
+    for (let k = 0; k < 36; k++) add(0, TAU * k / 36, 0, 0.2 * k / 36);
+    for (let k = 0; k < 40; k++) add(1, Math.asin(1 - 2 * (k + 0.5) / 40), k * 2.39996, 0.25 + 0.25 * ((k * 0.618) % 1));
     for (let b = 0; b < bands; b++) {
       const lat = BAND_LAT * (2 * (b + 0.5) / bands - 1) * (0.75 + 0.25 * rnd());
-      for (let k = 0; k < 12; k++) add(2, lat, TAU * k / 12 + b, 0.5 + 0.2 * b / bands, 2 + (b % 2));
+      for (let k = 0; k < 12; k++) add(2, lat, TAU * k / 12 + b, 0.5 + 0.2 * b / bands);
     }
     const rings = ring === 1 ? [[1.7, 36]] : ring === 2 ? [[1.55, 28], [2.0, 32]] : ring === 3 ? [[1.75, 30]] : [];
-    for (const [r, n] of rings) for (let k = 0; k < n; k++) add(ring === 3 ? 4 : 3, r, TAU * k / n, 0.75 + 0.25 * k / n, 4);
+    for (const [r, n] of rings) for (let k = 0; k < n; k++) add(ring === 3 ? 4 : 3, r, TAU * k / n, 0.75 + 0.25 * k / n);
     return {
       n: kind.length, kind: Uint8Array.from(kind), pa: Float32Array.from(pa), pb: Float32Array.from(pb),
-      order: Float32Array.from(order), el: Uint8Array.from(el), tilt, roll: (rnd() * 2 - 1) * 0.45, open: 0.3 + 0.12 * rnd(),
+      order: Float32Array.from(order), tilt, roll: (rnd() * 2 - 1) * 0.45, open: 0.3 + 0.12 * rnd(),
       size: 0.92 + 0.16 * rnd(), rhythm: 0.35 + 0.3 * rnd(),
     };
   }
@@ -108,7 +106,7 @@ const RookFlights = (() => {
   const lit = (face, floor) => LIT_PEAK * (floor + (1 - floor) * smooth((face + 0.2) / 1.1));
 
   // familiars.family_of and HUES: an agent family's tint, by its model first (Antigravity can run a Claude model),
-  // then its agent. 3 is Claude terracotta, 2 Antigravity blue, 1 Codex silver (the Devs look's hues[k - 1]), and 0
+  // then its agent. 3 is Claude copper, 2 Antigravity sapphire, 1 Codex silver (the Devs look's hues[k - 1]), and 0
   // Rook's own gold, for Herdr, Pi or anything unknown.
   const HUE_WORDS = [[3, ["claude", "opus", "sonnet", "haiku", "fable"]], [2, ["gemini", "antigravity", "neon"]],
                      [1, ["codex", "gpt", "sol", "o1", "o3", "o4"]]];
@@ -122,16 +120,22 @@ const RookFlights = (() => {
   }
   // A subagent's own tint, or null when it names neither agent nor model: its moon takes its planet's.
   const moonHue = (c) => (c.agent || c.model ? hueOf(c.model, c.agent) : null);
-  const FLECK_SHARE = 0.4, FLECK_STRIDE = 0.6180339887;  // familiars.FLECK_SHARE and FLECK_STRIDE.
-  // familiars.ELEMENTS by hue: the share of each element's grains (look's el: limb, face, even bands, odd bands, rings
-  // or halo) that take the tint, so a planet keeps Rook's gold core. The face here carries a lighter share than the
-  // Linux storm arc, as it spreads over the whole disc. Codex: silver-white stripes and silver in its rings.
-  // Antigravity: blue rings, alternate blue bands, a few blue flecks. Claude: apricot rings, face and band flecks.
-  const ELEMENTS = { 1: [0, 0, 1, 1, 0.5], 2: [0.1, 0.2, 0.85, 0, 0.8], 3: [0, 0.25, 0.3, 0.3, 0.6] };
-  // Which of a planet's grains take its tint: 1 or 0 per grain, by a golden-ratio stride within each element.
-  function elementMask(lk, hue) {
-    const share = ELEMENTS[hue] || [0, 0, 0, 0, 0], seen = [0, 0, 0, 0, 0];
-    return Uint8Array.from(lk.el, (e) => ((seen[e]++ * FLECK_STRIDE) % 1 < share[e] ? 1 : 0));
+  // familiars.GLOWS by hue: where a planet's colour lives, as light would fall. A grain at (x, y, z) on the unit sphere
+  // blends from gold into its tint by top * smooth(a + kn * night + kz * z + kp * pole), a ring grain by
+  // top * smooth(ra + rn * night): Codex a platinum rim light on the night side, Claude a copper-ember heart, Antigravity
+  // a sapphire aurora at both poles. Each: [[a, kn, kz, kp], [ra, rn], top].
+  const GLOWS = { 1: [[0.2, 1.4, -2.6, 0], [0.3, 0.6], 0.9], 3: [[-0.7, 0, 1.9, 0], [0.22, 0], 0.85],
+                  2: [[-1.55, 0, 0, 2.75], [-1, 0], 0.9] };
+  // A surface grain's tint weight for hue at (x, y, z), its spin axis on screen (ax, ay).
+  function weight(hue, x, y, z, ax = 0, ay = 1) {
+    const g = GLOWS[hue];
+    if (!g) return 0;
+    const [a, kn, kz, kp] = g[0];
+    return g[2] * smooth(a - kn * (x * KEY[0] + y * KEY[1] + z * KEY[2]) + kz * z + kp * abs(x * ax + y * ay));
+  }
+  function ringWeight(hue, x, y) {  // A ring grain's.
+    const g = GLOWS[hue];
+    return g ? g[2] * smooth(g[1][0] - g[1][1] * (x * KEY[0] + y * KEY[1]) / (hypot(x, y) || 1)) : 0;
   }
 
   function create() {
@@ -279,7 +283,7 @@ const RookFlights = (() => {
       }
       const b = {
         id: f.id, name: f.name, model: f.model || f.agent || "", doing: f.doing !== f.name ? f.doing : null,
-        hue: hueOf(f.model, f.agent), mask: null,
+        hue: hueOf(f.model, f.agent),
         look: look(f.id), seat, seatFrom: seat, seatAt: -Infinity, theta: seat, born: now, origin: false,
         bangAt: null, finishAt: null, askingAt: null, answeredAt: null, phase: 0, moonT: 0, rate: 1, ask: 0, liftK: 0,
         // On the line as drawn now, at the others' size.
@@ -434,15 +438,13 @@ const RookFlights = (() => {
 
     // ---- rows ----
     let n = 0;
-    // The tint the next grains take: set for each planet, moon and comet, else Rook's gold. A planet's mask (see
-    // elementMask) picks its grains; else, as familiars.FLECKS, grain i from where it was set is a fleck when
-    // (i * FLECK_STRIDE) % 1 < FLECK_SHARE, so a moon stays gold dust flecked with its family's colour, evenly.
-    let hue = 0, hueFrom = 0, mask = null;
-    const tint = (h, m = null) => { hue = h; hueFrom = n; mask = m; };
-    function put(x, y, v, z, vx, vy) {
+    // The tint the next grains take: set for each planet, moon and comet, else Rook's gold. Each grain blends into it
+    // by its weight w (see GLOWS), carried as hues' fraction: hue + w, as familiars carries it in the tone.
+    let hue = 0;
+    const tint = (h) => { hue = h; };
+    function put(x, y, v, z, vx, vy, w = 0) {
       if (n >= POOL) return;
-      const i = n - hueFrom;
-      hues[n] = hue && (mask ? mask[i] : (i * FLECK_STRIDE) % 1 < FLECK_SHARE) ? hue : 0;
+      hues[n] = hue && w > 0.004 ? hue + min(w, 0.999) : 0;
       const k = n * 6;
       rows[k] = x;
       rows[k + 1] = y + LOOP_Y;
@@ -547,10 +549,9 @@ const RookFlights = (() => {
       const lk = b.look, ph = b.phase, ct = cos(lk.tilt), st = sin(lk.tilt);
       const cr = cos(lk.roll), sr = sin(lk.roll), co = cos(lk.open), so = sin(lk.open);
       const depth = 0.45 * z;
-      if (fl.planetColors && b.hue && !b.mask) b.mask = elementMask(lk, b.hue);
-      tint(fl.planetColors ? b.hue : 0, b.mask);
+      tint(fl.planetColors ? b.hue : 0);
       for (let j = 0; j < lk.n; j++) {
-        let gx, gy, gz = 0, v;
+        let gx, gy, gz = 0, v, wt = 0;
         const kind = lk.kind[j], a = lk.pa[j], w = lk.pb[j];
         if (kind === 0) {  // The limb, lit toward the key light.
           gx = cos(a);
@@ -575,7 +576,8 @@ const RookFlights = (() => {
           gy = a * sin(ang);
           v = 0.5 * lit(gx / a * KEY[0] + gy / a * KEY[1], RING_FLOOR);
         }
-        put(x + gx * size, y + gy * size, PLANET_GAIN * v ** SCREEN_GAMMA * light, depth + 0.3 * gz, 0, 0);
+        if (hue) wt = kind >= 3 ? ringWeight(hue, gx, gy) : weight(hue, gx, gy, gz, st, -ct);  // The axis: the face's pole.
+        put(x + gx * size, y + gy * size, PLANET_GAIN * v ** SCREEN_GAMMA * light, depth + 0.3 * gz, 0, 0, wt);
       }
       // Its moons, each on the one orbit, open to MOON_ASPECT, hidden only while behind the disc.
       let k = 0;
@@ -589,9 +591,10 @@ const RookFlights = (() => {
         const hidden = mz < 0 && mx * mx + my * my < (1 + MOON_SIZE) ** 2;
         for (let j = 0; j < 12; j++) {
           const ra = j < 8 ? MOON_SIZE : 0.45 * MOON_SIZE, aa = j < 8 ? TAU * j / 8 : TAU * j / 4 + 0.6;
-          const gx = mx + ra * cos(aa), gy = my + ra * sin(aa);
+          const gx = mx + ra * cos(aa), gy = my + ra * sin(aa), u = ra / MOON_SIZE;  // u: its place in the moon's radii.
           const v = hidden ? 0 : lit(cos(aa) * KEY[0] + sin(aa) * KEY[1], NIGHT_FLOOR) * 0.85;
-          put(x + gx * size, y + gy * size, PLANET_GAIN * v ** SCREEN_GAMMA * light * grow, depth + 0.3 * mz, 0, 0);
+          const w = hue ? weight(hue, u * cos(aa), u * sin(aa), sqrt(1 - u * u)) : 0;
+          put(x + gx * size, y + gy * size, PLANET_GAIN * v ** SCREEN_GAMMA * light * grow, depth + 0.3 * mz, 0, 0, w);
         }
         if (grow < 1) condense(from, (j) => j / 11, x + mx * size, y + my * size, MOON_SIZE * size, grow * MOON_CONDENSE,
                                MOON_CONDENSE);
@@ -704,7 +707,8 @@ const RookFlights = (() => {
         v *= smooth((t - lag) / 0.12) * (1 - smooth((p - 0.75) / 0.25));
         const tx = 2 * m * (mx - x0) + 2 * h * (x1 - mx), ty = 2 * m * (my - y0) + 2 * h * (y1 - my);
         const q = BEAM_STREAK * (1 - tail / BEAM_GRAINS) / (hypot(tx, ty) || 1);
-        put(gx, gy, v, 0.3, tx * q, ty * q);
+        // Its head wears its planet's colour; its tail and its landing give it back to gold (familiars._comet).
+        put(gx, gy, v, 0.3, tx * q, ty * q, 0.9 * (1 - tail / (BEAM_GRAINS - BEAM_KNOT)) * (1 - smooth((p - 0.45) / 0.5)));
       }
     }
 

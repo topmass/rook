@@ -9905,7 +9905,8 @@ def _build_soft_shaders(look):
     bt = look.get("bloom_tint", (1.0, 0.78, 0.30))
     ht = look.get("highlight_target", (1.0, 0.89, 0.54))
     sp_cut = int(round(float(look.get("sparkle_fraction", 0.12)) * 100))
-    # The agent families' tints (familiars.HUES): grain tone 4 * k + t draws hues[k - 1]'s tone t in place of the gold.
+    # The agent families' tints (familiars.HUES): grain tone 4 * k + t + w blends tone t of the gold into hues[k - 1]'s
+    # tone t by the weight w, its fraction (familiars.GLOWS).
     hues = look.get("hues") or []
 
     def table(name, rows):
@@ -9931,7 +9932,9 @@ void main() {{
     float b = a1.w;
     float d_val = a0.z;
     uint gid = uint(gl_InstanceID);
-    int hue = min(int(a2.y) >> 2, {len(hues)});  // 0 for Rook's own gold, else an agent family's tint.
+    int hue = min(int(a2.y) >> 2, {len(hues)});  // 0 for Rook's own gold, else an agent family's tint,
+    float hk = hue > 0 ? fract(a2.y) : 0.0;  // blended in by this weight.
+    int hi = max(hue, 1) - 1;
     bool is_spark = ((gid * 2654435761u) % 100u) < {sp_cut}u;
     if (d_val <= 0.002 || (spark == 1 && (!is_spark || light_mode > 0))) {{
         gl_Position = vec4(-2.0, -2.0, 0.0, 1.0);
@@ -9948,7 +9951,7 @@ void main() {{
     vec2 l_off = vec2(0.0);
     vec3 ember = vec3({emb[0]:.4f}, {emb[1]:.4f}, {emb[2]:.4f});
     vec3 sp_col = color_set == 1 ? vec3(0.96, 0.90, 1.00)
-        : mix(hue > 0 ? HUE_SPARK[hue - 1] : vec3({spk[0]:.4f}, {spk[1]:.4f}, {spk[2]:.4f}), ember, err);
+        : mix(mix(vec3({spk[0]:.4f}, {spk[1]:.4f}, {spk[2]:.4f}), HUE_SPARK[hi], hk), ember, err);
     float stretch = 0.0;
     vec2 vdir = vec2(1.0, 0.0);
     if (spark == 1) {{
@@ -9966,7 +9969,7 @@ void main() {{
             rad *= {l_gain * lsh_sc:.4f};
             float d_cl = clamp(d_val, 0.25, 1.35) * intensity;
             alpha = min(0.28, {lsh_al:.4f} * (0.55 + 0.45 * norm_b) * min(1.15, d_cl));
-            col = hue > 0 ? 0.75 * HUE_LIGHT[3 * hue - 3] : vec3({lsh_rgb[0]:.4f}, {lsh_rgb[1]:.4f}, {lsh_rgb[2]:.4f});
+            col = mix(vec3({lsh_rgb[0]:.4f}, {lsh_rgb[1]:.4f}, {lsh_rgb[2]:.4f}), 0.75 * HUE_LIGHT[3 * hi], hk);
             l_off = vec2({float(lsh_off[0]):.4f}, {float(lsh_off[1]):.4f}) * scale;
         }} else if (light_mode == 1 && color_set == 0) {{
             rad *= {l_gain * 1.02:.4f};
@@ -9975,12 +9978,12 @@ void main() {{
             if (t == 3) {{
                 col = vec3({lac[0]:.4f}, {lac[1]:.4f}, {lac[2]:.4f});
             }} else if (is_spark) {{
-                col = hue > 0 ? HUE_LIGHT_SPARK[hue - 1] : vec3({lsc[0]:.4f}, {lsc[1]:.4f}, {lsc[2]:.4f});
+                col = mix(vec3({lsc[0]:.4f}, {lsc[1]:.4f}, {lsc[2]:.4f}), HUE_LIGHT_SPARK[hi], hk);
             }} else {{
                 float u_z = clamp(0.5 + 0.45 * zi + 0.12 * (float(t) - 1.0), 0.0, 1.0);
-                vec3 c_far = hue > 0 ? HUE_LIGHT[3 * hue - 3] : vec3({laf[0]:.4f}, {laf[1]:.4f}, {laf[2]:.4f});
-                vec3 c_mid = hue > 0 ? HUE_LIGHT[3 * hue - 2] : vec3({lam[0]:.4f}, {lam[1]:.4f}, {lam[2]:.4f});
-                vec3 c_near = hue > 0 ? HUE_LIGHT[3 * hue - 1] : vec3({lan[0]:.4f}, {lan[1]:.4f}, {lan[2]:.4f});
+                vec3 c_far = mix(vec3({laf[0]:.4f}, {laf[1]:.4f}, {laf[2]:.4f}), HUE_LIGHT[3 * hi], hk);
+                vec3 c_mid = mix(vec3({lam[0]:.4f}, {lam[1]:.4f}, {lam[2]:.4f}), HUE_LIGHT[3 * hi + 1], hk);
+                vec3 c_near = mix(vec3({lan[0]:.4f}, {lan[1]:.4f}, {lan[2]:.4f}), HUE_LIGHT[3 * hi + 2], hk);
                 col = u_z < 0.5 ? mix(c_far, c_mid, u_z * 2.0) : mix(c_mid, c_near, (u_z - 0.5) * 2.0);
             }}
             col = mix(col, vec3(0.70, 0.18, 0.10), err);
@@ -9998,15 +10001,15 @@ void main() {{
                 col = sp_col * ((0.72 + 0.28 * norm_b) * {float(look.get("sparkle_boost", 2.25)):.4f} * tw * d_val * intensity * en_gain);
             }} else {{
                 col = t == 3 ? vec3({acc[0]:.4f}, {acc[1]:.4f}, {acc[2]:.4f})
-                    : hue > 0 ? HUE_TONES[3 * hue - 3 + t]
                     : t == 0 ? vec3({t0[0]:.4f}, {t0[1]:.4f}, {t0[2]:.4f})
                     : t == 1 ? vec3({t1[0]:.4f}, {t1[1]:.4f}, {t1[2]:.4f})
                     : vec3({t2[0]:.4f}, {t2[1]:.4f}, {t2[2]:.4f});
                 col = mix(col, ember, err);
-                if (t < 3 && hue == 0 && zi != 0.0) {{  // The gold's warmth by depth; a tint keeps its own.
+                if (t < 3 && zi != 0.0) {{  // The gold's warmth by depth; a tint keeps its own.
                     col.g = clamp(col.g * (1.0 + 0.12 * zi), 0.34, 0.95);
                     col.b = clamp(col.b * (1.0 + 0.28 * zi), 0.03, 0.60);
                 }}
+                if (t < 3) col = mix(col, mix(HUE_TONES[3 * hi + t], ember, err), hk);
                 col *= (0.38 + 0.50 * norm_b) * d_val * intensity * en_gain;
             }}
             if (glint_k > 0.0 && (is_spark || t < 3)) {{
@@ -10016,7 +10019,7 @@ void main() {{
                                           max(0.05, 0.65 + 0.55 * zi) + 0.25 * sin(u_time * 0.9 + float(gid) * 0.73)));
                 float ndh = dot(nrm, vec3(-0.30, -0.42, 0.856));
                 if (ndh > 0.55) {{
-                    vec3 glint_col = mix(hue > 0 ? HUE_SPARK[hue - 1] : vec3(1.0, 0.84, 0.44), ember, err);
+                    vec3 glint_col = mix(mix(vec3(1.0, 0.84, 0.44), HUE_SPARK[hi], hk), ember, err);
                     col += glint_col * (pow(ndh, 20.0) * 1.45 * glint_k * d_val * intensity * en_gain);
                 }}
             }}
