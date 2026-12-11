@@ -3779,10 +3779,10 @@ def check_agent():
                     "state": "working", "finished": None}
                 assert one["since"] == int(datetime(2026, 12, 5, 10, tzinfo=timezone.utc).timestamp())
                 assert one["doing"].startswith("Wire the flights feed w") and len(one["doing"]) == t3_state.TEXT_CAP
-                assert one["children"] == [
-                    {"id": "s1", "name": "Design A", "model": "claude-haiku-5-5", "state": "working",
-                     "since": one["since"] + 60, "doing": "Reading notes"},
-                    {"id": "s2", "name": "Design B", "model": None, "state": "working", "since": None,
+                assert one["children"] == [  # Each moon carries its own agent and model, for its colour.
+                    {"id": "s1", "name": "Design A", "agent": "claudeAgent", "model": "claude-haiku-5-5",
+                     "state": "working", "since": one["since"] + 60, "doing": "Reading notes"},
+                    {"id": "s2", "name": "Design B", "agent": "codex", "model": None, "state": "working", "since": None,
                      "doing": "Design B"}]
                 assert first[f"{local_m}/t3"]["state"] == "asking" and first[f"{local_m}/t3"]["doing"] == "Asks"
                 pi = first["herdr:pi-1"]
@@ -7369,9 +7369,10 @@ def check_speech():
                 Companion.send_font(c)
                 saved_font["font"] = "garamond"
                 Companion.send_font(c)
+                colors = {"planet_colors": True}
                 assert [json.loads(line) for line in piped] == [
-                    {"event": "overlay", "overlay": {"font": "mono", "flights_view": "hover"}},
-                    {"event": "overlay", "overlay": {"font": "garamond", "flights_view": "hover"}}]
+                    {"event": "overlay", "overlay": {"font": "mono", "flights_view": "hover", **colors}},
+                    {"event": "overlay", "overlay": {"font": "garamond", "flights_view": "hover", **colors}}]
 
                 async def helper_says(*chunks):
                     out = [*chunks, b""]
@@ -7381,7 +7382,7 @@ def check_speech():
                 c.make_mac_talk_router = lambda: None
                 await helper_says(b'{"type": "keys_ready", "keys": ["RightAlt"]}\n', b'{"type": "ready"}\n')
                 assert [json.loads(line) for line in piped] == [
-                    {"event": "overlay", "overlay": {"font": "garamond", "flights_view": "hover"}}]
+                    {"event": "overlay", "overlay": {"font": "garamond", "flights_view": "hover", **colors}}]
                 # The panel's typing box: RookHelper's typed line is the owner's typed request, as on Linux.
                 asked = []
                 pictures = []

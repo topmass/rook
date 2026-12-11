@@ -105,14 +105,49 @@ const RookFlights = (() => {
 
   const lit = (face, floor) => LIT_PEAK * (floor + (1 - floor) * smooth((face + 0.2) / 1.1));
 
+  // familiars.family_of and HUES: an agent family's tint, by its model first (Antigravity can run a Claude model),
+  // then its agent. 3 is Claude copper, 2 Antigravity sapphire, 1 Codex silver (the Devs look's hues[k - 1]), and 0
+  // Rook's own gold, for Herdr, Pi or anything unknown.
+  const HUE_WORDS = [[3, ["claude", "opus", "sonnet", "haiku", "fable"]], [2, ["gemini", "antigravity", "neon"]],
+                     [1, ["codex", "gpt", "sol", "o1", "o3", "o4"]]];
+  function hueOf(model, agent) {
+    for (const name of [model, agent]) {
+      const words = new Set(String(name || "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/));
+      for (const [hue, list] of HUE_WORDS) if (list.some((w) => words.has(w))) return hue;
+      if (words.has("herdr") || words.has("pi")) return 0;
+    }
+    return 0;
+  }
+  // A subagent's own tint, or null when it names neither agent nor model: its moon takes its planet's.
+  const moonHue = (c) => (c.agent || c.model ? hueOf(c.model, c.agent) : null);
+  // familiars.GLOWS by hue: where a planet's colour lives, as light would fall. A grain at (x, y, z) on the unit sphere
+  // blends from gold into its tint by top * smooth(a + kn * night + kz * z + kp * pole), a ring grain by
+  // top * smooth(ra + rn * night): Codex a platinum rim light on the night side, Claude a copper-ember heart, Antigravity
+  // a sapphire aurora at both poles. Each: [[a, kn, kz, kp], [ra, rn], top].
+  const GLOWS = { 1: [[0.2, 1.4, -2.6, 0], [0.3, 0.6], 0.9], 3: [[-0.7, 0, 1.9, 0], [0.22, 0], 0.85],
+                  2: [[-1.55, 0, 0, 2.75], [-1, 0], 0.9] };
+  // A surface grain's tint weight for hue at (x, y, z), its spin axis on screen (ax, ay).
+  function weight(hue, x, y, z, ax = 0, ay = 1) {
+    const g = GLOWS[hue];
+    if (!g) return 0;
+    const [a, kn, kz, kp] = g[0];
+    return g[2] * smooth(a - kn * (x * KEY[0] + y * KEY[1] + z * KEY[2]) + kz * z + kp * abs(x * ax + y * ay));
+  }
+  function ringWeight(hue, x, y) {  // A ring grain's.
+    const g = GLOWS[hue];
+    return g ? g[2] * smooth(g[1][0] - g[1][1] * (x * KEY[0] + y * KEY[1]) / (hypot(x, y) || 1)) : 0;
+  }
+
   function create() {
     const rows = new Float32Array(POOL * 6);
-    const frame = { rows, count: 0, offsetY: 0 };
+    const hues = new Float32Array(POOL);  // Each grain's tint (see hueOf), drawn by RookPresence's DustGL.
+    const frame = { rows, hues, count: 0, offsetY: 0 };
     const p3 = [0, 0, 0];
     const bodies = new Map();  // id: body, in arrival order.
     const labels = [];  // This frame's names and the pointed planet's detail line (see names).
     const fl = {
       view: "hover", stage: CRESCENT, known: new Map(), last: null,
+      planetColors: true,  // The planet_colors setting: planets, moons, pulses and names in their agent's colour.
       hoverOn: false, hoverUntil: -Infinity, hovered: null, hoverK: 0, hoverA: 0,
       outP: 0, giveP: 0, out: 0, give: 0, fanK: 0, drop: 0, dropVel: 0,
       phase: 0, traceA: 0, spread: 1, quiet: 0,
@@ -248,12 +283,15 @@ const RookFlights = (() => {
       }
       const b = {
         id: f.id, name: f.name, model: f.model || f.agent || "", doing: f.doing !== f.name ? f.doing : null,
+        hue: hueOf(f.model, f.agent),
         look: look(f.id), seat, seatFrom: seat, seatAt: -Infinity, theta: seat, born: now, origin: false,
         bangAt: null, finishAt: null, askingAt: null, answeredAt: null, phase: 0, moonT: 0, rate: 1, ask: 0, liftK: 0,
         // On the line as drawn now, at the others' size.
         shrink: live.length ? live[0].shrink : 1, spread: fl.spread, nameA: 0, behind: 0, last: null, low: 0, moons: [],
       };
-      for (const c of f.children) b.moons.push({ id: c.id, born: now - MOON_CONDENSE, gone: null, place: b.moons.length });
+      for (const c of f.children) {
+        b.moons.push({ id: c.id, hue: moonHue(c), born: now - MOON_CONDENSE, gone: null, place: b.moons.length });
+      }
       if (f.state === "asking") b.askingAt = now;
       bodies.set(f.id, b);
       return b;
@@ -312,7 +350,10 @@ const RookFlights = (() => {
         const kids = [], kidIds = new Set();
         for (const c of Array.isArray(f.children) ? f.children : []) {
           const cid = c && typeof c === "object" ? text(c.id) : "";
-          if (cid && !kidIds.has(cid)) { kidIds.add(cid); kids.push({ id: cid }); }
+          if (cid && !kidIds.has(cid)) {
+            kidIds.add(cid);
+            kids.push({ id: cid, agent: text(c.agent, 60), model: text(c.model, 60) });
+          }
         }
         out.push({ id, name: text(f.name) || "A thread", agent: text(f.agent, 60), model: text(f.model, 60),
                    state: f.state, doing: text(f.doing), children: kids });
@@ -341,9 +382,13 @@ const RookFlights = (() => {
         b.doing = f.doing !== f.name ? f.doing : null;
         if (f.state === "asking" && (b.askingAt === null || b.answeredAt !== null)) [b.askingAt, b.answeredAt] = [now, null];
         else if (f.state === "working" && b.askingAt !== null && b.answeredAt === null) b.answeredAt = shown ? now : -Infinity;
-        const kids = new Set(f.children.map((c) => c.id));
+        const kids = new Map(f.children.map((c) => [c.id, c]));
         const live = new Set(b.moons.filter((m) => m.gone === null).map((m) => m.id));
-        for (const cid of kids) if (!live.has(cid)) b.moons.push({ id: cid, born: shown ? now : now - MOON_CONDENSE, gone: null, place: b.moons.length });
+        for (const [cid, c] of kids) {
+          if (!live.has(cid)) {
+            b.moons.push({ id: cid, hue: moonHue(c), born: shown ? now : now - MOON_CONDENSE, gone: null, place: b.moons.length });
+          }
+        }
         for (const m of b.moons) if (m.gone === null && !kids.has(m.id)) m.gone = shown ? now : -Infinity;
       }
       const ids = new Set(flights.map((f) => f.id));
@@ -393,8 +438,13 @@ const RookFlights = (() => {
 
     // ---- rows ----
     let n = 0;
-    function put(x, y, v, z, vx, vy) {
+    // The tint the next grains take: set for each planet, moon and comet, else Rook's gold. Each grain blends into it
+    // by its weight w (see GLOWS), carried as hues' fraction: hue + w, as familiars carries it in the tone.
+    let hue = 0;
+    const tint = (h) => { hue = h; };
+    function put(x, y, v, z, vx, vy, w = 0) {
       if (n >= POOL) return;
+      hues[n] = hue && w > 0.004 ? hue + min(w, 0.999) : 0;
       const k = n * 6;
       rows[k] = x;
       rows[k + 1] = y + LOOP_Y;
@@ -499,8 +549,9 @@ const RookFlights = (() => {
       const lk = b.look, ph = b.phase, ct = cos(lk.tilt), st = sin(lk.tilt);
       const cr = cos(lk.roll), sr = sin(lk.roll), co = cos(lk.open), so = sin(lk.open);
       const depth = 0.45 * z;
+      tint(fl.planetColors ? b.hue : 0);
       for (let j = 0; j < lk.n; j++) {
-        let gx, gy, gz = 0, v;
+        let gx, gy, gz = 0, v, wt = 0;
         const kind = lk.kind[j], a = lk.pa[j], w = lk.pb[j];
         if (kind === 0) {  // The limb, lit toward the key light.
           gx = cos(a);
@@ -525,12 +576,14 @@ const RookFlights = (() => {
           gy = a * sin(ang);
           v = 0.5 * lit(gx / a * KEY[0] + gy / a * KEY[1], RING_FLOOR);
         }
-        put(x + gx * size, y + gy * size, PLANET_GAIN * v ** SCREEN_GAMMA * light, depth + 0.3 * gz, 0, 0);
+        if (hue) wt = kind >= 3 ? ringWeight(hue, gx, gy) : weight(hue, gx, gy, gz, st, -ct);  // The axis: the face's pole.
+        put(x + gx * size, y + gy * size, PLANET_GAIN * v ** SCREEN_GAMMA * light, depth + 0.3 * gz, 0, 0, wt);
       }
       // Its moons, each on the one orbit, open to MOON_ASPECT, hidden only while behind the disc.
       let k = 0;
       for (const m of b.moons) {
         const from = n;
+        tint(fl.planetColors ? m.hue ?? b.hue : 0);
         const grow = smooth((now - m.born) / MOON_CONDENSE) * (m.gone === null ? 1 : 1 - smooth((now - m.gone) / MOON_THIN));
         const ang = TAU * (MOON_PHASES[k % 4] + b.moonT / MOON_LAP) + 0.15 * (k >> 2);
         if (m.gone === null) k += 1;
@@ -538,9 +591,10 @@ const RookFlights = (() => {
         const hidden = mz < 0 && mx * mx + my * my < (1 + MOON_SIZE) ** 2;
         for (let j = 0; j < 12; j++) {
           const ra = j < 8 ? MOON_SIZE : 0.45 * MOON_SIZE, aa = j < 8 ? TAU * j / 8 : TAU * j / 4 + 0.6;
-          const gx = mx + ra * cos(aa), gy = my + ra * sin(aa);
+          const gx = mx + ra * cos(aa), gy = my + ra * sin(aa), u = ra / MOON_SIZE;  // u: its place in the moon's radii.
           const v = hidden ? 0 : lit(cos(aa) * KEY[0] + sin(aa) * KEY[1], NIGHT_FLOOR) * 0.85;
-          put(x + gx * size, y + gy * size, PLANET_GAIN * v ** SCREEN_GAMMA * light * grow, depth + 0.3 * mz, 0, 0);
+          const w = hue ? weight(hue, u * cos(aa), u * sin(aa), sqrt(1 - u * u)) : 0;
+          put(x + gx * size, y + gy * size, PLANET_GAIN * v ** SCREEN_GAMMA * light * grow, depth + 0.3 * mz, 0, 0, w);
         }
         if (grow < 1) condense(from, (j) => j / 11, x + mx * size, y + my * size, MOON_SIZE * size, grow * MOON_CONDENSE,
                                MOON_CONDENSE);
@@ -653,7 +707,8 @@ const RookFlights = (() => {
         v *= smooth((t - lag) / 0.12) * (1 - smooth((p - 0.75) / 0.25));
         const tx = 2 * m * (mx - x0) + 2 * h * (x1 - mx), ty = 2 * m * (my - y0) + 2 * h * (y1 - my);
         const q = BEAM_STREAK * (1 - tail / BEAM_GRAINS) / (hypot(tx, ty) || 1);
-        put(gx, gy, v, 0.3, tx * q, ty * q);
+        // Its head wears its planet's colour; its tail and its landing give it back to gold (familiars._comet).
+        put(gx, gy, v, 0.3, tx * q, ty * q, 0.9 * (1 - tail / (BEAM_GRAINS - BEAM_KNOT)) * (1 - smooth((p - 0.45) / 0.5)));
       }
     }
 
@@ -758,6 +813,7 @@ const RookFlights = (() => {
         }
         if (b.finishAt !== null) thin(from, orders, x, y, size, now - b.finishAt, THIN);
         fold(b, from, x, y, size, now);
+        tint(0);
       }
       for (const [id, t0] of fl.throws) {  // Thrown from the loop's lobe on the planet's side, swinging round into it.
         const b = bodies.get(id), t = now - t0;
@@ -775,7 +831,9 @@ const RookFlights = (() => {
         const d = hypot(lx - x, ly - y) || 1, ux = (lx - x) / d, uy = (ly - y) / d;
         const bow = BEAM_BOW * (d - size) * (x * uy - y * ux > 0 ? 1 : -1);
         const x0 = x + ux * size, y0 = y + uy * size;
+        tint(fl.planetColors ? b.hue : 0);  // A thread's news comes in its planet's colour.
         comet(x0, y0, (x0 + lx) / 2 - uy * bow, (y0 + ly) / 2 + ux * bow, lx, ly, t, flight);
+        tint(0);
       }
       waves(now);
       if (fl.give < 1) for (let j = 0; j < n; j++) rows[j * 6 + 2] *= fl.give;
@@ -798,7 +856,10 @@ const RookFlights = (() => {
         if (fl.stage === ORRERY && fl.hovered !== b.id) a *= max(smooth((z + 0.25) / 0.4), fresh * (1 - b.behind));
         if (b.finishAt !== null) a *= 1 - smooth((now - b.finishAt) / 0.6);
         const top = y + b.low + NAME_GAP;
-        if (a * seen > 0.004) labels.push({ id: b.id, kind: "name", text: b.name, x, y: top + LOOP_Y, a: a * seen });
+        if (a * seen > 0.004) {  // hue tints the name (see presence.css) while planet_colors is on.
+          labels.push({ id: b.id, kind: "name", text: b.name, x, y: top + LOOP_Y, a: a * seen,
+                        hue: fl.planetColors ? b.hue : 0 });
+        }
         if (fl.hovered === b.id && fl.hoverA > 0.004) {
           const detail = [b.model, b.doing].filter(Boolean).join(" · ");
           if (detail) labels.push({ id: b.id, kind: "detail", text: detail, x, y: top + 16 + LOOP_Y,
@@ -889,6 +950,10 @@ const RookFlights = (() => {
         if (["hover", "always", "off"].includes(v)) fl.view = v;
         if (v === "off") { bodies.clear(); fl.fan = null; }
       },
+      // The planet_colors setting, true or false: every frame's rows and names read it.
+      setColors(on) {
+        if (typeof on === "boolean") fl.planetColors = on;
+      },
       // Whether a hover on the resting loop may open the crescent: flights in flight, and room to draw them.
       hoverable: () => fl.view !== "off" && fl.drawable && [...bodies.values()].some((b) => b.finishAt === null),
       info: () => ({
@@ -901,5 +966,5 @@ const RookFlights = (() => {
     };
   }
 
-  return { create, BANG, NEWBORN_NAME, THROW_TIME, DROP };
+  return { create, hueOf, BANG, NEWBORN_NAME, THROW_TIME, DROP };
 })();
