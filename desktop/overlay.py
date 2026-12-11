@@ -4545,8 +4545,9 @@ class DispatchState:
             return outcome_only
         t = max(0.0, now - self.t0)
         for row, outcome in matched:
-            if outcome in ("not-landed", "unknown") and row.get("held") and not row["flight"]:  # A launch that failed
-                row["familiar"] = row["held"] = False  # or settled unknown has no planet: show its name and mark.
+            # A held send that failed, or a launch that settled unknown, has no planet: show its name and mark.
+            if row.get("held") and (outcome == "not-landed" or (outcome == "unknown" and not row["flight"])):
+                row["familiar"] = row["held"] = False
             if outcome != row["outcome"]:
                 row["outcome"] = outcome
                 if outcome is not None:
@@ -6563,11 +6564,16 @@ class Scene:
                         self.send_burst = max(self.send_burst, new) if riding else new  # One fire serves both.
                         if (not self.dark and self.flights_view != "off" and not self.flights_faulted and self.spring_gl
                                 and self.view is None and not self.flights_panel):
-                            # A launch (no thread yet) shows as its planet's birth alone: no strand, head, name or
-                            # mark of its own. Rook sends the turn's whole list again as each call streams in, so a
-                            # launch held before stays held once its thread is known: never a send's strand or comet.
+                            # A launch (no thread yet), or a send that wakes a thread with no planet in flight (see
+                            # _send_new), shows as its planet's birth alone: no strand, head, name or mark of its own.
+                            # Rook sends the turn's whole list again as each call streams in, so a send held before
+                            # stays held once its planet is in: never a send's strand or comet.
+                            fl = self.flights
+                            live = fl.flock.bodies if fl is not None and fl.flock is not None else {}
+
                             def launch(r):
-                                return ((not r["flight"] or r["id"] in self.held_sends)
+                                return ((not r["flight"] or r["id"] in self.held_sends or r["flight"] not in live
+                                         or live[r["flight"]].finish_at is not None)
                                         and r["outcome"] not in ("not-landed", "unknown"))
                             for row in ds.folded_rows:
                                 row["held"] = launch(row)

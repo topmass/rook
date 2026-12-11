@@ -828,12 +828,13 @@ def check_pool():
 
 def check_strand_birth():
     """On the stage, a send's flight is born at its strand's end, and the fan row's name, mark and lit head give way:
-    the head (the engine's 14 px row) never draws once the planet is in, while a twin send with no planet draws it."""
+    the head (the engine's 14 px row) never draws once the planet is in, while a twin send that failed draws it."""
     heads = []
     for planet in (True, False):
         sc, clock, run = live(ids=(0, 1), staged=True)
         feed(sc, {"state": "thinking"}, clock.t)
-        feed(sc, {"send": [{"id": "k5", "name": NAMES[5], "flight": "oak/t5", "outcome": "pending"}]}, clock.t)
+        outcome = "pending" if planet else "failed"
+        feed(sc, {"send": [{"id": "k5", "name": NAMES[5], "flight": "oak/t5", "outcome": outcome}]}, clock.t)
         run(0.3)
         if planet:
             feed(sc, {"flights": roster([0, 1, 5])}, clock.t)
@@ -847,6 +848,52 @@ def check_strand_birth():
         if planet:
             assert sc.dispatch.reveal_rows(clock.t) == [], "no fan name for it"
     assert heads[0] == 0 < heads[1], ("no lit head once it is a planet", heads)
+
+
+def check_wake_send():
+    """A send that wakes a thread with no planet in flight shows as its planet's birth alone, like a launch: with other
+    planets in flight or none yet, and with a Bash call beside it. No strand, head or name draws, the genesis form holds
+    (never an old send form), and the planet bangs. A send to a planet in flight is thrown as a comet, with no strand.
+    A wake that failed shows its row."""
+    wake = {"id": "k5", "name": NAMES[5], "flight": "oak/t5", "outcome": "pending"}
+    for ids in ((0, 1), ()):
+        sc, clock, run = live(ids=ids)
+        assert (sc.flights is None) == (not ids)
+        feed(sc, {"state": "thinking", "activity": "t3_thread_send"}, clock.t)
+        feed(sc, {"send": [dict(wake)]}, clock.t)
+        feed(sc, {"activity": "Bash"}, clock.t)  # A command beside it, and the list again as the calls stream in.
+        feed(sc, {"send": [dict(wake)]}, clock.t)
+        row = sc.dispatch.rows[0]
+        assert row.get("held") and sc.send_burst == 1.0, (ids, "the wake is held for its planet")
+        for k in range(round(3.5 * FPS)):
+            if k == round(1.2 * FPS):
+                assert sc.dispatch_active(clock.t), ids
+                feed(sc, {"send": [{"id": "k5", "outcome": "landed"}]}, clock.t)
+                feed(sc, {"flights": roster([*ids, 5])}, clock.t)
+                assert sc.flights.flock.bodies["oak/t5"].bang_at is not None, (ids, "it bangs")
+            run(1 / FPS)
+            assert sc.form not in ("send_turbine", "send_array"), (ids, sc.form)
+            ds = sc.dispatch
+            if ds is not None:
+                assert ds.eval_gl_rows(clock.t) == [] and ds.reveal_rows(clock.t) == [], (ids, clock.t, "a strand")
+                assert sc.form == "send_genesis" or not sc.dispatch_active(clock.t), (ids, sc.form)
+        assert sc.flights.flock.throws == [], (ids, "thrown into its own new planet")
+    sc, clock, run = live(ids=(0, 1))  # A send to a planet in flight: a comet.
+    feed(sc, {"state": "thinking", "activity": "t3_thread_send"}, clock.t)
+    feed(sc, {"send": [{"id": "k0", "name": NAMES[0], "flight": "oak/t0", "outcome": "pending"}]}, clock.t)
+    feed(sc, {"activity": "Bash"}, clock.t)
+    assert not sc.dispatch.rows[0].get("held") and sc.send_burst == 0.0, "a send to a planet in flight"
+    for _ in range(round(2.0 * FPS)):
+        run(1 / FPS)
+        assert sc.dispatch is None or sc.dispatch.eval_gl_rows(clock.t) == [], (clock.t, "a strand over the comet")
+    assert sc.dispatch.rows[0]["thrown"] and [th[0] for th in sc.flights.flock.throws] == ["oak/t0"], "the comet"
+    sc, clock, run = live(ids=(0, 1))  # A wake that failed shows its name and mark.
+    feed(sc, {"state": "thinking", "activity": "t3_thread_send"}, clock.t)
+    feed(sc, {"send": [dict(wake)]}, clock.t)
+    run(0.5)
+    feed(sc, {"send": [{"id": "k5", "outcome": "failed"}]}, clock.t)
+    row = sc.dispatch.rows[0]
+    assert not row["held"] and not row["familiar"] and row["outcome"] == "not-landed", "a failed wake shows its row"
 
 
 def check_launch_ten():
@@ -1929,11 +1976,11 @@ CASES = (check_pulses, check_form_shimmer, check_ask_and_land, check_bodies, che
          check_stage_foot, check_window_height, check_grow_bounded, check_name_cut, check_land_again,
          check_give_way_hover, check_small_words, check_room_change_height, check_wide_words, check_theme_wraps,
          check_hover_survey, check_balanced_wrap, check_bounded, check_reused_ids, check_name_cache, check_long_name,
-         check_answers, check_list_edges, check_strand_birth, check_launch_ten)
+         check_answers, check_list_edges, check_strand_birth, check_wake_send, check_launch_ten)
 CASES_APART = {"check_faults", "check_early_landing", "check_landed_lines", "check_landed_stacks", "check_stage_foot",
                "check_window_height", "check_grow_bounded", "check_name_cut", "check_land_again", "check_small_words",
                "check_wide_words", "check_balanced_wrap", "check_bounded", "check_long_name", "check_list_edges",
-               "check_strand_birth", "check_launch_ten"}
+               "check_strand_birth", "check_wake_send", "check_launch_ten"}
 
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if a not in ("--light", "--2x")]
