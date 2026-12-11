@@ -705,9 +705,11 @@ function DustGL(canvas, look) {
   const sparkCut = Math.round(look.sparkle_fraction * 100);
   // The agent families' tints (phone/flights.js hueOf): a layer grain of hue k draws the look's hues[k - 1].
   const hues = look.hues || [];
-  const table = (name, list) => `const vec3 ${name}[${Math.max(1, list.length)}] = vec3[](${
-    (list.length ? list : [[0, 0, 0]]).map(v3).join(", ")});`;
-  const HUE_GLSL = `${table("HUE_TONES", hues.flatMap((h) => h.tones_lin))}
+  const table = (name, list, empty = 1) => {
+    const rows = list.length ? list : Array.from({ length: empty }, () => [0, 0, 0]);
+    return `const vec3 ${name}[${rows.length}] = vec3[](${rows.map(v3).join(", ")});`;
+  };
+  const HUE_GLSL = `${table("HUE_TONES", hues.flatMap((h) => h.tones_lin), 3)}
 ${table("HUE_SPARK", hues.map((h) => h.spark_lin))}`;
 
   const GRAIN_VERT = `#version 300 es
@@ -762,7 +764,7 @@ void main() {
         col.g = clamp(col.g * (1.0 + 0.12 * zi), 0.34, 0.95);
         col.b = clamp(col.b * (1.0 + 0.28 * zi), 0.03, 0.60);
       }
-      if (t < 3) col = mix(col, mix(HUE_TONES[3 * hi + t], ember, err), hk);
+      if (t < 3 && hk > 0.0) col = mix(col, mix(HUE_TONES[3 * hi + t], ember, err), hk);
       col *= (0.38 + 0.50 * norm_b) * d_val * intensity * ${f(look.energy_gain)};
     }
     if (is_spark || t < 3) {

@@ -9909,13 +9909,13 @@ def _build_soft_shaders(look):
     # tone t by the weight w, its fraction (familiars.GLOWS).
     hues = look.get("hues") or []
 
-    def table(name, rows):
-        rows = rows or [(0.0, 0.0, 0.0)]
+    def table(name, rows, empty=1):
+        rows = rows or [(0.0, 0.0, 0.0)] * empty
         return (f"const vec3 {name}[{len(rows)}] = vec3[]("
                 + ", ".join(f"vec3({r:.4f}, {g:.4f}, {b:.4f})" for r, g, b in rows) + ");")
-    hue_glsl = "\n".join((table("HUE_TONES", [t for h in hues for t in h["tones_lin"]]),
+    hue_glsl = "\n".join((table("HUE_TONES", [t for h in hues for t in h["tones_lin"]], 3),
                           table("HUE_SPARK", [h["spark_lin"] for h in hues]),
-                          table("HUE_LIGHT", [t for h in hues for t in h["light"]]),
+                          table("HUE_LIGHT", [t for h in hues for t in h["light"]], 3),
                           table("HUE_LIGHT_SPARK", [h["light_spark"] for h in hues])))
     soft_vert = f"""#version 430 core
 layout(location = 0) in vec4 a0;  // x, y, depth_bright, z_norm
@@ -9981,9 +9981,14 @@ void main() {{
                 col = mix(vec3({lsc[0]:.4f}, {lsc[1]:.4f}, {lsc[2]:.4f}), HUE_LIGHT_SPARK[hi], hk);
             }} else {{
                 float u_z = clamp(0.5 + 0.45 * zi + 0.12 * (float(t) - 1.0), 0.0, 1.0);
-                vec3 c_far = mix(vec3({laf[0]:.4f}, {laf[1]:.4f}, {laf[2]:.4f}), HUE_LIGHT[3 * hi], hk);
-                vec3 c_mid = mix(vec3({lam[0]:.4f}, {lam[1]:.4f}, {lam[2]:.4f}), HUE_LIGHT[3 * hi + 1], hk);
-                vec3 c_near = mix(vec3({lan[0]:.4f}, {lan[1]:.4f}, {lan[2]:.4f}), HUE_LIGHT[3 * hi + 2], hk);
+                vec3 c_far = vec3({laf[0]:.4f}, {laf[1]:.4f}, {laf[2]:.4f});
+                vec3 c_mid = vec3({lam[0]:.4f}, {lam[1]:.4f}, {lam[2]:.4f});
+                vec3 c_near = vec3({lan[0]:.4f}, {lan[1]:.4f}, {lan[2]:.4f});
+                if (hk > 0.0) {{
+                    c_far = mix(c_far, HUE_LIGHT[3 * hi], hk);
+                    c_mid = mix(c_mid, HUE_LIGHT[3 * hi + 1], hk);
+                    c_near = mix(c_near, HUE_LIGHT[3 * hi + 2], hk);
+                }}
                 col = u_z < 0.5 ? mix(c_far, c_mid, u_z * 2.0) : mix(c_mid, c_near, (u_z - 0.5) * 2.0);
             }}
             col = mix(col, vec3(0.70, 0.18, 0.10), err);
@@ -10009,7 +10014,7 @@ void main() {{
                     col.g = clamp(col.g * (1.0 + 0.12 * zi), 0.34, 0.95);
                     col.b = clamp(col.b * (1.0 + 0.28 * zi), 0.03, 0.60);
                 }}
-                if (t < 3) col = mix(col, mix(HUE_TONES[3 * hi + t], ember, err), hk);
+                if (t < 3 && hk > 0.0) col = mix(col, mix(HUE_TONES[3 * hi + t], ember, err), hk);
                 col *= (0.38 + 0.50 * norm_b) * d_val * intensity * en_gain;
             }}
             if (glint_k > 0.0 && (is_spark || t < 3)) {{
