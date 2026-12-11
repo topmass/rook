@@ -800,7 +800,7 @@ const RookFlights = (() => {
         const s = infoldScale(), light = smooth(fl.out / 0.6);
         for (let j = 0; j < n; j++) {
           rows[j * 6] *= s;
-          rows[j * 6 + 1] *= s;
+          rows[j * 6 + 1] = LOOP_Y + (rows[j * 6 + 1] - LOOP_Y) * s;
           rows[j * 6 + 2] *= light;
         }
       }

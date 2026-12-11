@@ -4304,6 +4304,8 @@ class DispatchState:
         self.total = 0.0
         self.cut = None  # When leave() began the teardown, seconds after t0; outcomes then move it no more.
         self.orrery = False  # The orrery shows the send (see Scene.handle): no row draws a strand, head, name or mark.
+        self.clock_fire = None  # Pinned fire for a post-burst fan, kept if Scene.genesis_fire clears on state change.
+        self.burst_fire = None  # Fire time of this fan's genesis burst (or the spent turn fire it rides), else None.
         self._recompute_schedule(0.0)
         self._fit_cache: dict[tuple, tuple[str, int, int]] = {}
         self._rooms = (DISPATCH_MAX_W, DISPATCH_MAX_W)  # The last layout's (left, right) name room.
@@ -5444,11 +5446,12 @@ class FlightsState:
         down, or one a later send's fire replaced."""
         genesis = scene.form == "send_genesis" or (scene.form not in devs_pack.SEND_FORMS
                                                    and SEND_CYCLE[1 % len(SEND_CYCLE)] == "send_genesis")
-        fire = (scene.send_clock(now)[0] + familiars.WAVE_LAG if genesis and scene.send_burst >= 1.0
-                and scene.dispatch is not None and self._fan_at_loop(scene, now) else None)
+        ds = scene.dispatch
+        fire = (ds.burst_fire + familiars.WAVE_LAG if genesis and scene.send_burst >= 1.0
+                and ds is not None and ds.burst_fire is not None and self._fan_at_loop(scene, now) else None)
         if any(s > now and s != fire for s in self.flock.shocks):
             self.flock.shocks = [s for s in self.flock.shocks if s <= now or s == fire]
-        if fire is not None and fire > now:  # One already past is a spent burst's (a riding send's after the turn).
+        if fire is not None and now < fire + familiars.SHOCK_LINK:
             self.flock.shock(fire)  # The loop bursts for a new thread: its wave runs out.
 
     def _throw(self, scene, now):
@@ -5951,8 +5954,8 @@ class Scene:
         """The orrery spirals into the send's gathered form after its fan (familiars.fold): the form holds where it is
         until the orrery has gone. Only then does the turn's next form start, or the presence rise to its rest."""
         fl = self.flights
-        return fl is not None and not fl.staged and fl.flock is not None and fl.flock.stage is familiars.ORRERY and (
-            fl.visible())
+        return (self.dispatch is not None and fl is not None and not fl.staged and fl.flock is not None
+                and fl.flock.stage is familiars.ORRERY and fl.visible())
 
     def send_clock(self, now):
         """For the send forms: when the first strand leaves its port, and how far the form has gathered into its
@@ -5961,8 +5964,8 @@ class Scene:
         if ds is None or not ds.rows:
             return self.form_at + devs_pack.SEND_FIRE, 0.0
         gather = 0.0 if ds.hold == 0.0 else min(1.0, max(0.0, (now - ds.t0 - ds.end_at) / DISPATCH_OUT))
-        if self.genesis_fire is not None and self.genesis_fire <= ds.t0:  # A fan after the turn's big bang keeps its
-            return self.genesis_fire, gather  # fire: the form stays burst, and no second wave runs out.
+        if ds.clock_fire is not None:  # A fan after the turn's big bang keeps its fire, even if the turn ends.
+            return ds.clock_fire, gather
         return ds.t0 + ds.rows[0]["begin"], gather
 
     def _send_new(self):
@@ -6582,8 +6585,12 @@ class Scene:
                     if self.dispatch is not None:  # Before this message's flights: a new thread is not in flight yet.
                         new = 1.0 if self._send_new() and not spent else 0.0
                         self.send_burst = max(self.send_burst, new) if riding else new  # One fire serves both.
-                        if self.send_burst >= 1.0 and not spent:
-                            self.genesis_fire = self.send_clock(now)[0]
+                        if spent:
+                            ds.clock_fire = self.genesis_fire
+                        if self.send_burst >= 1.0:
+                            ds.burst_fire = self.genesis_fire if spent else ds.t0 + ds.rows[0]["begin"]
+                            if not spent:
+                                self.genesis_fire = ds.burst_fire
                         if (not self.dark and self.flights_view != "off" and not self.flights_faulted and self.spring_gl
                                 and self.view is None and not self.flights_panel):
                             ds.orrery = True  # The orrery alone shows the send: births and comets, never a fan row.

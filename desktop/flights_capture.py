@@ -1236,6 +1236,30 @@ def check_orrery_spiral():
         run(1 / FPS)  # Gone: the turn's next form starts; the resting loop's rises to its rest, well above.
         assert sc.form not in ov.devs_pack.SEND_FORMS and (end is None or sc.form == "loop"), (end, sc.form)
         assert end is None or sc.dispatch is None and sc.rest_y_offset() < -50.0, (end, "the loop rises after")
+    # Idle desk (flights created lazily after fire): the wave still registers while within SHOCK_LINK, and an abrupt
+    # interrupt (listening) drops give immediately instead of holding the orrery for INFOLD s.
+    sc, clock, run = live(ids=())
+    assert sc.flights is None
+    feed(sc, {"state": "thinking", "activity": "t3_thread_launch"}, clock.t)
+    run(0.5)
+    feed(sc, {"send": [{"id": "k0", "name": NAMES[10], "outcome": "pending"}]}, clock.t)
+    run(ov.devs_pack.SEND_FIRE + fm.WAVE_LAG + 0.08)  # First flights arrives slightly after fire, mid-wave.
+    feed(sc, {"flights": roster([10])}, clock.t)
+    fl = sc.flights
+    assert fl is not None and len(fl.flock.shocks) == 1, ("idle-desk wave registered", fl and fl.flock.shocks)
+    assert fl.flock.bodies["oak/t10"].bang_at is not None, "planet still big-bangs from idle desk"
+    run(0.3)
+    # A fast-ending riding retry within 0.2 s of the state change must never schedule a second wave.
+    feed(sc, {"send": [{"id": "k0", "name": NAMES[10], "outcome": "landed", "flight": "oak/t10"},
+                       {"id": "k1", "name": NAMES[11], "outcome": "pending"}]}, clock.t)
+    run(0.1)
+    feed(sc, {"state": "ready"}, clock.t)
+    run(0.2)
+    assert len(fl.flock.shocks) == 1, ("no spurious second wave on fast-ending retry", fl.flock.shocks)
+    # Abrupt interrupt clears dispatch and drops give promptly without holding for INFOLD s.
+    feed(sc, {"state": "listening"}, clock.t)
+    run(0.2)
+    assert sc.dispatch is None and fl.give < 0.9, ("abrupt listening drops give promptly", sc.dispatch, fl.give)
 
 
 def check_landed_lines():
