@@ -2830,10 +2830,10 @@ def _terminal_paragraphs(blocks, ch, rule_chars):
 def _panel_rect(bounds, centre_x, anchor_y, moved=None, natural_h=None, share=None):
     """Where the last-answer panel goes, in layer-shell margin coordinates: (x, y, width, height, height cap).
     bounds is the free area of the monitor, or the game window in WoW mode. By default the panel sits centred under
-    the swarm with its top where the captions start, and may grow down to the bottom margin, so it never covers Rook;
-    a short game window still gives it half its height. moved is where the owner dragged it: dragged, or with a share
-    of the height (the companion stage), it may grow to that share. It stays fully inside bounds, so a tall panel
-    moves up as far as it must."""
+    the swarm, in the middle of bounds, but never above where the captions start, and may grow down to the bottom
+    margin, so it never covers Rook; a short game window still gives it half its height. moved is where the owner
+    dragged it: dragged, or with a share of the height (the companion stage), it may grow to that share. It stays
+    fully inside bounds, so a tall panel moves up as far as it must."""
     bx, by, bw, bh = bounds
     w = int(min(TERM_W, bw - 2 * TERM_MARGIN))
     full = bh - 2 * TERM_MARGIN
@@ -2842,6 +2842,8 @@ def _panel_rect(bounds, centre_x, anchor_y, moved=None, natural_h=None, share=No
     else:
         cap = int(min((share or 1.0) * bh, full))
     h = cap if natural_h is None else int(min(natural_h, cap))
+    if share is None:  # The middle of bounds, while the card fits there under Rook.
+        anchor_y = max(anchor_y, by + (bh - h) / 2)
     x, y = moved if moved else (centre_x - w / 2, anchor_y)
     x = min(max(x, bx + TERM_MARGIN), bx + bw - TERM_MARGIN - w)
     y = min(max(y, by + TERM_MARGIN), by + bh - TERM_MARGIN - h)
@@ -12064,7 +12066,7 @@ class Overlay(Gtk.Application):
         self.outbox = []  # (text, pasted) for each message sent while an image in it was still being saved.
         self._answer_size = None  # ((answer, width), content height), so dragging does not lay the answer out again.
         self._answer_xy = (0, 0)
-        self.panel_pos = None  # Where the owner dragged the panel, kept until Rook restarts.
+        self.panel_pos = None  # Where the owner dragged the panel, kept until the panel closes.
         self._drag = None
         self.bounds = None
         self.opacity = 0.0
@@ -14456,11 +14458,12 @@ class Overlay(Gtk.Application):
 
     def _place_answer(self):
         """Size the panel to its answer, up to its cap, and keep it inside its bounds: by default centred under the
-        swarm where the captions start, or where the owner dragged it. Its height comes from the same Pango layout
-        the render uses, because a text view measures its lines only once it shows them."""
+        swarm's home in the middle of bounds, or where the owner dragged it. It stays there while Rook is dragged
+        aside or fans out. Its height comes from the same Pango layout the render uses, because a text view measures
+        its lines only once it shows them."""
         bounds = self.bounds or (0, 0, 1920, 1080)
-        centre = (self.left or 0) + WIDTH / 2
-        anchor = (self.top or 0) + self.scene.lift + ORB_H
+        centre = bounds[0] + bounds[2] / 2
+        anchor = ((self.home_xy or (0, 0))[1] or 0) + self.scene.lift + ORB_H
         stage = self.companion_stage
 
         def rect(natural=None, moved=None):
@@ -14568,6 +14571,7 @@ class Overlay(Gtk.Application):
                 self._stage_panel = True
                 return
         self.answer_open = True
+        self.panel_pos = None  # Each open starts in the middle; a drag holds only while the card stays open.
         self._answer_keyboard()
         # Each open puts the box in focus, after a click in the answer too: a click on the panel types into the box.
         self.answer_win.set_focus(self.compose)
@@ -17662,8 +17666,10 @@ def _check_answer_while_busy():
                            answer_win=types.SimpleNamespace(set_opacity=lambda _o: None, set_visible=lambda _v: None,
                                                             set_focus=lambda widget: focused.append(widget)))
         ov._answer_keyboard = Overlay._answer_keyboard.__get__(ov)
+        ov.panel_pos = (40, 900)  # A drag on the last open card: a new open starts in the middle again.
         ov._open_answer()
         assert ov.answer_open and modes == [LayerShell.KeyboardMode.ON_DEMAND] and focused == [ov.compose], modes
+        assert ov.panel_pos is None, "a new open kept the old drag"
         # Enter that sends closes the card as its close mark does: the keyboard goes back and Rook hears the close.
         # An Enter that sends nothing leaves it open.
         buffer.set_text("Sent from the open card.")
@@ -17686,7 +17692,16 @@ def _check_answer_while_busy():
     assert _answer_split(100, 2000, 800) == (100, 700) and _answer_split(2000, 2000, 800) == (400, 400)
     tall = (0, 0, 2000, 1226)
     assert _panel_rect(tall, 1000, 362)[4] == 1226 - TERM_MARGIN - 362, _panel_rect(tall, 1000, 362)
-    assert _panel_rect(tall, 1000, 362, natural_h=375)[1:4:2] == (362, 375), "a card that fits stays under Rook"
+    # A card sits in the middle of the screen while it fits there under Rook, then grows down from under Rook, and a
+    # refit to a taller height keeps it in the middle, on any monitor.
+    for bounds, anchor in ((tall, 362), ((0, 0, 1920, 1048), 340), ((0, 0, 3840, 2128), 520), ((0, 0, 1280, 768), 280)):
+        bx, by, bw, bh = bounds
+        for natural in (120, 375, 600, 900, 1600, 4000):
+            x, y, w, h, cap = _panel_rect(bounds, bx + bw / 2, anchor, natural_h=natural)
+            assert abs(x + w / 2 - (bx + bw / 2)) <= 1, (bounds, natural, x, w)
+            assert h == min(natural, cap) and anchor <= y and y + h <= by + bh - TERM_MARGIN, (bounds, natural, y, h)
+            assert y == int(max(anchor, by + (bh - h) / 2)), (bounds, natural, y, h)
+    assert _panel_rect(tall, 1000, 362, natural_h=375)[1:4:2] == (425, 375), "a card that fits sits in the middle"
     assert _panel_rect(tall, 1000, 362, moved=(100, 900))[4] == 1226 - 2 * TERM_MARGIN, "dragged: the whole height"
     assert _panel_rect((0, 0, 800, 600), 400, 500)[4] == 300, "a short game window still gives half its height"
     # A wider place after a narrow one takes the estimate for the new width, not the narrow layout's taller range,
@@ -17697,8 +17712,8 @@ def _check_answer_while_busy():
                                    get_vadjustment=lambda: narrow, get_width=lambda: 566)
     probe = PangoCairo.create_context(cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 4, 4)))
     card = types.SimpleNamespace(
-        bounds=(0, 0, 2000, 1226), left=0, top=0, scene=types.SimpleNamespace(lift=164), companion_stage=None,
-        panel_pos=None, monitor=None, answer=PANEL_SHORT, _answer_shown=PANEL_SHORT,
+        bounds=(0, 0, 2000, 1226), left=0, top=0, home_xy=(0, 0), scene=types.SimpleNamespace(lift=164),
+        companion_stage=None, panel_pos=None, monitor=None, answer=PANEL_SHORT, _answer_shown=PANEL_SHORT,
         _answer_size=((PANEL_SHORT, 568), 650.0), compose=types.SimpleNamespace(measure=lambda *_: (17, 17)),
         compose_box=holder, answer_scroll=holder, paste_row=types.SimpleNamespace(get_visible=lambda: False),
         answer_view=types.SimpleNamespace(get_pango_context=lambda: probe),
@@ -17712,6 +17727,11 @@ def _check_answer_while_busy():
         holder.get_width = lambda: 898  # Now laid out at the new width: its true height stands.
         Overlay._place_answer(card)
         assert card._answer_size == ((PANEL_SHORT, 900), 650.0), card._answer_size
+        # With Rook dragged aside, or a fan's window shifted, the card still opens in the middle under Rook's home.
+        middle = card._answer_xy
+        card.left, card.top = 1500, 700
+        Overlay._place_answer(card)
+        assert card._answer_xy == middle and middle[0] == 1000 - 450, middle
     finally:
         LayerShell.set_margin = margin
     print("the answer card while busy, and its typing box: ok")
