@@ -2829,21 +2829,16 @@ def _terminal_paragraphs(blocks, ch, rule_chars):
 
 def _panel_rect(bounds, centre_x, anchor_y, moved=None, natural_h=None, share=None):
     """Where the last-answer panel goes, in layer-shell margin coordinates: (x, y, width, height, height cap).
-    bounds is the free area of the monitor, or the game window in WoW mode. By default the panel sits centred under
-    the swarm, in the middle of bounds, but never above where the captions start, and may grow down to the bottom
-    margin, so it never covers Rook; a short game window still gives it half its height. moved is where the owner
-    dragged it: dragged, or with a share of the height (the companion stage), it may grow to that share. It stays
-    fully inside bounds, so a tall panel moves up as far as it must."""
+    bounds is the free area of the monitor, or the game window in WoW mode. By default the panel sits in the middle
+    of bounds, and anchor_y is not used; with a share of the height (the companion stage) its top is at anchor_y. It
+    may grow to that share, or to the whole height inside the margins. moved is where the owner dragged it. A drag
+    never changes the cap, so the panel does not grow when the drag starts. It stays fully inside bounds."""
     bx, by, bw, bh = bounds
     w = int(min(TERM_W, bw - 2 * TERM_MARGIN))
-    full = bh - 2 * TERM_MARGIN
-    if share is None and not moved:
-        cap = int(max(min(by + bh - TERM_MARGIN - anchor_y, full), min(bh / 2, full)))
-    else:
-        cap = int(min((share or 1.0) * bh, full))
+    cap = int(min((share or 1.0) * bh, bh - 2 * TERM_MARGIN))
     h = cap if natural_h is None else int(min(natural_h, cap))
-    if share is None:  # The middle of bounds, while the card fits there under Rook.
-        anchor_y = max(anchor_y, by + (bh - h) / 2)
+    if share is None:
+        anchor_y = by + (bh - h) / 2
     x, y = moved if moved else (centre_x - w / 2, anchor_y)
     x = min(max(x, bx + TERM_MARGIN), bx + bw - TERM_MARGIN - w)
     y = min(max(y, by + TERM_MARGIN), by + bh - TERM_MARGIN - h)
@@ -14457,18 +14452,16 @@ class Overlay(Gtk.Application):
             GLib.timeout_add(TICK_MS, hold)
 
     def _place_answer(self):
-        """Size the panel to its answer, up to its cap, and keep it inside its bounds: by default centred under the
-        swarm's home in the middle of bounds, or where the owner dragged it. It stays there while Rook is dragged
-        aside or fans out. Its height comes from the same Pango layout the render uses, because a text view measures
+        """Size the panel to its answer, up to its cap, and keep it inside its bounds: by default in the middle of
+        bounds, or where the owner dragged it. It stays there while Rook is dragged aside or fans out. Its height comes from the same Pango layout the render uses, because a text view measures
         its lines only once it shows them."""
         bounds = self.bounds or (0, 0, 1920, 1080)
         centre = bounds[0] + bounds[2] / 2
-        anchor = ((self.home_xy or (0, 0))[1] or 0) + self.scene.lift + ORB_H
         stage = self.companion_stage
 
         def rect(natural=None, moved=None):
             if stage is None:
-                return _panel_rect(bounds, centre, anchor, moved, natural)
+                return _panel_rect(bounds, centre, 0, moved, natural)
             # On the companion stage it sits in the panel, never over the presence (stage px from the stage's corner).
             moved = None if moved is None else (moved[0] - self.left, moved[1] - self.top)
             x, y, w, h, cap = stage.answer_rect(natural, moved)
@@ -17686,24 +17679,25 @@ def _check_answer_while_busy():
         assert ov.answer_open and modes[-1] == LayerShell.KeyboardMode.NONE, "the box took the keyboard in the game"
     finally:
         LayerShell.set_keyboard_mode, LayerShell.get_keyboard_mode = saved
-    # The card grows with its answer and its draft down to the bottom margin under Rook, and only then scrolls. The
-    # box keeps what it needs up to half the room, or all the room a short answer leaves.
+    # The card grows with its answer and its draft up to its cap, and only then scrolls. The box keeps what it needs
+    # up to half the room, or all the room a short answer leaves.
     assert _answer_split(300, 51, 800) == (300, 51) and _answer_split(2000, 51, 800) == (749, 51)
     assert _answer_split(100, 2000, 800) == (100, 700) and _answer_split(2000, 2000, 800) == (400, 400)
     tall = (0, 0, 2000, 1226)
-    assert _panel_rect(tall, 1000, 362)[4] == 1226 - TERM_MARGIN - 362, _panel_rect(tall, 1000, 362)
-    # A card sits in the middle of the screen while it fits there under Rook, then grows down from under Rook, and a
-    # refit to a taller height keeps it in the middle, on any monitor.
-    for bounds, anchor in ((tall, 362), ((0, 0, 1920, 1048), 340), ((0, 0, 3840, 2128), 520), ((0, 0, 1280, 768), 280)):
+    # A card of any length opens in the middle of the screen or the game window, and may grow to the whole height
+    # inside the margins. The first move of a drag keeps its size and place, so the card never grows or jumps then.
+    for bounds in (tall, (0, 0, 1920, 1048), (0, 0, 3840, 2128), (0, 0, 1280, 768), (300, 120, 800, 600)):
         bx, by, bw, bh = bounds
         for natural in (120, 375, 600, 900, 1600, 4000):
-            x, y, w, h, cap = _panel_rect(bounds, bx + bw / 2, anchor, natural_h=natural)
-            assert abs(x + w / 2 - (bx + bw / 2)) <= 1, (bounds, natural, x, w)
-            assert h == min(natural, cap) and anchor <= y and y + h <= by + bh - TERM_MARGIN, (bounds, natural, y, h)
-            assert y == int(max(anchor, by + (bh - h) / 2)), (bounds, natural, y, h)
-    assert _panel_rect(tall, 1000, 362, natural_h=375)[1:4:2] == (425, 375), "a card that fits sits in the middle"
-    assert _panel_rect(tall, 1000, 362, moved=(100, 900))[4] == 1226 - 2 * TERM_MARGIN, "dragged: the whole height"
-    assert _panel_rect((0, 0, 800, 600), 400, 500)[4] == 300, "a short game window still gives half its height"
+            x, y, w, h, cap = _panel_rect(bounds, bx + bw / 2, 362, natural_h=natural)
+            assert cap == bh - 2 * TERM_MARGIN and h == min(natural, cap), (bounds, natural, h, cap)
+            assert abs(x + w / 2 - (bx + bw / 2)) <= 1 and abs(y + h / 2 - (by + bh / 2)) <= 1, (bounds, natural, x, y)
+            assert _panel_rect(bounds, bx + bw / 2, 362, (x, y), natural) == (x, y, w, h, cap), (bounds, natural)
+    # A drag then follows the pointer 1:1 while the card stays inside bounds, and stops at the margins.
+    assert _panel_rect(tall, 1000, 0, (350, 400), 600) == (350, 400, 900, 600, 1194)
+    assert _panel_rect(tall, 1000, 0, (-50, 900), 600)[:2] == (TERM_MARGIN, 1226 - TERM_MARGIN - 600)
+    # The companion stage keeps its own place: the top at anchor_y, up to the stage's height.
+    assert _panel_rect(tall, 1000, 100, natural_h=400, share=1.0) == (550, 100, 900, 400, 1194)
     # A wider place after a narrow one takes the estimate for the new width, not the narrow layout's taller range,
     # which the scroll still holds until it is resized; at that width, the range then stands.
     narrow = types.SimpleNamespace(get_upper=lambda: 650.0, get_page_size=lambda: 300.0, set_value=lambda _v: None)
@@ -17732,6 +17726,18 @@ def _check_answer_while_busy():
         card.left, card.top = 1500, 700
         Overlay._place_answer(card)
         assert card._answer_xy == middle and middle[0] == 1000 - 450, middle
+        # A long answer opens in the middle at its full size, once the view has laid it out, and the first move of
+        # a drag moves it 1:1 at that same size.
+        sizes = []
+        card.answer_frame = types.SimpleNamespace(set_size_request=lambda w, h: sizes.append((w, h)))
+        card.answer = card._answer_shown = PANEL_SAMPLE
+        Overlay._place_answer(card)
+        Overlay._place_answer(card)  # The refit when the view has laid the answer out.
+        (x, y), (w, h) = card._answer_xy, sizes[-1]
+        assert abs(x + w / 2 - 1000) <= 1 and abs(y + h / 2 - 613) <= 1, (x, y, w, h)
+        card.panel_pos = (x - 120, y + 3)
+        Overlay._place_answer(card)
+        assert sizes[-1] == (w, h) and card._answer_xy == (x - 120, y + 3), (sizes, card._answer_xy)
     finally:
         LayerShell.set_margin = margin
     print("the answer card while busy, and its typing box: ok")
