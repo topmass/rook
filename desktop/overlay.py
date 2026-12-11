@@ -4306,6 +4306,7 @@ class DispatchState:
         self.end_at = 0.0
         self.total = 0.0
         self.cut = None  # When leave() began the teardown, seconds after t0; outcomes then move it no more.
+        self.orrery = False  # The orrery shows the send (see Scene.handle): no row draws a strand, head, name or mark.
         self._recompute_schedule(0.0)
         self._fit_cache: dict[tuple, tuple[str, int, int]] = {}
         self._rooms = (DISPATCH_MAX_W, DISPATCH_MAX_W)  # The last layout's (left, right) name room.
@@ -4414,7 +4415,7 @@ class DispatchState:
 
     def nova_strand_data(self, now: float, tip_at: dict | None = None, y_off: float = 0.0) -> list[dict]:
         """Sample Nova plasma strands (originating at icons.dispatch.tips) + comet head positions/angles."""
-        if not self.rows:
+        if not self.rows or self.orrery:
             return []
         t = max(0.0, now - self.t0)
         out = 0.0 if self.hold == 0.0 else pack_player._ease_in_out_cubic((t - self.end_at) / DISPATCH_OUT)
@@ -4595,7 +4596,7 @@ class DispatchState:
 
     def eval_gl_rows(self, now: float, y_off: float = 0.0) -> list[float]:
         """Build 11-float vertex rows for all live strand grains and comet heads (drawn by _DustGL)."""
-        if not self.rows:
+        if not self.rows or self.orrery:
             return []
         t = max(0.0, now - self.t0)
         out = 0.0 if self.hold == 0.0 else _dispatch_ease((t - self.end_at) / DISPATCH_OUT)
@@ -4688,7 +4689,7 @@ class DispatchState:
         """The names' reveal grains for the dust engine (see _reveal_rows), relative to the presence centre. A name
         has grains only in its first REVEAL_SECONDS and in the teardown, when the reveal runs backwards: the name
         dissolves into dust that runs back to its strand."""
-        if not LETTERING or LETTERING["reveal"] != "spread":
+        if not LETTERING or LETTERING["reveal"] != "spread" or self.orrery:
             return []
         t = max(0.0, now - self.t0)
         rows: list[float] = []
@@ -4734,7 +4735,7 @@ class DispatchState:
 
     def draw_overlay(self, cr, cx: float, cy: float, now: float, mon_w: float, palette, is_nova: bool = False):
         """Draw the thread names (plain text, middle-cut, facing the presence), single-send subtitle, and outcome marks."""
-        if not self.rows:
+        if not self.rows or self.orrery:
             return
         t = max(0.0, now - self.t0)
         out = 0.0 if self.hold == 0.0 else _dispatch_ease((t - self.end_at) / DISPATCH_OUT)
@@ -5108,7 +5109,7 @@ class DispatchState:
     def append_gl_overlay(self, snap, cx: float, cy: float, canvas_w: float, now: float, mon_w: float,
                           scale: float, palette, is_nova: bool = False):
         """Composite cached row name and mark textures via GSK transform + opacity (zero per-frame texture allocs)."""
-        if not self.rows:
+        if not self.rows or self.orrery:
             return
         t = max(0.0, now - self.t0)
         out = 0.0 if self.hold == 0.0 else _dispatch_ease((t - self.end_at) / DISPATCH_OUT)
@@ -5909,6 +5910,7 @@ class Scene:
         self.fanned_at = None  # The activity_at of the activity whose send fan has shown; after it, no send form.
         self.send_burst = 1.0  # Genesis: 1 bursts for a send that starts a thread, 0 breathes out to one in flight.
         self.held_sends = {}  # Ids of the sends held as launches (see handle), so a list sent again keeps them held.
+        self.genesis_fire = None  # When this thinking turn's one big bang fires (see handle), or None.
         # The companion stage (see CompanionStage): an acceleration every grain feels while the stage carries the presence, so it
         # travels as a body that trails a little; and the room a diagram lays out in there, or None for WIDTH_MAX.
         self.push = (0.0, 0.0)
@@ -5946,6 +5948,8 @@ class Scene:
         if ds is None or not ds.rows:
             return self.form_at + devs_pack.SEND_FIRE, 0.0
         gather = 0.0 if ds.hold == 0.0 else min(1.0, max(0.0, (now - ds.t0 - ds.end_at) / DISPATCH_OUT))
+        if self.genesis_fire is not None and self.genesis_fire <= ds.t0:  # A fan after the turn's big bang keeps its
+            return self.genesis_fire, gather  # fire: the form stays burst, and no second wave runs out.
         return ds.t0 + ds.rows[0]["begin"], gather
 
     def _send_new(self):
@@ -6506,6 +6510,7 @@ class Scene:
             elif guide and guide["until"] == "listening" and state == "listening":
                 guide["text"], guide["code"], guide["heard"] = GUIDE_LISTENING, "", True
             self.state, self.state_at = state, now
+            self.genesis_fire = None  # A new turn gets its own big bang.
             self.pending = max(0.0, float(level)) if isinstance(level, (int, float)) else 0.0
             self.said = self.pending
             if state not in READING_STATES:
@@ -6550,7 +6555,9 @@ class Scene:
                 if not outcome_only:
                     # The strands wait for the send form to assemble; Nova's baked fan keeps its own timing.
                     lead = DISPATCH_FORM
-                    riding = self.form == "send_genesis" and now < self.form_at + devs_pack.SEND_FIRE
+                    # One big bang a turn: a send after it rides the burst that fired, and never fires again.
+                    spent = self.genesis_fire is not None and now >= self.genesis_fire
+                    riding = self.form == "send_genesis" and (now < self.form_at + devs_pack.SEND_FIRE or spent)
                     if not (self.pack_kind == "flipbook" and pack_player.has_dispatch_bake(self.pack)):
                         if self.form == "send_genesis" and not riding:
                             # A send after the genesis burst: the loop closes and fires again for it, from the loop.
@@ -6560,10 +6567,13 @@ class Scene:
                     ds = DispatchState(items, now, hold=self.dispatch_hold, rest_anchor=bool(self.home), lead=lead)
                     self.dispatch = ds if ds.rows else None
                     if self.dispatch is not None:  # Before this message's flights: a new thread is not in flight yet.
-                        new = 1.0 if self._send_new() else 0.0
+                        new = 1.0 if self._send_new() and not spent else 0.0
                         self.send_burst = max(self.send_burst, new) if riding else new  # One fire serves both.
+                        if self.send_burst >= 1.0 and not spent:
+                            self.genesis_fire = self.send_clock(now)[0]
                         if (not self.dark and self.flights_view != "off" and not self.flights_faulted and self.spring_gl
                                 and self.view is None and not self.flights_panel):
+                            ds.orrery = True  # The orrery alone shows the send: births and comets, never a fan row.
                             # A launch (no thread yet), or a send that wakes a thread with no planet in flight (see
                             # _send_new), shows as its planet's birth alone: no strand, head, name or mark of its own.
                             # Rook sends the turn's whole list again as each call streams in, so a send held before
