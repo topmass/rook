@@ -5251,18 +5251,13 @@ def _parse_flights(items):
     return out
 
 
-def _moon_family(child):
-    """A subagent's own family, or None when its flight names neither agent nor model: its moon takes its parent's."""
-    return familiars.family_of(child["agent"], child["model"]) if child["agent"] or child["model"] else None
-
-
 def _flight_font():
     """What the flights' names are set in, for their cache keys: the pack's lettering, or the label font."""
     return id(LETTERING) if LETTERING else (LABEL_FONT.to_string(), LABEL_SPACING)
 
 
 class FlightsState:
-    """The live threads around the resting loop (the flights_view setting): each thread in flight is a gold-dust planet
+    """The live threads around the resting loop (the flights_view setting): each thread in flight is a dust planet
     of the Familiars model (familiars.py), each running subagent a mini-moon. The daemon sends the whole list
     ({"flights": [...]}) when it changes; each list is turned into events by comparing it with the last one, by id: a
     new id condenses at its seat, asking stops its spin and it breathes, a child's moon comes or thins away, and a
@@ -5353,7 +5348,7 @@ class FlightsState:
         b = flock.add(f["id"], f["name"], familiars.family_of(f["agent"], f["model"]), now, origin=origin, later=later)
         self._detail(f, now)
         for c in f["children"]:
-            flock.spawn(f["id"], c["id"], now, _moon_family(c))
+            flock.spawn(f["id"], c["id"], now)
         if f["state"] == "asking" and later:
             b.asking_at = now  # Seated afresh, it keeps asking: no new question, so no pulse (and no seat yet).
         elif f["state"] == "asking":
@@ -5396,6 +5391,8 @@ class FlightsState:
                 self._born(f, now, scene)
                 continue
             b.name = f["name"]  # Renamed: the model measures its shown text again (see Familiars._cut).
+            if f["model"] or f["agent"]:
+                b.family = familiars.family_of(f["agent"], f["model"])
             self._detail(f, now)
             if f["state"] == "asking" and (b.asking_at is None or b.answered_at is not None):
                 flock.ask(fid, now)
@@ -5403,11 +5400,11 @@ class FlightsState:
                 flock.answered(fid, now)
             elif f["state"] == "working" and b.asking_at is not None and b.answered_at is None:
                 familiars.answered_now(flock, fid, now)  # Unseen, the pose ends at once.
-            kids = {c["id"]: c for c in f["children"]}  # In order, each once.
+            kids = dict.fromkeys(c["id"] for c in f["children"])  # In order, each once.
             live = dict.fromkeys(y.cid for y in b.young if y.gone is None)
-            for cid, c in kids.items():
+            for cid in kids:
                 if cid not in live:
-                    flock.spawn(fid, cid, now, _moon_family(c))
+                    flock.spawn(fid, cid, now)
             for cid in live:
                 if cid not in kids:
                     if shown:
@@ -9923,6 +9920,46 @@ void main() {
 _TIME_WRAP = 40.0 * math.pi  # Seamless common period for twinkle (1.55 -> 31 cycles) and glint (0.90 -> 18 cycles).
 
 
+# Exported by phone/forms.py too. A single sprite beneath the moving dust shades the near hemisphere.
+WORLD_GLSL = """
+vec3 globe(vec2 uv, vec4 world, vec3 low, vec3 mid, vec3 high) {
+    float z = sqrt(max(0.0, 1.0 - dot(uv, uv)));
+    vec3 normal = vec3(uv, z);
+    float sun = dot(normal, vec3(-0.50, -0.60, 0.62));
+    float day = smoothstep(-0.25, 0.86, sun);
+    float rim = pow(1.0 - z, 2.0);
+    // Undo the axial tilt and spin. Warp the surface in 3D so a full turn has no seam at the poles.
+    float seed = world.y, a = world.z, tilt = world.w;
+    vec3 p = normal;
+    p.xy = mat2(cos(tilt), -sin(tilt), sin(tilt), cos(tilt)) * p.xy;
+    p.xz = mat2(cos(a), sin(a), -sin(a), cos(a)) * p.xz;
+    vec3 q = p + 0.21 * sin(4.0 * p.yzx + seed + 0.65 * sin(6.0 * p.zxy - seed));
+    q += 0.055 * sin(12.0 * q.zxy + seed);
+    float field = sin(4.6 * q.x + seed) + cos(5.1 * q.z - seed) + sin(6.0 * q.y + q.x);
+    float lace = sin(15.0 * q.y + 4.0 * q.z + seed + 1.7 * sin(5.0 * q.x));
+    vec3 color;
+    if (world.x < 1.5) {
+        float land = smoothstep(-0.36, 0.35, field + 0.28 * lace);
+        float frost = smoothstep(0.71, 0.96, abs(p.y) + 0.09 * field);
+        float cloud = smoothstep(0.36, 0.94, lace) * smoothstep(-0.94, 0.78, cos(4.0 * q.x - seed) + q.z);
+        color = mix(low, mid, land);
+        color = mix(color, high, max(frost, cloud));
+    } else if (world.x < 2.5) {
+        float tide = sin(10.0 * q.y + 2.4 * field + seed);
+        color = mix(low, mid, smoothstep(-0.65, 0.88, tide));
+        color = mix(color, high, 0.86 * smoothstep(0.72, 1.15, tide + 0.28 * lace));
+        color += high * pow(max(0.0, dot(normal, vec3(-0.32, -0.39, 0.86))), 28.0);
+    } else {
+        float plasma = sin(8.0 * q.x + 5.0 * q.z + seed) + lace + 0.6 * field;
+        color = mix(low, mid, smoothstep(-1.6, 0.45, plasma));
+        color = mix(color, high, smoothstep(0.55, 1.9, plasma));
+        day = 0.42 + 0.58 * day;
+    }
+    return color * (0.075 + 0.64 * day) + rim * mix(mid, high, day) * 0.40;
+}
+"""
+
+
 def _build_soft_shaders(look):
     """Build live GLSL soft-grain, Kawase bloom, and warm-gold tonemap shaders directly from devs_pack.LOOK."""
     dk = look["dark"]
@@ -9942,7 +9979,7 @@ def _build_soft_shaders(look):
     ht = look.get("highlight_target", (1.0, 0.89, 0.54))
     sp_cut = int(round(float(look.get("sparkle_fraction", 0.12)) * 100))
     # The agent families' tints (familiars.HUES): grain tone 4 * k + t + w blends tone t of the gold into hues[k - 1]'s
-    # tone t by the weight w, its fraction (familiars.GLOWS). tint() melts it evenly and bows its middle through the
+    # tone t by the weight w, its fractional part. tint() melts it evenly and bows its middle through the
     # hue's bridge, so gold into a far hue stays clear and luminous there instead of passing through grey.
     hues = look.get("hues") or []
 
@@ -9973,16 +10010,18 @@ uniform vec2 origin, size_px;
 out vec2 v_uv;
 flat out vec3 v_col;
 flat out float v_alpha;
+flat out vec4 v_world;
 {hue_glsl}
 void main() {{
     float b = a1.w;
     float d_val = a0.z;
     uint gid = uint(gl_InstanceID);
     int hue = min(int(a2.y) >> 2, {len(hues)});  // 0 for Rook's own gold, else an agent family's tint,
+    v_world = vec4(0.0);
     float hk = hue > 0 ? fract(a2.y) : 0.0;  // blended in by this weight.
     int hi = max(hue, 1) - 1;
     bool is_spark = ((gid * 2654435761u) % 100u) < {sp_cut}u;
-    if (d_val <= 0.002 || (spark == 1 && (!is_spark || light_mode > 0))) {{
+    if (d_val <= 0.002 || (spark == 1 && (!is_spark || light_mode > 0 || a2.z < 0.0))) {{
         gl_Position = vec4(-2.0, -2.0, 0.0, 1.0);
         v_uv = vec2(0.0);
         v_col = vec3(0.0);
@@ -10000,7 +10039,11 @@ void main() {{
         : mix(tint(vec3({spk[0]:.4f}, {spk[1]:.4f}, {spk[2]:.4f}), HUE_SPARK[hi], hk, HUE_BRIDGE[hi]), ember, err);
     float stretch = 0.0;
     vec2 vdir = vec2(1.0, 0.0);
-    if (spark == 1) {{
+    if (a2.z < 0.0 && hue > 0) {{
+        v_world = vec4(float(hue), a1.y, a1.x, a0.w);
+        rad = a1.z * scale;
+        col = vec3(d_val * intensity);
+    }} else if (spark == 1) {{
         rad = {float(look.get("spark_radius_px", 3.5)):.4f} * scale * min(1.0, size_k);
         col = sp_col * (0.28 * tw * d_val * intensity);
     }} else {{
@@ -10027,6 +10070,7 @@ void main() {{
                 col = tint_light(vec3({lsc[0]:.4f}, {lsc[1]:.4f}, {lsc[2]:.4f}), HUE_LIGHT_SPARK[hi], hk, HUE_LIGHT_BRIDGE[hi]);
             }} else {{
                 float u_z = clamp(0.5 + 0.45 * zi + 0.12 * (float(t) - 1.0), 0.0, 1.0);
+                if (hk > 0.0) u_z = mix(u_z, float(t) * 0.5, hk);
                 vec3 c_far = vec3({laf[0]:.4f}, {laf[1]:.4f}, {laf[2]:.4f});
                 vec3 c_mid = vec3({lam[0]:.4f}, {lam[1]:.4f}, {lam[2]:.4f});
                 vec3 c_near = vec3({lan[0]:.4f}, {lan[1]:.4f}, {lan[2]:.4f});
@@ -10097,11 +10141,26 @@ void main() {{
 in vec2 v_uv;
 flat in vec3 v_col;
 flat in float v_alpha;
+flat in vec4 v_world;
+{hue_glsl}
+{WORLD_GLSL}
 uniform int spark, light_mode;
 out vec4 result;
 void main() {{
     float u2 = dot(v_uv, v_uv);
     if (u2 >= 1.0) discard;
+    if (v_world.x > 0.0) {{
+        int i = 3 * (int(v_world.x) - 1);
+        float power = v_col.x * (1.0 - smoothstep(0.89, 1.0, u2));
+        if (light_mode == 1) {{
+            vec3 ink = globe(v_uv, v_world, HUE_LIGHT[i], HUE_LIGHT[i + 1], HUE_LIGHT[i + 2]);
+            float alpha = min(0.92, power);
+            result = vec4(min(1.36 * ink, vec3(1.0)) * alpha, alpha);
+        }} else {{
+            result = vec4(globe(v_uv, v_world, HUE_TONES[i], HUE_TONES[i + 1], HUE_TONES[i + 2]) * power, 0.0);
+        }}
+        return;
+    }}
     if (light_mode == 2) {{
         float w = (1.0 - u2) * (1.0 - u2);
         float a = clamp(v_alpha * w, 0.0, 1.0);

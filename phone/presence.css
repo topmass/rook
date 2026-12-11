@@ -94,12 +94,12 @@ body.pack-mode #dust {
 
 /* A planet's name in its agent's colour while planet_colors is on: the Devs look's hues' label and light_label
    (themes/devs/manifest.json). data-hue 1 is Codex, 2 Antigravity, 3 Claude; 0 keeps the gold or ink above. */
-#flights > .name[data-hue="1"] { color: rgb(219 230 245); }
+#flights > .name[data-hue="1"] { color: rgb(186 242 204); }
 #flights > .name[data-hue="2"] { color: rgb(163 194 255); }
 #flights > .name[data-hue="3"] { color: rgb(252 194 153); }
 
 @media (prefers-color-scheme: light) {
-  #flights > .name[data-hue="1"] { color: rgb(46 69 102); }
+  #flights > .name[data-hue="1"] { color: rgb(18 82 46); }
   #flights > .name[data-hue="2"] { color: rgb(26 64 158); }
   #flights > .name[data-hue="3"] { color: rgb(117 56 31); }
 }

@@ -798,8 +798,8 @@ def check_settings():
             assert run_cli("set", "planet_colors", "Off").stdout.strip() == ("Saved planet_colors = off. The threads "
                                                                             "in flight are Rook's gold.")
             assert run_cli("set", "planet_colors", "on").stdout.strip() == (
-                "Saved planet_colors = on. The threads in flight, their moons and their names take their agent's "
-                "colour: Codex silver, Antigravity blue and Claude apricot, on Rook's gold.")
+                "Saved planet_colors = on. Codex planets are green and white, Antigravity planets are blue, "
+                "and Claude planets are orange. Each moon matches its planet.")
             assert [cmd for cmd, _ in asked] == ["overlay", "overlay"], asked
             assert "planet_colors: on (settings file)" in run_cli("get", "planet_colors").stdout
             assert "planet_colors must be on or off" in run_cli("set", "planet_colors", "gold").stderr

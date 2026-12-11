@@ -1,12 +1,12 @@
 """Flights: planets. The overlay's FlightsState draws it live, through the entry points at the end.
 
-Every live thread is a small planet of Rook's gold dust, generated from its thread id, so the same thread always
+Every live thread is a small planet of dust, generated from its thread id, so the same thread always
 looks the same and two neighbours read as different worlds: its rings (none, one, two or a halo), its axial tilt, its
 bands and storm, its spin, its density and its tone all come from a stable hash of the id. Each running subagent is a
-moonlet, a small irregular clump of dust on its own orbit. Nothing joins a planet to its moonlets or to the loop.
+moonlet, a smaller world on its own orbit. Nothing joins a planet to its moonlets or to the loop.
 
-A planet is drawn by its lines of dust, never a filled disc: a crisp limb lit from the upper left, latitude bands that
-curve with its tilt, a short storm arc, and rings in true perspective that the disc hides behind it. States are motion
+The grain field turns beneath a lit limb. Ocean currents, continents and solar prominences belong to the surface.
+The rings stay in their own plane. The gold setting keeps the original latitude bands and storm. States are motion
 and light only. Working: it spins slowly and its moonlets go round. Reporting: one short straight packet of light
 leaves its limb for the loop's nearest point, and the loop shimmers from there (see Familiars.beam and shimmer).
 Asking: the same pulse, then it stops its spin, its moonlets hold still, and its light breathes. Landing: one pulse,
@@ -46,35 +46,21 @@ FAMILIES = (
     ("pod", ("herdr", "pi")),
 )
 # An agent family's tint. The dust shader reads a grain's tone index plus HUE_STEP times its family's hue as that
-# family's own tones: hue k is the Devs look's hues[k - 1] (themes/devs/manifest.json, in this order: Codex silver,
-# Antigravity sapphire, Claude copper). The Pod (Herdr, Pi or unknown) keeps Rook's gold, as does every grain while the
+# family's own tones: hue k is the Devs look's hues[k - 1] (themes/devs/manifest.json, in this order: Codex green,
+# Antigravity blue, Claude orange). The Pod (Herdr, Pi or unknown) keeps Rook's gold, as does every grain while the
 # planet_colors setting is off. The overlay sets PLANET_HUES live; it covers the planets, moons, pulses and names.
 HUE_STEP = 4.0
 HUES = {"star": 1, "whorl": 2, "bell": 3}
 PLANET_HUES = True
-# A tinted planet stays Rook's gold, and its family's colour lives in one place on it, the way light would fall there.
-# Each grain blends from gold into the colour by a weight, never a grain of one beside a grain of the other: the weight
-# rides in the grain's tone as its fraction (tone + HUE_STEP * hue + weight), and the shader mixes by it. A grain at
-# (x, y, z) on the unit sphere (y down, z toward the viewer) weighs top * smooth(a + kn * night + kz * z + kp * pole):
-# night is how far it faces away from the key light, pole how near it lies to the spin axis. A ring grain weighs
-# top * smooth(ra + rn * night). The weight's shape is each family's own:
-# - Codex: a platinum rim light, a crescent on the limb's night side; a pearl sheen deepening round its rings.
-# - Claude: a copper-ember heart, the disc's middle aglow under a gold limb; its rings a faint copper.
-# - Antigravity: a sapphire aurora over both poles, above a gold equator; gold rings.
-# A moon takes its family's shape about the screen's vertical, and a pulse's head its colour, which its tail and its
-# landing give back to gold. Every slope is gentle, so the colour melts into the gold across much of the disc rather
-# than at a line; the shader's tint() keeps that melt's middle clear (the hues' bridges in themes/devs/manifest.json).
-# phone/flights.js mirrors GLOWS. Each: ((a, kn, kz, kp), (ra, rn), top).
-GLOWS = {"star": ((0.25, 0.9, -1.5, 0.0), (0.3, 0.55), 0.9),
-         "bell": ((-0.2, 0.0, 1.2, 0.0), (0.22, 0.0), 0.85),
-         "whorl": ((-0.55, 0.0, 0.0, 1.55), (-1.0, 0.0), 0.9)}
 
 
-def _weight(glow, x, y, z, ax=0.0, ay=1.0, az=0.0):
-    """A surface grain's tint weight at (x, y, z) on the unit sphere, for glow (see GLOWS), spin axis (ax, ay, az)."""
-    (a, kn, kz, kp), _, top = glow
-    return top * smooth(a - kn * (x * _LIGHT[0] + y * _LIGHT[1] + z * _LIGHT[2]) + kz * z
-                        + kp * abs(x * ax + y * ay + z * az))
+def _phase(key):
+    """One angle per id, shared with flights.js regardless of the grain budget or the platform's random generator."""
+    h = 2166136261
+    for b in key.encode("utf-8"):
+        h = ((h ^ b) * 16777619) & 0xffffffff
+    h = ((h ^ (h >> 16)) * 0x85ebca6b) & 0xffffffff  # Spread ids that differ only in their last byte.
+    return TAU * (h ^ (h >> 13)) / 2**32
 
 
 def _words(text):
@@ -138,10 +124,8 @@ def _rz(a):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Planets. Every thread is a small planet of gold dust generated from its id, so the same thread always looks the same,
-# and each running subagent a moonlet. A planet is drawn by its lines of dust, never a filled disc: its limb (fixed to
-# the view, brightest where the key light falls), latitude bands and a storm arc on its turning surface, and rings or a
-# halo. Body units: the planet's radius is 1, y down, z toward the viewer. A grain record is (x, y, z, glow, part,
+# Planets. The gold rails supply the limb, the rings and the birth order. Coloured worlds replace the bands
+# with their own turning dust. Body units: the planet's radius is 1, y down, z toward the viewer. A grain record is (x, y, z, glow, part,
 # tone, base, order): part 0 rides the turning surface, 1 the rings, 2 the limb, and 3 a band, where x is its latitude
 # and y its place along the band's near side; order is when it condenses (0 first).
 # ---------------------------------------------------------------------------------------------------------------------
@@ -213,15 +197,17 @@ def planet_spec(key):
     sp.density = r.uniform(0.85, 1.15)
     sp.tone = r.choice((-1, 0, 1))  # One DUST_TONES step warmer (-1) or paler (1), or neither.
     sp.size = r.uniform(0.92, 1.08)
+    sp.phase = _phase(key)
     sp.moon_at = r.uniform(0.0, TAU)
     return sp
 
 
-def moon_spec(key):
+def moon_spec(key, parent=0.0):
     """A moon: a tiny sphere, its radius 0.26 to 0.32 of its parent's (8 to 10 px across beside a 33 px planet), its
     lit peak 0.85 to 0.95 of its parent's."""
     r = random.Random(zlib.crc32(key.encode("utf-8")))
-    return types.SimpleNamespace(size=r.uniform(0.26, 0.32), peak=r.uniform(0.85, 0.95), tone=r.choice((0, 1, 1, 2)))
+    return types.SimpleNamespace(size=r.uniform(0.26, 0.32), peak=r.uniform(0.85, 0.95),
+                                 tone=r.choice((0, 1, 1, 2)), phase=parent + _phase(key), parent=parent)
 
 
 def rails(sp, tall):
@@ -377,6 +363,7 @@ def build_planet(key, n, tall):
         grains = _Grains(grains)
         grains.caps, grains.dense = _caps(grains, sp, tall)
         grains.orders = [g[7] for g in grains]
+        grains.phase, grains.world = sp.phase, None
         _PLANETS[(key, n, tall_k)] = grains
     return _PLANETS[(key, n, tall_k)]
 
@@ -424,7 +411,7 @@ BLOOM_AIM = 2.0  # The caps aim this far against the knee (past it, so a lit arc
 class _Grains(list):
     """A planet's grain records with their light caps and which are dense (see _caps), so the caps live exactly as
     long as the grains."""
-    __slots__ = ("caps", "dense", "orders")
+    __slots__ = ("caps", "dense", "orders", "phase", "world")
 
 
 def _spark(gid):
@@ -591,23 +578,68 @@ def _cap(caps, f):
     return caps[i] if i >= CAP_STEPS - 1 else caps[i] + (caps[i + 1] - caps[i]) * (x - i)
 
 
+def _world(grains, hue):
+    """Bake the markings once in sphere coordinates. The same slots still fly, fold and land in the same order."""
+    if grains.world and grains.world[0] == hue:
+        return grains.world[1]
+    phase = grains.phase
+    face = [i for i, g in enumerate(grains) if g[4] in (0, 3) or not g[3]]
+    world = _Grains(grains)
+    world.caps = list(grains.caps)
+    for i, (x, y, z, glow, part, _, base, order) in enumerate(grains):
+        if part == 2 and glow:
+            a = math.atan2(y, x)
+            day = -0.64 * x - 0.77 * y
+            tone = 2 if day > 0.62 and hue != 3 else int(day > -0.32)
+            if hue == 3:  # Hot, broken rim around the solar surface.
+                glow *= 1.05 + 0.15 * sin(5 * a + phase)
+            world[i] = x, y, z, glow, part, tone, base, order
+        elif part == 1:
+            tone = 2 if sin(2 * math.atan2(z, x) + phase) > 0.58 else 1
+            world[i] = x, y, z, glow, part, tone, base, order
+    # A fine curl of dust above the limb of each sun. The arch returns to the surface at both ends.
+    arcs = len(face) // 6 if hue == 3 else 0
+    for j, i in enumerate(face[:arcs]):
+        u = (j + 0.5) / arcs
+        a = phase + 0.65 * (u - 0.5)
+        r = 1 + (0.19 + 0.07 * cos(phase * 3)) * sin(math.pi * u)
+        world[i] = r * cos(a), r * sin(a), 0, 0.95, 2, int(u < 0.5), 0.55, grains.orders[i]
+        world.caps[i] = 1.0
+    # A sparse field of motes and a broken ribbon turn above the shaded surface.
+    count = len(face) - arcs
+    bed = round(0.68 * count)
+    for j, i in enumerate(face[arcs:]):
+        a = phase + (j * 2.399963 if j < bed else TAU * (j - bed) / (count - bed))
+        curl = sin(2 * a + phase + 0.65 * sin(3 * a - phase))
+        if j < bed:
+            y = 1 - 2 * (j + 0.5) / bed
+            if hue == 1:  # Forests and grassland, with frost toward the poles.
+                land = sin(3 * a + 4 * y + phase) + 0.65 * cos(5 * y - a) + 0.35 * curl
+                tone = 2 if abs(y) > 0.81 else int(land > -0.25)
+            elif hue == 2:  # The shallows follow the current.
+                tone = int(sin(8 * y + 1.9 * curl + phase) > 0.1)
+            else:
+                tone = int(cos(4 * a + 5 * y + curl) > -0.12)
+            glow = 0.48 + 0.16 * curl
+        else:
+            y = 0.14 * cos(phase) + 0.32 * curl + 0.09 * sin(5 * a + phase)
+            tone = 2 if hue != 3 or curl > 0.1 else 1
+            glow = 0.66 + 0.25 * sin(3 * a - phase)
+        r = sqrt(1 - y * y)
+        world[i] = r * cos(a), y, r * sin(a), glow, 0, tone, grains[i][6], grains.orders[i]
+        world.caps[i] = 1.0
+    grains.world = hue, world
+    return world
+
+
 def _planet_shape(grains, mats, bx, by, s, light, breath, rad, flare=None, tint=None):
-    """A planet's grains as dust rows at (bx, by), s px per unit. mats (see Body.mats): m0 turns its surface, m1
-    holds its rings, mt tilts its bands, whose grains flow along them by flow (radians) as it spins. light
-    scales it all, and breath every grain again (an asking planet breathes). The key light shades it (see _lit); its
-    far side is hidden; a ring dims behind the planet and vanishes where the disc hides it. flare (angle, k): the limb
-    on that side rises to 1.3 times as a pulse leaves. Each grain's light is worked out as it shows on screen, then
-    raised to SCREEN_GAMMA once for the overlay's linear values. tint: (its family's tone offset, its GLOWS entry),
-    so each grain blends into the colour by its weight (see GLOWS), or None for Rook's gold."""
+    """Project the turning surface, still limb and tilted rings into the existing dust slots."""
     m0, m1, mt, flow = mats
     out = []
     ext = out.extend
-    if tint:  # Its weight's terms folded into one linear form (see _weight), for the hot loop below.
-        hue, ((ga, kn, kz, kp), (ra, rn), top) = tint
-        cx, cy, cz = -kn * _LIGHT[0], -kn * _LIGHT[1], kz - kn * _LIGHT[2]
-        rx, ry = -rn * _LIGHT[0], -rn * _LIGHT[1]
-        ax, ay, az = kp * mt[1], kp * mt[4], kp * mt[7]  # The spin axis on screen (the bands' y), times kp.
-    for (gx, gy, gz, glow, part, _, base, _), (held, tone, size) in zip(grains, _still(grains, mats)):
+    if tint:
+        grains = _world(grains, tint)
+    for (gx, gy, gz, glow, part, pigment, base, _), (held, tone, size) in zip(grains, _still(grains, mats)):
         if held.__class__ is tuple:  # The limb and the rings: still.
             xv, yv, zv, b = held
             b *= breath
@@ -639,16 +671,11 @@ def _planet_shape(grains, mats, bx, by, s, light, breath, rad, flare=None, tint=
                 continue
             b = glow * breath * _lit(xv, yv, zv) * (1.0 if zv >= 0.1 else smooth(zv / 0.1))
         if tint:
-            if part == 1:
-                w = ra + (rx * xv + ry * yv) / (math.hypot(xv, yv) or 1.0) if rn else ra
-            else:
-                w = ga + cx * xv + cy * yv + cz * zv
-                if kp:
-                    w += abs(ax * xv + ay * yv + az * zv)
-            if w > 0.0:
-                w = top * (1.0 if w >= 1.0 else w * w * (3.0 - 2.0 * w))
-                if w > 0.004:
-                    tone += hue + (w if w < 0.999 else 0.999)
+            tone = tint * HUE_STEP + pigment + (0.94 if tint == 3 else 0.999)
+            if part == 0:
+                b *= 0.48 + 0.52 * zv
+            elif part == 2:
+                size *= 1.22
         q = s / (1.0 - zv * PERSP * 0.5)
         zn = 0.45 * zv
         ext((bx + xv * q, by + yv * q, b ** SCREEN_GAMMA * light, zn if -1.0 < zn < 1.0 else (1.0 if zn > 0 else -1.0), 0.0, 0.0,
@@ -672,9 +699,10 @@ def _moon_grains(ms, s, n, limb):
         if len(_MOONS) > 512:
             _MOONS.clear()
         pts = [(cos(TAU * (k + 0.5) / limb), sin(TAU * (k + 0.5) / limb), 0.0) for k in range(limb)]
-        r = MOON_CRESCENT
+        r = MOON_CRESCENT - 0.14 * sin(ms.phase) ** 2
+        angle = KEY_ANGLE + 0.55 * sin(ms.parent) + 0.8 * cos(ms.phase)
         for a in (0.0, -0.45, 0.45, -0.9, 0.9)[:n - limb]:  # Its lit crescent, about the key light.
-            pts.append((r * cos(KEY_ANGLE + a), r * sin(KEY_ANGLE + a), math.sqrt(1.0 - r * r)))
+            pts.append((r * cos(angle + a), r * sin(angle + a), math.sqrt(1.0 - r * r)))
         light = [ms.peak * _lit(x, y, z) for x, y, z in pts]
         ink = [_ink(b, ms.tone, 0.5) for b in light]
         sig2 = 2.0 * BLOOM_SIGMA * BLOOM_SIGMA
@@ -687,11 +715,10 @@ def _moon_grains(ms, s, n, limb):
 
 
 def _moon_shape(ms, cx, cy, s, light, rad, n, limb, tint=None):
-    """A moon at (cx, cy), s px its radius, in n slots (see _moon_grains). The slots past its grains are unlit. tint:
-    (its family's tone offset, its GLOWS entry), so it wears its family's shape of the colour as a planet does, about
-    the screen's vertical, or None for Rook's gold."""
+    """A moon inherits its planet's palette. Its own seed places the crescent and the bright edge."""
     out = []
     pts = _moon_grains(ms, s, n, limb)
+    ax, ay = cos(ms.phase), sin(ms.phase)
     for i in range(n):
         if i >= len(pts):
             out.extend((cx, cy, 0.0, 0.0, 0.0, 0.0, rad, 0.5, 1.0, 1.0, 1.0))
@@ -699,9 +726,8 @@ def _moon_shape(ms, cx, cy, s, light, rad, n, limb, tint=None):
         px, py, b = pts[i]
         tone = min(2, ms.tone + TONE_LIFT)
         if tint:
-            w = _weight(tint[1], px, py, math.sqrt(max(0.0, 1.0 - px * px - py * py)))
-            if w > 0.004:
-                tone += tint[0] + min(w, 0.999)
+            side = px * ax + py * ay
+            tone = HUE_STEP * tint + (2 if i >= limb else int(side > -0.25)) + 0.999
         out.extend((cx + px * s, cy + py * s, b ** SCREEN_GAMMA * light, 0.0, 0.0, 0.0, rad * 0.9, 0.5, 1.0, tone, 1.0))
     return out
 
@@ -723,6 +749,9 @@ def _condense(pts, orders, cx, cy, r, t, length=CONDENSE, start=0):
         return pts
     out = list(pts)
     for n in range(0, len(pts), 11):
+        if pts[n + 10] < 0.0:  # The surface appears under the last grains to settle.
+            out[n + 2] *= smooth((t / length - 0.48) / 0.52)
+            continue
         o = orders[n // 11]
         k = (t - 0.4 * length * o) / (0.6 * length)
         if k >= 1.0:
@@ -1213,12 +1242,10 @@ NAME_SPACE = 24.0  # The least gap between two names on one row, in px at name s
 DRIFT = 2.0  # A seated body's slow drift about its seat, in px.
 ORBIT = 0.052  # Radians a second round the loop. Every body keeps the same pace, so seats never close up.
 # The orrery turns as one, from rest. It holds still while a genesis wave runs out to it, and starts to turn as the
-# wave meets its line: its pace eases up over about SPIN_EASE s to ORRERY_SPIN, with no jump. When its send ends it
-# keeps turning as it draws in toward the presence (to INFOLD_SCALE of its size) and fades, and its pace rises as it
-# draws in, so the system spirals into the form (see fold).
+# wave meets its line: its pace eases up over about SPIN_EASE s to ORRERY_SPIN, with no jump. The seats pick up
+# speed as the send ends. Their dust keeps turning as it falls into the presence (see fold).
 ORRERY_SPIN = 0.09  # Radians a second.
 SPIN_EASE = 0.7  # Seconds: the time constant of the critically damped ease.
-INFOLD_SCALE = 0.2
 INFOLD = 2.0  # Seconds the orrery takes to spiral in.
 LOOP_TOP = -26.0  # The loop's top, about its centre: nothing on a ring stage rises above it.
 LOOP_OUTLINE = [(60.0 * sin(TAU * i / 64), 52.0 * sin(TAU * i / 64) * cos(TAU * i / 64)) for i in range(64)]
@@ -1284,17 +1311,17 @@ def budget(bodies, young, cap=176, fixed=0):
 # ---------------------------------------------------------------------------------------------------------------------
 
 class Young:
-    """A moonlet: an irregular clump of dust on its own orbit about its parent (see Familiars._young_rows)."""
+    """A small world on its own orbit about its parent (see Familiars._young_rows)."""
     __slots__ = ("cid", "born", "gone", "place", "slot", "grains", "hair", "nh", "box", "spec", "k", "at", "sparks",
-                 "limb", "family")
+                 "limb")
 
-    def __init__(self, cid, born, k, family="pod"):
-        self.cid, self.born, self.gone, self.family = cid, born, None, family
+    def __init__(self, cid, born, k, parent):
+        self.cid, self.born, self.gone = cid, born, None
         self.place = None  # Its place among its parent's moonlets, 0 innermost; step() eases it to its share.
         self.slot = self.hair = None  # API: hair is always None and nh 0. Nothing joins a moonlet to its parent.
         self.nh = 0
         self.grains = None
-        self.spec = moon_spec(cid)
+        self.spec = moon_spec(cid, parent)
         self.k = k
         self.at = None  # (x, y, z, radius px) on the last frame drawn.
         self.limb = None  # Its limb's grain count, set on its first frame and kept, so no grain jumps as it scales.
@@ -1591,11 +1618,11 @@ class Familiars:
         self._rebudget(now)
         self._respace(now)
 
-    def spawn(self, tid, cid, at, family=None):
-        """A moonlet for subagent cid of thread tid. family is its own (family_of), or None to take its parent's."""
+    def spawn(self, tid, cid, at):
+        """A moonlet for subagent cid, seeded by its parent tid and its own id."""
         b = self.bodies[tid]
         taken = {y.k for y in b.young if y.gone is None}
-        y = Young(cid, at, next(k for k in range(len(taken) + 1) if k not in taken), family or b.family)
+        y = Young(cid, at, next(k for k in range(len(taken) + 1) if k not in taken), b.spec.phase)
         b.young.append(y)
         self._rebudget(at)
 
@@ -1917,12 +1944,12 @@ class Familiars:
         pace = 1.0 - self.hover_k  # The orbit eases to a stop under the pointer, and on again after.
         orbit = ORBIT * pace
         if self.stage is ORRERY:  # Still while a wave runs out; on as it meets the line; faster as it draws in.
-            want = 0.0 if any(now < s + WAVE_TRAVEL for s in self.shocks) else 1.0 / infold_scale(self)
+            want = 0.0 if any(now < s + WAVE_TRAVEL for s in self.shocks) else 1.0
             w = 1.0 / SPIN_EASE
             for _ in range(2):
                 self.spin_v += (w * w * (want - self.spin) - 2.0 * w * self.spin_v) * dt / 2
                 self.spin += self.spin_v * dt / 2
-            orbit = ORRERY_SPIN * self.spin * pace
+            orbit = ORRERY_SPIN * self.spin * pace * (1.0 + 5.0 * smooth((1.0 - infold_scale(self)) / 0.5))
         self.trace_phase = getattr(self, "trace_phase", 0.0) + orbit * dt
         live = any(b.finish_at is None for b in self.bodies.values())
         self.trace_a = min(1.0, max(0.0, getattr(self, "trace_a", 0.0) + (dt if live else -dt) / 0.8))
@@ -2215,7 +2242,7 @@ class Familiars:
                 # a lit grain takes the nearer, deeper ink of the loop's own front.
                 for i in range(2, len(out), 11):
                     d = out[i]
-                    if d > 0.002:
+                    if d > 0.002 and out[i + 8] >= 0.0:
                         out[i] = 0.5 + 0.75 * d
                         z = out[i + 1] + 0.9 * (d - 0.45)
                         out[i + 1] = -1.0 if z < -1.0 else 1.0 if z > 1.0 else z
@@ -2229,9 +2256,8 @@ class Familiars:
 
     @staticmethod
     def tint(family):
-        """(tone offset, GLOWS entry) a planet or moonlet of this family draws with while planet_colors is on, else
-        None: Rook's gold."""
-        return (HUE_STEP * HUES[family], GLOWS[family]) if PLANET_HUES and family in GLOWS else None
+        """The palette for a world and its moons, or None for the original gold dust."""
+        return HUES.get(family) if PLANET_HUES else None
 
     def _body_rows(self, b, now):
         if b.slot is None:
@@ -2281,6 +2307,14 @@ class Familiars:
             pts = _unwind(pts, orders, x, y, size, now - b.finish_at, a, self.loop_y)
         for o, k in self._sparks(b):
             pts[o] *= k
+        hue = self.tint(b.family)
+        if hue:
+            # The first dust slot holds the globe. A negative blue rank marks it for the shader.
+            formed = smooth(((now - b.born) / CONDENSE - 0.48) / 0.52) if b.origin is not None or b.feed else 1.0
+            if b.finish_at is not None:
+                formed *= 1.0 - smooth((now - b.finish_at) / UNWIND_SPREAD)
+            pts[:11] = (x, y, light * breath ** SCREEN_GAMMA * formed, b.spec.tilt, -mats[3], b.spec.phase,
+                        size, 0.5, 1.0, HUE_STEP * hue + 0.999, -1.0)
         b.last = (x, y, z, size, pts)
         chunks.append((b.slot, pts))
         b.low = extent(b.plan)[2] * size  # Its name starts under its system: its moonlets never cross it.
@@ -2486,7 +2520,7 @@ class Familiars:
         n = yg.grains
         if yg.limb is None:
             yg.limb = max(8, min(n - 3, round(TAU * s / MOON_STEP)))
-        pts = _moon_shape(yg.spec, cx, cy, s, light, rad, n, yg.limb, self.tint(yg.family))
+        pts = _moon_shape(yg.spec, cx, cy, s, light, rad, n, yg.limb, self.tint(b.family))
         key = (yg.slot, n)  # Its grains are close: a sparkle slot among them loses its boost (see _sparks).
         if yg.sparks is None or yg.sparks[0] != key:
             yg.sparks = (key, [(11 * i + 2, SPARK_KEEP) for i, gid in enumerate(self._gids(yg.slot, n)) if _spark(gid)])
@@ -2498,6 +2532,13 @@ class Familiars:
             pts = _condense(pts, orders, cx, cy, max(s, 2.0), now - born, MOON_CONDENSE, start=yg.k * 17)
         if yg.gone is not None:
             pts = _thin(pts, orders, cx, cy, max(s, 2.0), now - yg.gone, MOON_THIN, start=yg.k * 17)
+        hue = self.tint(b.family)
+        if hue:
+            formed = smooth(((now - born) / MOON_CONDENSE - 0.48) / 0.52)
+            if yg.gone is not None:
+                formed *= 1.0 - smooth((now - yg.gone) / MOON_THIN)
+            pts[:11] = (cx, cy, light * formed, b.spec.tilt, TAU * b.phase / b.spec.lap, yg.spec.phase,
+                        s, 0.5, 1.0, HUE_STEP * hue + 0.999, -1.0)
         yg.at = (xv, yv, zv, s)
         yg.box = (cx - s - 2.0, cy - s - 2.0, cx + s + 2.0, cy + s + 2.0)
         return pts
@@ -3276,10 +3317,8 @@ def _rows_at(rows, slot, n):
 
 
 def infold_scale(flock):
-    """The orrery's size as it closes, 1 down to INFOLD_SCALE with the view's ease; 1 otherwise."""
-    if flock.stage is not ORRERY or not flock.closing:
-        return 1.0
-    return INFOLD_SCALE + (1.0 - INFOLD_SCALE) * flock.open_k
+    """The radius of the leading grains and their names, as a fraction of the open orbit."""
+    return flock.open_k if flock.stage is ORRERY and flock.closing else 1.0
 
 
 def fold(flock, rows, now, k):
@@ -3292,10 +3331,39 @@ def fold(flock, rows, now, k):
         return rows
     st = flock.stage
     if st is ORRERY and flock.closing:
-        s, ly, light = infold_scale(flock), flock.loop_y, smooth(k / 0.6)
-        rows[0::11] = [x * s for x in rows[0::11]]
-        rows[1::11] = [ly + (y - ly) * s for y in rows[1::11]]
-        rows[2::11] = [a * light for a in rows[2::11]]
+        p, ly = 1.0 - k, flock.loop_y
+        # The line yields to the streams. Each grain keeps its place in the stream even on a reversal.
+        for i in _rows_at(rows, flock.trace_slot, st.trace):
+            rows[i] *= k
+            rows[i + 1] = ly + (rows[i + 1] - ly) * k
+            rows[i + 2] *= smooth((k - 0.35) / 0.65)
+        release = smooth(p / 0.6)
+        width = k * (1.0 - 0.78 * release)
+        cy = ly + (st.cy - ly) * k
+        light = smooth(k / 0.59)
+        for b in flock.bodies.values():
+            if b.last is None or b.slot is None:
+                continue
+            x, y = b.last[:2]
+            # Turn the seat in the orbit's own proportions. Keep local offsets in screen pixels.
+            aspect = st.rx * b.spread / (st.ry * (0.6 + 0.4 * b.spread ** 2))
+            dy = y - st.cy
+            slots = [(b.slot, len(b.grains))]
+            if b.old is not None:
+                slots.append((b.old[0], len(b.old[1])))
+            slots.extend((yg.slot, yg.grains) for yg in b.young if yg.slot is not None)
+            for slot, count in slots:
+                for j, i in enumerate(_rows_at(rows, slot, count)):
+                    tail = ((j * 0.618033989) % 1.0) ** 2
+                    t = p - 1.65 * p * p * k * tail
+                    angle = 5.8 * max(0.0, t - 0.14) ** 2
+                    c, s = cos(angle), sin(angle)
+                    rows[i] = (1.0 - t) * (x * c + dy * aspect * s) + width * (rows[i] - x)
+                    rows[i + 1] = cy + (1.0 - t) * (dy * c - x / aspect * s) + width * (rows[i + 1] - y)
+                    rows[i + 2] *= light * (1.0 - 0.55 * release * tail)
+                    if rows[i + 10] < 0.0:
+                        rows[i + 6] *= width
+                        rows[i + 2] *= 1.0 - smooth(p / 0.32)
         return rows
     for b in flock.bodies.values():
         if b.last is None:

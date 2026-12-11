@@ -883,8 +883,8 @@ def settings_command(argv):
             utter(f"Saved {key} = {value}. The running Rook did not take it ({answer.get('error')}), so it takes effect "
                   "at Rook's next start.")
         elif value == "on":
-            utter(f"Saved {key} = on. The threads in flight, their moons and their names take their agent's colour: "
-                  "Codex silver, Antigravity blue and Claude apricot, on Rook's gold.")
+            utter(f"Saved {key} = on. Codex planets are green and white, Antigravity planets are blue, "
+                  "and Claude planets are orange. Each moon matches its planet.")
         else:
             utter(f"Saved {key} = off. The threads in flight are Rook's gold.")
         return

@@ -490,7 +490,7 @@ def families(out):
                 centre, kz = tick(cam, st, sc, step / FPS)
                 sc.dispatch_gl_rows(step / FPS)
             b = sc.flights.flock.bodies[f"oak/t{k}"]
-            assert fm.family_of(*FAMILIES[k]) == plan and b.plan == plan
+            assert fm.family_of(*FAMILIES[k]) == plan and b.family == plan
             image = cam.draw(sc, centre, kz)
             bx, by = centre[0] + b.last[0], centre[1] + sc.rest_y_offset() + b.last[1]
             bcr.save()
@@ -610,8 +610,6 @@ def check():
     assert [fm.family_of(agent, None) for agent in ("claudeAgent", "codex", "antigravity", "pi")] == [
         "bell", "star", "whorl", "pod"], "an agent kind with no model"
     assert fm.family_of("codex", "o3-mini") == fm.family_of(None, "o4") == "star", "OpenAI's o models are Codex's"
-    assert ov._moon_family({"agent": "codex", "model": None}) == "star" and ov._moon_family(
-        {"agent": "", "model": ""}) is None, "a subagent with no agent or model takes its planet's colour"
     _, sc = main_scene()
     t = [0.0]
 
@@ -652,7 +650,10 @@ def check():
     run_for(0.6)
     assert fl.flock.hovered == "oak/t1" and fl.hover_on and any(s[7] == "label" for s in fl.spots), "a body's detail line"
     # Births, young, asking and pulses while the view is open.
-    feed(sc, {"flights": roster([0, 1, 2], asking=(1,), young={0: 2})}, t[0])
+    flights = roster([0, 1, 2], asking=(1,), young={0: 2})
+    flights[0]["children"][0]["model"] = "gpt-6.3-astra"
+    flights[0]["children"][1]["model"] = None
+    feed(sc, {"flights": flights}, t[0])
     b0, b1 = fl.flock.bodies["oak/t0"], fl.flock.bodies["oak/t1"]
     assert "oak/t2" in fl.flock.bodies and fl.flock.bodies["oak/t2"].origin is not None, "born on screen"
     assert len([y for y in b0.young if y.gone is None]) == 2 and b1.asking_at == t[0] and b1.answered_at is None
@@ -674,8 +675,9 @@ def check():
     gold, look = [{0: 1.0}], ov.devs_pack.LOOK["hues"]
     claude, codex = look[fm.HUES["bell"] - 1], look[fm.HUES["star"] - 1]
     assert claude["agent"] == "claude" and codex["agent"] == "codex", "the Devs look's hues in familiars.HUES' order"
-    assert hues(b0, parts=(2,)) == gold and set(hues(b0)[0]) == {0, fm.HUES["bell"]}, "Claude: a gold limb, copper in"
-    assert all(set(m) == {0, fm.HUES["bell"]} for m in hues(b0, True)), "its moons in its colour too, with one setting"
+    assert hues(b0) == [{fm.HUES["bell"]: 1.0}], "the whole solar surface takes the thread's colour"
+    assert hues(b0, True) == hues(b0) * 2, "both a different model and an unnamed one inherit their planet"
+    assert b0.young[0].spec.phase != b0.young[1].spec.phase, "siblings have distinct markings"
     assert names().get(ov._cased(b0.shown, "name")) == tuple(claude["label"]), ("a name in its agent's colour", names())
     feed(sc, {"planet_colors": False}, t[0])
     run_for(0.1)
@@ -686,36 +688,16 @@ def check():
     assert ov._name_tint("bell") == tuple(claude["light_label"]) and ov._name_tint("pod") is None, "light: deep ink"
     ov._use_theme("dark")
     assert ov._name_tint("star") == tuple(codex["label"]) and ov._name_tint(None) is None, "dark: pale"
-    # Each family's colour lives where its light would fall (familiars.GLOWS), blended from the gold by a weight,
-    # over many worlds and spins: (part, x, y, z on the unit sphere, weight, hue, sin of a band's latitude) per lit grain.
-    def weighed(fam):
-        out = []
-        for k in range(12):
-            g, sp = fm.build_planet(f"world/{k}", 160, 33.0), fm.planet_spec(f"world/{k}")
-            tilt = fm._mul(fm._rz(sp.tilt), fm._rx(-sp.pitch))
-            mats = (fm._mul(tilt, fm._ry(k)), fm._mul(fm._rz(sp.ring_roll), fm._rx(-sp.ring_pitch)), tilt, -k)
-            rows = fm._planet_shape(g, mats, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, None, fm.Familiars.tint(fam))
-            for j, grain in enumerate(g):  # Not the rings: their weight is their own.
-                x, y, v, tone = rows[11 * j], rows[11 * j + 1], rows[11 * j + 2], rows[11 * j + 9]
-                if v > 0.0 and grain[4] != 1:
-                    z = math.sqrt(max(0.0, 1.0 - x * x - y * y))  # Perspective moves it a little: near enough.
-                    out.append((grain[4], x, y, z, tone % 1.0 if tone >= fm.HUE_STEP else 0.0, int(tone // fm.HUE_STEP),
-                                grain[2]))
-        return out
-    night = lambda x, y: -(x * fm._LIGHT[0] + y * fm._LIGHT[1])  # A limb grain's facing away from the key light.
-    mean = lambda ws: sum(ws) / len(ws)
-    for fam in ("star", "bell", "whorl"):
-        got = weighed(fam)
-        assert {h for *_, w, h, _ in got if w} == {fm.HUES[fam]}, (fam, "its own colour only")
-        assert len({round(w, 1) for *_, w, _, _ in got if 0.05 < w < 0.85}) >= 4, (fam, "blended, never confetti")
-    codex, claude, ag = weighed("star"), weighed("bell"), weighed("whorl")
-    limb = lambda got: [(x, y, w) for p, x, y, z, w, *_ in got if p == 2]
-    assert mean([w for x, y, w in limb(codex) if night(x, y) > 0.5]) > 0.6, "Codex: a platinum rim on the night side"
-    assert max(w for x, y, w in limb(codex) if night(x, y) < -0.2) < 0.05, "and its lit limb gold"
-    assert max(w for p, x, y, z, w, *_ in claude if p == 2) == 0.0, "Claude: a gold limb"
-    assert mean([w for p, x, y, z, w, *_ in claude if z > 0.85]) > 0.6, "about a copper-ember heart"
-    assert max(w for p, *_, w, _, lat in ag if p == 3 and abs(lat) < 0.35) == 0.0, "Antigravity: gold equatorial bands"
-    assert sum(w > 0.6 for x, y, w in limb(ag)) > 0.2 * len(limb(ag)), "and a sapphire aurora over its poles"
+    # The shader gets a stable surface seed and a turning angle in the first slot, under the dust.
+    rows = fl.flock.rows(t[0])
+    for b in fl.flock.bodies.values():
+        i = 11 * next(iter(fm.slot_range(b.slot, len(b.grains))))
+        assert rows[i + 10] < 0 and rows[i + 5] == fm._phase(b.tid)
+        assert rows[i + 4] == -b.mats()[3] and int(rows[i + 9] // fm.HUE_STEP) == fm.HUES[b.family]
+        grains = fm._world(b.grains, fm.HUES[b.family])
+        assert {g[5] for g in grains} == {0, 1, 2} and len(grains) == len(b.grains)
+        assert any(g[4] == 0 for g in grains), "the dust turns with the surface"
+        assert any(g[4] == 2 and math.hypot(*g[:2]) > 1.05 for g in grains) == (b.family == "bell"), "solar arches"
     assert all(t is None for t in map(fm.Familiars.tint, ("pod", None))), "Herdr, Pi or unknown: pure gold"
     feed(sc, {"flights": roster([0, 1, 2], young={0: 1})}, t[0])
     assert len([y for y in b0.young if y.gone is None]) == 1 and b1.answered_at == t[0], "a young home, an answer"
@@ -1252,6 +1234,24 @@ def check_orrery_spiral():
     When the fan ends the orrery is not faded in place: it keeps turning, faster, as it draws in toward the presence
     and fades, a newborn's name drawing in with it, while the send's form holds where it is and the flights' anchor
     holds still. Only once it has gone does the next form start: the resting loop then rises."""
+    # A turning grain can cross more of the screen as its radius falls. Follow each radius on the widest ellipse.
+    st = fm.ORRERY
+    _, spread = fm.count_scale(12)
+    rx, ry = st.rx * spread, st.ry * (0.6 + 0.4 * spread ** 2)
+    body = types.SimpleNamespace(last=(rx, st.cy), spread=spread, slot=0, grains=range(32), old=None, young=[])
+    probe = types.SimpleNamespace(stage=st, closing=True, loop_y=0, trace_slot=[], bodies={0: body})
+    radii = [1.0] * len(body.grains)
+    for step in range(1, 101):
+        k = 1.0 - step / 100
+        rows = fm.fold(probe, [rx, st.cy, 1.0, *([0.0] * 8)] * len(body.grains), 0.0, k)
+        points = [(x / rx, (y - k * st.cy) / ry) for x, y in zip(rows[::11], rows[1::11])]
+        for j, (x, y) in enumerate(points):
+            radius = math.hypot(x, y)
+            assert radii[j] - 0.03 < radius <= radii[j], (step, j, "each grain draws in smoothly")
+            radii[j] = radius
+        if step == 65:
+            angles = [math.atan2(-y, x) for x, y in points]
+            assert max(angles) - min(angles) > 0.4 and max(radii) - min(radii) > 0.2, "a curved dust trail"
     for end in (None, "ready"):
         sc, clock, run = live(ids=(0, 1))
         fl = sc.flights
@@ -1281,11 +1281,13 @@ def check_orrery_spiral():
             if closing is not None and fl.visible():
                 rows = fl.gl_rows(now, 0.0)
                 lit = [i for i in range(0, len(rows), 11) if rows[i + 2] > 1e-3]
+                hw, top, bottom = fm.ORRERY.box
+                assert all(abs(rows[i]) < hw and top < rows[i + 1] < bottom for i in lit), (end, now, "inside the stage")
                 closing["seen"].append((max((abs(rows[i]) for i in lit), default=0.0), sum(rows[i + 2] for i in lit)))
                 assert flock.closing and fl.give == 1.0 and sc.dispatch is not None and sc.form == closing["form"], (
                     end, now, "the orrery spirals in, not cut in place, the send's form held")
                 assert fl.y_anchor == closing["y"], (end, now, "the anchor holds")
-                ring = fm.ORRERY.rx * fm.infold_scale(flock)
+                ring = fm.ORRERY.rx * flock.trace_spread * fm.infold_scale(flock)
                 assert fl.out > 0.7 or not fl.spots, (end, now, "a newborn's name fades as it draws in")
                 assert all(abs(spot[1]) < ring for spot in fl.spots), (end, now, "and draws in with it")
                 assert sc.dispatch_y_offset() == 0.0, (end, now, "Rook holds at the send's place")
@@ -1293,7 +1295,6 @@ def check_orrery_spiral():
             seats, spin = turn, flock.spin
         seen = closing and closing["seen"]
         assert seen and 1.5 < len(seen) / FPS < 2.5, (end, "it spirals in over about familiars.INFOLD s")
-        assert all(r1 <= r0 + 1.0 for (r0, _), (r1, _) in zip(seen, seen[1:])), (end, "it draws in, never out")
         assert seen[-1][0] < 0.3 * seen[0][0] and seen[-1][1] < 0.05 * seen[0][1], (end, "drawn in and faded", seen[-1])
         assert all(a0 - a1 < 0.12 * seen[0][1] for (_, a0), (_, a1) in zip(seen, seen[1:])), (end, "a smooth fade")
         run(1 / FPS)  # Gone: the turn's next form starts; the resting loop's rises to its rest, well above.
