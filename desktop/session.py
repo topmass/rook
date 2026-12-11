@@ -19,17 +19,20 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from uuid import uuid4
 
 import desk
 import journal
+import local_tls
 import mailbox
 import relay
 import server
 import speech
 import surface
+import webpush
 import work
 OWNER = relay.settings.OWNER_TOKEN  # The owner's name, filled in when the text leaves Rook.
 OWNER_START = relay.settings.OWNER_START_TOKEN  # The same, as the first word of a sentence.
@@ -47,6 +50,8 @@ SERVE_PORT = 8447  # The HTTPS port tailscale serve gives the phone, so the serv
 # Opt in: the phone server also listens on this home LAN IPv4 address (or 0.0.0.0 for every one), in plain HTTP, for a
 # device with no tailnet. ROOK_PHONE_PORT gives it a port of its own; else it is PORT.
 LAN_ENV, LAN_PORT_ENV = "ROOK_PHONE_LISTEN", "ROOK_PHONE_PORT"
+TLS_ENV, TLS_PORT_ENV = "ROOK_PHONE_TLS", "ROOK_PHONE_TLS_PORT"
+DESKTOP_ROUTE_IDLE_SECONDS = 120  # Route proactive Web Push updates after 2 min of desktop inactivity (or screen lock).
 TAILSCALE_SECONDS = 3  # How long one read of the tailnet name may wait for tailscale status.
 NAME_RETRY_SECONDS = 60  # A request with an unknown Host reads the tailnet name again, at most this often.
 ADMIT_SECONDS = 5  # A command whose admission write takes longer is refused with a 5xx, and the app retries it.
@@ -350,6 +355,12 @@ class PhoneSession:
         self.recount = {}  # (device_id, command id): when expect_images cleared its images, so each upload counts.
         self.registered = None  # device_id: server.SurfaceRow, read from the device store on first use.
         self.revoked = set()  # Devices revoked in this run: no surface of theirs is kept again, whatever finishes late.
+        self.vapid = webpush.VapidStore()
+        self.push_subs = webpush.SubscriptionStore()
+        self.latest_turn_info = {"turn": None, "preview": "", "speech_id": None}
+        self._turn_speech = {}  # turn_id: speech_id
+        self._turn_text = {}  # turn_id: spoken text for lazy re-render after SpeechStore TTL expires.
+        self._turn_origin = {}  # turn_id: {"client": ..., "source": ...} for smart push gating.
 
     # Events.
     def publish(self, event):
@@ -360,8 +371,179 @@ class PhoneSession:
 
     def stored(self, seq, kind, data):
         """The record's hook: an event committed, on the record's worker, in commit order."""
+        if isinstance(data, dict):
+            turn = data.get("turn")
+            if kind == "speech" and turn and data.get("id"):
+                self._turn_speech[turn] = data["id"]
+                if self.latest_turn_info.get("turn") == turn:
+                    self.latest_turn_info["speech_id"] = data["id"]
+            elif kind == "request" and data.get("state") == "accepted" and turn:
+                self._turn_origin[turn] = {
+                    "client": str(data.get("client") or ""),
+                    "source": str(data.get("source") or ""),
+                }
+                if len(self._turn_origin) > 64:
+                    self._turn_origin.pop(next(iter(self._turn_origin)))
+            elif kind == "request" and data.get("state") == "answered" and turn:
+                raw_answer = (data.get("answer") or data.get("spoken") or data.get("text") or "").strip()
+                if raw_answer and raw_answer.upper() != "PASS":
+                    spoken = raw_answer.split("\n\n", 1)[0].strip() or raw_answer
+                    self._turn_text[turn] = spoken
+                    if len(self._turn_text) > 32:
+                        self._turn_text.pop(next(iter(self._turn_text)))
+                    self.latest_turn_info = {
+                        "turn": turn,
+                        "preview": spoken[:240],
+                        "speech_id": self._turn_speech.get(turn),
+                    }
+                    self._maybe_send_web_push(turn=turn, kind="request")
+            elif kind in ("answer", "reply", "done") and turn:
+                text = (data.get("spoken") or data.get("answer") or data.get("text") or "").strip()
+                if text and text.upper() != "PASS":
+                    spoken = text.split("\n\n", 1)[0].strip() or text
+                    self._turn_text[turn] = spoken
+                    if len(self._turn_text) > 32:
+                        self._turn_text.pop(next(iter(self._turn_text)))
+                    self.latest_turn_info = {
+                        "turn": turn,
+                        "preview": spoken[:240],
+                        "speech_id": self._turn_speech.get(turn),
+                    }
+                    self._maybe_send_web_push(turn=turn, kind=kind)
+            elif kind == "notice":
+                text = (data.get("text") or data.get("summary") or "").strip()
+                if text:
+                    self.latest_turn_info = {
+                        "turn": turn or self.latest_turn_info.get("turn"),
+                        "preview": text[:240],
+                        "speech_id": self._turn_speech.get(turn) if turn else None,
+                    }
+                    self._maybe_send_web_push(turn=turn, kind="notice")
         if self.subscribers:
             self.publish(server.Event(kind, data, seq))
+
+    def _desktop_idle_seconds(self):
+        """Return seconds since desktop input, preferring OS-wide HID idle time when available."""
+        candidates = []
+        platform = getattr(desk, "PLATFORM", None)
+        hid_fn = getattr(platform, "seconds_since_key", None)
+        if callable(hid_fn):
+            try:
+                hid = hid_fn()
+                if isinstance(hid, (int, float)) and hid >= 0:
+                    candidates.append(float(hid))
+            except Exception:
+                pass
+        last_key = getattr(self.c, "last_key", None)
+        if isinstance(last_key, (int, float)) and last_key > 0:
+            candidates.append(max(0.0, time.monotonic() - last_key))
+        return min(candidates) if candidates else float(DESKTOP_ROUTE_IDLE_SECONDS)
+
+    def _desktop_away(self):
+        """True when the desktop screen is locked or HID input has been idle past DESKTOP_ROUTE_IDLE_SECONDS."""
+        platform = getattr(desk, "PLATFORM", None)
+        lock_fn = getattr(platform, "screen_locked", None)
+        if callable(lock_fn):
+            try:
+                if lock_fn() is True:
+                    return True
+            except Exception:
+                pass
+        return self._desktop_idle_seconds() >= DESKTOP_ROUTE_IDLE_SECONDS
+
+    def _device_connected(self, device_id):
+        srv = self.server
+        if not srv or not device_id:
+            return False
+        streams = getattr(srv, "_streams_by_device", None)
+        if not isinstance(streams, dict):
+            return False
+        return any(not getattr(s, "closed", False) for s in streams.get(device_id, ()))
+
+    def _should_send_web_push(self, turn=None, kind="request"):
+        if not self.push_subs.list():
+            return False
+        if os.environ.get("ROOK_PUSH_ALWAYS", "").strip() == "1":
+            return True
+        origin = self._turn_origin.get(turn) if turn else None
+        if origin:
+            client = origin.get("client") or ""
+            source = origin.get("source") or ""
+            # Never push desktop-origin human turns back to the phone while the owner is at the desk.
+            if client == "desktop" and source in ("spoken", "typed"):
+                return False
+            # Phone-origin turns only need a push if the phone closed/backgrounded before the reply finished.
+            if client and client != "desktop":
+                return not self._device_connected(client)
+        # Proactive watcher / notice / startup updates push only when away from the desk.
+        return self._desktop_away()
+
+    def _maybe_send_web_push(self, turn=None, kind="request"):
+        if not self._should_send_web_push(turn=turn, kind=kind):
+            return
+        threading.Thread(
+            target=webpush.notify_all,
+            args=(self.push_subs, self.vapid),
+            daemon=True,
+        ).start()
+
+    # PWA Web Push & lazy turn audio endpoints.
+    def push_key(self):
+        return self.vapid.public_key
+
+    def push_subscribe(self, device_id, body, user_agent=""):
+        entry = self.push_subs.add(device_id, body, user_agent=user_agent)
+        return {"endpoint": entry["endpoint"]}
+
+    def push_unsubscribe(self, device_id, endpoint):
+        return self.push_subs.remove(endpoint)
+
+    def push_latest(self, device_id):
+        return dict(self.latest_turn_info)
+
+    async def speech_for_turn(self, device_id, turn_id, fmt="ogg"):
+        """Return cached speech for turn_id (transcoding to faststart m4a if requested), or lazily render if expired."""
+        fmt_key = f"{turn_id}:{fmt}"
+        for key in (fmt_key, turn_id):
+            speech_id = self._turn_speech.get(key)
+            if not speech_id:
+                continue
+            found = self.speech(device_id, speech_id)
+            if found is None:
+                continue
+            ctype, data = found
+            if fmt == "m4a" and ctype != "audio/mp4":
+                converted = await asyncio.to_thread(server._transcode_bytes_to_m4a, data)
+                if converted:
+                    new_id = self.speech_store.put(device_id, turn_id, "audio/mp4", converted)
+                    if new_id:
+                        self._turn_speech[fmt_key] = new_id
+                    return "audio/mp4", converted
+            return ctype, data
+
+        text = self._turn_text.get(turn_id)
+        render = getattr(self.c, "render_speech", None)
+        if not text or not callable(render):
+            return None
+        try:
+            rendered = await render(text)
+            if not isinstance(rendered, tuple) or len(rendered) != 2:
+                return None
+            ctype, data = rendered
+            if not isinstance(ctype, str) or not isinstance(data, bytes) or not data:
+                return None
+            if fmt == "m4a" and ctype != "audio/mp4":
+                converted = await asyncio.to_thread(server._transcode_bytes_to_m4a, data)
+                if converted:
+                    ctype, data = "audio/mp4", converted
+            new_id = self.speech_store.put(device_id, turn_id, ctype, data)
+            if new_id:
+                self._turn_speech[fmt_key] = new_id
+                self._turn_speech.setdefault(turn_id, new_id)
+            return ctype, data
+        except Exception as exc:
+            print(f"rook: speech_for_turn({turn_id}) failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return None
 
     def live(self, kind, data):
         """A live event, with no id: Rook's state, or a waiting card's full words. It is never stored."""
@@ -580,6 +762,13 @@ class PhoneSession:
             return {"kind": wait.get("kind"), "reason": wait.get("reason"), "waiting": True}
         return None
 
+    async def _safe_side_read(self, label, fn, default, timeout=3.0):
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(fn), timeout=timeout)
+        except Exception as exc:
+            print(f"rook: snapshot {label} read degraded ({type(exc).__name__})", file=sys.stderr)
+            return default
+
     async def snapshot(self, device_id):
         if not (self.lists_task and not self.lists_task.done()):  # A running watcher's baseline is older still.
             self.marks = await asyncio.to_thread(list_marks, self.c.journal.file)  # Before the lists are read.
@@ -589,8 +778,11 @@ class PhoneSession:
                 else self.c.overlay_last.get("state") or "ready",
                 "card": self.card(), "dark": dark, "restart": self.restart(),
                 "held": getattr(self.c, "held_waiting", None)}
-        listed, mail, focus = await asyncio.gather(asyncio.to_thread(read_work), asyncio.to_thread(read_mailbox),
-                                                   asyncio.to_thread(mailbox.focus_get))
+        listed, mail, focus = await asyncio.gather(
+            self._safe_side_read("work", read_work, {"open": 0, "items": []}),
+            self._safe_side_read("mailbox", read_mailbox, {"open": 0, "items": []}),
+            self._safe_side_read("focus", mailbox.focus_get, None),
+        )
         live["activity"] = self.running_activity()
         return {"protocol": PROTOCOL, **durable, **live, "work": listed, "mailbox": mail,
                 "focus": focus and {"topic": focus.get("topic"), "until": focus.get("until")}}
@@ -1004,20 +1196,43 @@ class PhoneSession:
             self.registered = {row.device_id: row for row in await asyncio.to_thread(store.surfaces)}
             extra = {"local_token": self.local_presence_token} if desk.IS_MAC else {}
             lan = lan_listen()
+            tls_extra = {}
+            tls_flag = os.environ.get(TLS_ENV, "").strip().lower()
+            want_tls = tls_flag in ("1", "true", "yes") or (bool(lan) and tls_flag not in ("0", "false", "no"))
+            if want_tls:
+                try:
+                    tls_port = int(os.environ.get(TLS_PORT_ENV) or local_tls.DEFAULT_TLS_PORT)
+                    bundle = await asyncio.to_thread(local_tls.ensure_local_tls)
+                    ssl_ctx = local_tls.build_ssl_context(bundle.cert_path, bundle.key_path)
+                    tls_extra = {"tls_port": tls_port, "ssl_context": ssl_ctx, "tls_bundle": bundle}
+                except Exception as error:
+                    print(f"rook: local HTTPS did not start ({error}); continuing over HTTP.", file=sys.stderr)
             while True:
                 try:
                     self.server = await server.Server(self, store, port=port, on_unknown_host=self.unknown_host,
                                                       on_paired=lambda: self.c.phone_paired(),
                                                       static_dir=Path(__file__).resolve().parent.parent / "phone",
                                                       secure_cookies=secure_cookies, pair_on_loopback=pair_on_loopback,
-                                                      **extra, **lan).start()
+                                                      **extra, **lan, **tls_extra).start()
                     break
                 except OSError as error:  # The LAN address is not this computer's, or its port is taken.
+                    if tls_extra:
+                        print(f"rook: local HTTPS port unavailable ({error.strerror or error}); retrying without TLS.",
+                              file=sys.stderr)
+                        tls_extra = {}
+                        continue
                     if not lan:
                         raise
                     print(f"rook: the phone server does not listen on {lan['lan']}: {error.strerror or error}. It "
                           "listens on loopback only.", file=sys.stderr)
                     lan = {}
+            if self.server and tls_extra and tls_extra.get("tls_bundle"):
+                bundle = tls_extra["tls_bundle"]
+                tport = self.server.tls_port or tls_extra["tls_port"]
+                tls_hosts = [f"{h}:{tport}" for h in bundle.hostnames] + [f"{ip}:{tport}" for ip in bundle.ips]
+                self.server.allow_hosts(tls_hosts)
+                primary = next((h for h in bundle.hostnames if h != "localhost"), "localhost")
+                print(f"rook: local HTTPS ready at https://{primary}:{tport} (cert setup: /cert)", file=sys.stderr)
         except Exception as error:
             print(f"rook: the phone server did not start: {type(error).__name__}", file=sys.stderr)
             self.server = None
