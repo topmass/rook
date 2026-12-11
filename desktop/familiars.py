@@ -1212,6 +1212,14 @@ SMALL_WORDS = {"of", "the", "a", "an", "and", "for", "to", "on", "in", "from", "
 NAME_SPACE = 24.0  # The least gap between two names on one row, in px at name scale 1: more than a word space.
 DRIFT = 2.0  # A seated body's slow drift about its seat, in px.
 ORBIT = 0.052  # Radians a second round the loop. Every body keeps the same pace, so seats never close up.
+# The orrery turns as one, from rest. It holds still while a genesis wave runs out to it, and starts to turn as the
+# wave meets its line: its pace eases up over about SPIN_EASE s to ORRERY_SPIN, with no jump. When its send ends it
+# keeps turning as it draws in toward the presence (to INFOLD_SCALE of its size) and fades, and its pace rises as it
+# draws in, so the system spirals into the form (see fold).
+ORRERY_SPIN = 0.09  # Radians a second.
+SPIN_EASE = 0.7  # Seconds: the time constant of the critically damped ease.
+INFOLD_SCALE = 0.2
+INFOLD = 2.0  # Seconds the orrery takes to spiral in.
 LOOP_TOP = -26.0  # The loop's top, about its centre: nothing on a ring stage rises above it.
 LOOP_OUTLINE = [(60.0 * sin(TAU * i / 64), 52.0 * sin(TAU * i / 64) * cos(TAU * i / 64)) for i in range(64)]
 
@@ -1503,6 +1511,8 @@ class Familiars:
         self.landed = {}  # {flight id: Landed}: finished work, shown as quiet lines on the companion stage.
         self.open_k = 1.0  # API: how far the view has opened, 0 to 1: the orbit's line opens out of the loop with it.
         self.hush = 0.0  # API: how far a send's fan hushes the names, 0 to 1. A newborn's name still shows (see names).
+        self.closing = False  # API: the view closes (open_k falls): the orrery then spirals in (see fold).
+        self.spin = self.spin_v = 0.0  # The orrery's pace, a share of ORRERY_SPIN, and its rate of change.
         self.ripples = []  # (orbit angle, at): a finished planet's ripple, running both ways round the orbit's line.
         self.shocks = []  # When genesis bursts: its wave runs out from the loop across the orbit (see shock).
         self.throws = []  # (tid, at): Rook's sends thrown as orbs from the loop into planets in flight (see throw).
@@ -1905,7 +1915,15 @@ class Familiars:
         self.hover_k += ((1.0 if lifts and self.hovered in self.bodies else 0.0) - self.hover_k) * (
             1.0 - math.exp(-dt / 0.3))
         pace = 1.0 - self.hover_k  # The orbit eases to a stop under the pointer, and on again after.
-        self.trace_phase = getattr(self, "trace_phase", 0.0) + ORBIT * pace * dt
+        orbit = ORBIT * pace
+        if self.stage is ORRERY:  # Still while a wave runs out; on as it meets the line; faster as it draws in.
+            want = 0.0 if any(now < s + WAVE_TRAVEL for s in self.shocks) else 1.0 / infold_scale(self)
+            w = 1.0 / SPIN_EASE
+            for _ in range(2):
+                self.spin_v += (w * w * (want - self.spin) - 2.0 * w * self.spin_v) * dt / 2
+                self.spin += self.spin_v * dt / 2
+            orbit = ORRERY_SPIN * self.spin * pace
+        self.trace_phase = getattr(self, "trace_phase", 0.0) + orbit * dt
         live = any(b.finish_at is None for b in self.bodies.values())
         self.trace_a = min(1.0, max(0.0, getattr(self, "trace_a", 0.0) + (dt if live else -dt) / 0.8))
         if self.stage.rings:  # Each ring's line eases in or out as it starts or stops holding a seat.
@@ -1939,7 +1957,6 @@ class Familiars:
             b.phase += dt * b.rhythm * b.rate
             if b.rate < MOON_CREEP and self._level(b, now):
                 b.moon_lead += dt * b.rhythm * (MOON_CREEP - b.rate)
-            orbit = ORBIT * pace
             b.lift_k = getattr(b, "lift_k", 0.0) + ((1.0 if lifts and self.hovered == b.tid else 0.0) - getattr(
                 b, "lift_k", 0.0)) * (1.0 - math.exp(-dt / 0.22))
             k = smoother((now - b.seat_at) / GLIDE)
@@ -2330,7 +2347,7 @@ class Familiars:
         planet and its name, glows as a ripple passes, and fades once nothing orbits."""
         st, ly, n = self.stage, self.loop_y, TRACE
         unfurl = st is CRESCENT
-        grow = 1.0 if unfurl else 0.25 + 0.75 * ease_out(self.open_k)
+        grow = 1.0 if unfurl or st is ORRERY and self.closing else 0.25 + 0.75 * ease_out(self.open_k)
         drawn = 0.56 * ease_out(self.open_k)  # Unfurling: the line draws out both ways from under the loop.
         ph = getattr(self, "trace_phase", 0.0)
         alpha = getattr(self, "trace_a", 0.0)
@@ -3258,13 +3275,28 @@ def _rows_at(rows, slot, n):
     return [i * 11 for i in slot_range(slot, n) if i * 11 + 11 <= len(rows)]
 
 
+def infold_scale(flock):
+    """The orrery's size as it closes, 1 down to INFOLD_SCALE with the view's ease; 1 otherwise."""
+    if flock.stage is not ORRERY or not flock.closing:
+        return 1.0
+    return INFOLD_SCALE + (1.0 - INFOLD_SCALE) * flock.open_k
+
+
 def fold(flock, rows, now, k):
     """The view opening (k rises to 1) and closing (k falls to 0): each planet condenses at its seat as it does when
     it is born (its limb first, then its bands, then its rings; its moonlets beside it), and the closing runs the
-    same way back. Nothing travels from the loop. rows is flock.rows' output, changed in place."""
+    same way back. Nothing travels from the loop. The orrery closes otherwise: the whole system, its line and its
+    planets with their moons, draws in toward the loop as it turns, and fades as it nears it (see Familiars.step).
+    rows is flock.rows' output, changed in place."""
     if k >= 1.0 or not rows:
         return rows
     st = flock.stage
+    if st is ORRERY and flock.closing:
+        s, ly, light = infold_scale(flock), flock.loop_y, smooth(k / 0.6)
+        rows[0::11] = [x * s for x in rows[0::11]]
+        rows[1::11] = [ly + (y - ly) * s for y in rows[1::11]]
+        rows[2::11] = [a * light for a in rows[2::11]]
+        return rows
     for b in flock.bodies.values():
         if b.last is None:
             continue
@@ -3385,7 +3417,7 @@ def wave_rows(flock, now, out):
     taken in as it meets it (the line then flashes: see Familiars._shock_lift). A ring stage draws none."""
     st = flock.stage
     live = [at for at in flock.shocks if 0.0 <= now - at < WAVE_TRAVEL + 0.12]
-    opening = st is ORRERY and 0.0 < flock.open_k < 1.0
+    opening = st is ORRERY and 0.0 < flock.open_k < 1.0 and not flock.closing  # It spirals in with no ripple.
     if st.rings or not (live or opening):
         return
     ly, spread, rad = flock.loop_y, getattr(flock, "trace_spread", 1.0), st.grain_rad

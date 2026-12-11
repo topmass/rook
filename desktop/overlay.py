@@ -4303,6 +4303,9 @@ class DispatchState:
         self.end_at = 0.0
         self.total = 0.0
         self.cut = None  # When leave() began the teardown, seconds after t0; outcomes then move it no more.
+        self.orrery = False  # The orrery shows the send (see Scene.handle): no row draws a strand, head, name or mark.
+        self.clock_fire = None  # Pinned fire for a post-burst fan, kept if Scene.genesis_fire clears on state change.
+        self.burst_fire = None  # Fire time of this fan's genesis burst (or the spent turn fire it rides), else None.
         self._recompute_schedule(0.0)
         self._fit_cache: dict[tuple, tuple[str, int, int]] = {}
         self._rooms = (DISPATCH_MAX_W, DISPATCH_MAX_W)  # The last layout's (left, right) name room.
@@ -4411,7 +4414,7 @@ class DispatchState:
 
     def nova_strand_data(self, now: float, tip_at: dict | None = None, y_off: float = 0.0) -> list[dict]:
         """Sample Nova plasma strands (originating at icons.dispatch.tips) + comet head positions/angles."""
-        if not self.rows:
+        if not self.rows or self.orrery:
             return []
         t = max(0.0, now - self.t0)
         out = 0.0 if self.hold == 0.0 else pack_player._ease_in_out_cubic((t - self.end_at) / DISPATCH_OUT)
@@ -4542,8 +4545,9 @@ class DispatchState:
             return outcome_only
         t = max(0.0, now - self.t0)
         for row, outcome in matched:
-            if outcome in ("not-landed", "unknown") and row.get("held") and not row["flight"]:  # A launch that failed
-                row["familiar"] = row["held"] = False  # or settled unknown has no planet: show its name and mark.
+            # A held send that failed, or a launch that settled unknown, has no planet: show its name and mark.
+            if row.get("held") and (outcome == "not-landed" or (outcome == "unknown" and not row["flight"])):
+                row["familiar"] = row["held"] = False
             if outcome != row["outcome"]:
                 row["outcome"] = outcome
                 if outcome is not None:
@@ -4591,7 +4595,7 @@ class DispatchState:
 
     def eval_gl_rows(self, now: float, y_off: float = 0.0) -> list[float]:
         """Build 11-float vertex rows for all live strand grains and comet heads (drawn by _DustGL)."""
-        if not self.rows:
+        if not self.rows or self.orrery:
             return []
         t = max(0.0, now - self.t0)
         out = 0.0 if self.hold == 0.0 else _dispatch_ease((t - self.end_at) / DISPATCH_OUT)
@@ -4684,7 +4688,7 @@ class DispatchState:
         """The names' reveal grains for the dust engine (see _reveal_rows), relative to the presence centre. A name
         has grains only in its first REVEAL_SECONDS and in the teardown, when the reveal runs backwards: the name
         dissolves into dust that runs back to its strand."""
-        if not LETTERING or LETTERING["reveal"] != "spread":
+        if not LETTERING or LETTERING["reveal"] != "spread" or self.orrery:
             return []
         t = max(0.0, now - self.t0)
         rows: list[float] = []
@@ -4730,7 +4734,7 @@ class DispatchState:
 
     def draw_overlay(self, cr, cx: float, cy: float, now: float, mon_w: float, palette, is_nova: bool = False):
         """Draw the thread names (plain text, middle-cut, facing the presence), single-send subtitle, and outcome marks."""
-        if not self.rows:
+        if not self.rows or self.orrery:
             return
         t = max(0.0, now - self.t0)
         out = 0.0 if self.hold == 0.0 else _dispatch_ease((t - self.end_at) / DISPATCH_OUT)
@@ -5104,7 +5108,7 @@ class DispatchState:
     def append_gl_overlay(self, snap, cx: float, cy: float, canvas_w: float, now: float, mon_w: float,
                           scale: float, palette, is_nova: bool = False):
         """Composite cached row name and mark textures via GSK transform + opacity (zero per-frame texture allocs)."""
-        if not self.rows:
+        if not self.rows or self.orrery:
             return
         t = max(0.0, now - self.t0)
         out = 0.0 if self.hold == 0.0 else _dispatch_ease((t - self.end_at) / DISPATCH_OUT)
@@ -5456,11 +5460,12 @@ class FlightsState:
         down, or one a later send's fire replaced."""
         genesis = scene.form == "send_genesis" or (scene.form not in devs_pack.SEND_FORMS
                                                    and SEND_CYCLE[1 % len(SEND_CYCLE)] == "send_genesis")
-        fire = (scene.send_clock(now)[0] + familiars.WAVE_LAG if genesis and scene.send_burst >= 1.0
-                and scene.dispatch is not None and self._fan_at_loop(scene, now) else None)
+        ds = scene.dispatch
+        fire = (ds.burst_fire + familiars.WAVE_LAG if genesis and scene.send_burst >= 1.0
+                and ds is not None and ds.burst_fire is not None and self._fan_at_loop(scene, now) else None)
         if any(s > now and s != fire for s in self.flock.shocks):
             self.flock.shocks = [s for s in self.flock.shocks if s <= now or s == fire]
-        if fire is not None:
+        if fire is not None and now < fire + familiars.SHOCK_LINK:
             self.flock.shock(fire)  # The loop bursts for a new thread: its wave runs out.
 
     def _throw(self, scene, now):
@@ -5489,9 +5494,9 @@ class FlightsState:
     def _fan_at_loop(scene, now):
         """A send fan holds the flights, so a flight may be born from its strand: only when flights can draw, on the
         companion stage where it shows at the resting loop's height, and on the main overlay always, its orbit coming
-        round the presence."""
+        round the presence. Not while the orrery spirals in after its fan (Scene._infold): the fan has ended."""
         return (not scene.dark and scene.view is None and scene.spring_gl and not scene.flights_panel
-                and scene.dispatch_active(now) and (
+                and scene.dispatch_active(now) and (scene.dispatch.active(now) or scene._banging(now)) and (
                     not scene.flights_staged or abs(scene.dispatch_y_offset() - scene.rest_y_offset()) < 1.0))
 
     def _finish(self, fid, now, scene):
@@ -5584,7 +5589,8 @@ class FlightsState:
         # never blink with a state, but gives way to a diagram or a card's frame. Elsewhere flights give way to every
         # form but the resting loop and a send fan.
         give = not scene.dark and scene.view is None and scene.spring_gl and not scene.flights_panel and (
-            (self.staged and scene.form not in ("render", "frame")) or resting or self._fan_at_loop(scene, now))
+            (self.staged and scene.form not in ("render", "frame")) or resting or self._fan_at_loop(scene, now)
+            or scene._infold())  # The orrery spirals in after its send, not faded in place.
         if not self.flock.bodies and not (self.staged and self.flock.landed):
             out = give = False  # Nothing in flight (or landed, on the stage): nothing grows, the canvas keeps its size.
         if not give or fan or scene.flights_hidden:  # A send's orbit takes no pointer: its names have given way.
@@ -5594,10 +5600,15 @@ class FlightsState:
         def ease(p, on, up, down):
             return min(1.0, p + dt / up) if on else max(0.0, p - dt / down)
 
-        self.out_p = ease(self.out_p, out, DISPATCH_TRAVEL, DISPATCH_OUT)
+        orrery = self.flock.stage is familiars.ORRERY and not staged
+        self.out_p = ease(self.out_p, out, DISPATCH_TRAVEL, familiars.INFOLD if orrery else DISPATCH_OUT)
         self.give_p = ease(self.give_p, give, REST_IN, REST_OUT)
         self.out, self.give = _smooth(self.out_p), _smooth(self.give_p)
-        self.fan_k += ((1.0 if fan else 0.0) - self.fan_k) * (1.0 - math.exp(-dt / 0.25))
+        # Closing, until it has closed or opened again: a send's orrery that opens again as it spirals in comes back
+        # out the way it went (see familiars.fold), and its names stay hushed.
+        self.flock.closing = 0.0 < self.out and (not out or self.flock.closing and self.out < 1.0)
+        held = fan or orrery and self.flock.closing
+        self.fan_k += ((1.0 if held else 0.0) - self.fan_k) * (1.0 - math.exp(-dt / 0.25))
         self._ride(scene, now, dt, fan)
         self.flock.open_k, self.flock.hush = self.out, self.fan_k
         self._wave(scene, now)
@@ -5704,6 +5715,7 @@ class FlightsState:
         if seen <= 0.004:
             return self.spots
         flock, grow = self.flock, self.flock.stage.name_scale
+        infold = familiars.infold_scale(flock)  # A newborn's name draws in with the orrery as it fades.
         self.edge = flock.stage.box[0] - FLIGHT_MARGIN if flock.stage.box else None
         small = grow * familiars.LANDED_SCALE  # Landed lines are lettered smaller, so many fit (the model seats them).
         names = flock.names(now)
@@ -5720,6 +5732,8 @@ class FlightsState:
                     left = self.corner(geo, x, top, anchor)[0] + geo[0][0]
                     if left < -self.edge:  # Wider than the stage: it starts at the margin, and its tail fades (tail).
                         x, t_r = x - self.edge - left, -1.0
+                if infold < 1.0:
+                    x, top = x * infold, flock.loop_y + (top - flock.loop_y) * infold
                 spot = (text, x, top, a * fade, t_r, anchor, grow, kind, cut, tint)
                 band = self.band
                 if kind == "name" and self.staged and band and familiars._gap(self.box(spot), band) < 0.0:
@@ -5920,6 +5934,7 @@ class Scene:
         self.fanned_at = None  # The activity_at of the activity whose send fan has shown; after it, no send form.
         self.send_burst = 1.0  # Genesis: 1 bursts for a send that starts a thread, 0 breathes out to one in flight.
         self.held_sends = {}  # Ids of the sends held as launches (see handle), so a list sent again keeps them held.
+        self.genesis_fire = None  # When this thinking turn's one big bang fires (see handle), or None.
         # The companion stage (see CompanionStage): an acceleration every grain feels while the stage carries the presence, so it
         # travels as a body that trails a little; and the room a diagram lays out in there, or None for WIDTH_MAX.
         self.push = (0.0, 0.0)
@@ -5937,7 +5952,7 @@ class Scene:
                 self.state != "thinking" and self.dispatch.cut is None and not self.dispatch.leaving(t)):
             self.dispatch = None
             return False
-        if not self.dispatch.active(t) and not self._banging(t):
+        if not self.dispatch.active(t) and not self._banging(t) and not self._infold():
             self.dispatch = None
             return False
         return True
@@ -5950,6 +5965,13 @@ class Scene:
             b.bang_at is not None and b.finish_at is None and t < b.bang_at + familiars.BANG
             for b in fl.flock.bodies.values())
 
+    def _infold(self):
+        """The orrery spirals into the send's gathered form after its fan (familiars.fold): the form holds where it is
+        until the orrery has gone. Only then does the turn's next form start, or the presence rise to its rest."""
+        fl = self.flights
+        return (self.dispatch is not None and fl is not None and not fl.staged and fl.flock is not None
+                and fl.flock.stage is familiars.ORRERY and fl.visible())
+
     def send_clock(self, now):
         """For the send forms: when the first strand leaves its port, and how far the form has gathered into its
         centre as the fan leaves, 0 to 1."""
@@ -5957,6 +5979,8 @@ class Scene:
         if ds is None or not ds.rows:
             return self.form_at + devs_pack.SEND_FIRE, 0.0
         gather = 0.0 if ds.hold == 0.0 else min(1.0, max(0.0, (now - ds.t0 - ds.end_at) / DISPATCH_OUT))
+        if ds.clock_fire is not None:  # A fan after the turn's big bang keeps its fire, even if the turn ends.
+            return ds.clock_fire, gather
         return ds.t0 + ds.rows[0]["begin"], gather
 
     def _send_new(self):
@@ -6517,6 +6541,7 @@ class Scene:
             elif guide and guide["until"] == "listening" and state == "listening":
                 guide["text"], guide["code"], guide["heard"] = GUIDE_LISTENING, "", True
             self.state, self.state_at = state, now
+            self.genesis_fire = None  # A new turn gets its own big bang.
             self.pending = max(0.0, float(level)) if isinstance(level, (int, float)) else 0.0
             self.said = self.pending
             if state not in READING_STATES:
@@ -6561,7 +6586,9 @@ class Scene:
                 if not outcome_only:
                     # The strands wait for the send form to assemble; Nova's baked fan keeps its own timing.
                     lead = DISPATCH_FORM
-                    riding = self.form == "send_genesis" and now < self.form_at + devs_pack.SEND_FIRE
+                    # One big bang a turn: a send after it rides the burst that fired, and never fires again.
+                    spent = self.genesis_fire is not None and now >= self.genesis_fire
+                    riding = self.form == "send_genesis" and (now < self.form_at + devs_pack.SEND_FIRE or spent)
                     if not (self.pack_kind == "flipbook" and pack_player.has_dispatch_bake(self.pack)):
                         if self.form == "send_genesis" and not riding:
                             # A send after the genesis burst: the loop closes and fires again for it, from the loop.
@@ -6571,15 +6598,27 @@ class Scene:
                     ds = DispatchState(items, now, hold=self.dispatch_hold, rest_anchor=bool(self.home), lead=lead)
                     self.dispatch = ds if ds.rows else None
                     if self.dispatch is not None:  # Before this message's flights: a new thread is not in flight yet.
-                        new = 1.0 if self._send_new() else 0.0
+                        new = 1.0 if self._send_new() and not spent else 0.0
                         self.send_burst = max(self.send_burst, new) if riding else new  # One fire serves both.
+                        if spent:
+                            ds.clock_fire = self.genesis_fire
+                        if self.send_burst >= 1.0:
+                            ds.burst_fire = self.genesis_fire if spent else ds.t0 + ds.rows[0]["begin"]
+                            if not spent:
+                                self.genesis_fire = ds.burst_fire
                         if (not self.dark and self.flights_view != "off" and not self.flights_faulted and self.spring_gl
                                 and self.view is None and not self.flights_panel):
-                            # A launch (no thread yet) shows as its planet's birth alone: no strand, head, name or
-                            # mark of its own. Rook sends the turn's whole list again as each call streams in, so a
-                            # launch held before stays held once its thread is known: never a send's strand or comet.
+                            ds.orrery = True  # The orrery alone shows the send: births and comets, never a fan row.
+                            # A launch (no thread yet), or a send that wakes a thread with no planet in flight (see
+                            # _send_new), shows as its planet's birth alone: no strand, head, name or mark of its own.
+                            # Rook sends the turn's whole list again as each call streams in, so a send held before
+                            # stays held once its planet is in: never a send's strand or comet.
+                            fl = self.flights
+                            live = fl.flock.bodies if fl is not None and fl.flock is not None else {}
+
                             def launch(r):
-                                return ((not r["flight"] or r["id"] in self.held_sends)
+                                return ((not r["flight"] or r["id"] in self.held_sends or r["flight"] not in live
+                                         or live[r["flight"]].finish_at is not None)
                                         and r["outcome"] not in ("not-landed", "unknown"))
                             for row in ds.folded_rows:
                                 row["held"] = launch(row)
