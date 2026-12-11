@@ -1041,29 +1041,32 @@ def check_bounded():
 
 
 def check_crescent_wrap():
-    """A planet coming round the crescent's left end fades in whole: every grain of it and its moons in place, all lit
-    by one factor rising smoothly from 0 to 1, never pieced together grain by grain."""
+    """A planet round either end of the crescent fades whole: every grain of it and its moons in place, all lit by
+    one factor, rising smoothly from 0 to 1 as it comes in at the left and falling smoothly to 0 as it leaves at the
+    right, never pieced together or scattered into dust."""
     flock = fm.Familiars(fm.CRESCENT)
     flock.add("a", "A", "bell", 0.0)
     flock.spawn("a", "a1", 0.0)
     for k in range(90):
         flock.step(k / FPS)
         flock.rows(k / FPS)
-    b, now, last = flock.bodies["a"], 1.5, 0.0
-    for k in range(41):
-        b.theta = fm.TAU * (2.0 * fm.EDGE_U * k / 40 - 0.5)  # Across the left end and on into the whole arc.
-        chunks, used = flock._body_rows(b, now), dict(flock.pool.used)
-        assert len(chunks) == 2, "its moon draws beside it"
-        rows, f = flock.rows(now), []
-        for slot, data in chunks:
-            for j, i in enumerate(grains(slot, used)):
-                assert rows[11 * i:11 * i + 2] == data[11 * j:11 * j + 2], "every grain holds its place on the way in"
-                if data[11 * j + 2] > 1e-4:
-                    f.append(rows[11 * i + 2] / data[11 * j + 2])
-        assert max(f) - min(f) < 1e-9, ("one fade for every grain and moon", k)
-        assert last - 1e-9 <= f[0] <= last + 0.12, ("it fades in smoothly, with no pop", k, last, f[0])
-        last = f[0]
-    assert last == 1.0 and fm.whole(fm.CRESCENT, b.theta) == 1.0
+    b, now = flock.bodies["a"], 1.5
+    for u0, step, last in ((0.0, 1.0, 0.0), (1.0 - 2.0 * fm.EDGE_U, -1.0, 1.0)):  # In at the left, out at the right.
+        for k in range(41):
+            b.theta = fm.TAU * (u0 + 2.0 * fm.EDGE_U * k / 40 - 0.5)
+            chunks, used = flock._body_rows(b, now), dict(flock.pool.used)
+            assert len(chunks) == 2, "its moon draws beside it"
+            rows, f = flock.rows(now), []
+            for slot, data in chunks:
+                for j, i in enumerate(grains(slot, used)):
+                    assert rows[11 * i:11 * i + 2] == data[11 * j:11 * j + 2], ("every grain holds its place", u0, k)
+                    if data[11 * j + 2] > 1e-4:
+                        f.append(rows[11 * i + 2] / data[11 * j + 2])
+            assert max(f) - min(f) < 1e-9, ("one fade for every grain and moon", u0, k)
+            d = step * (f[0] - last)
+            assert -1e-9 <= d <= 0.12, ("it fades smoothly one way, with no pop", u0, k, last, f[0])
+            last = f[0]
+        assert abs(last - (1.0 if step > 0 else 0.0)) < 1e-9, (u0, last)
 
 
 def check_landed_lines():

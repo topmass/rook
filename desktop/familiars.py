@@ -1122,7 +1122,7 @@ CRESCENT = Stage(rx=272.0, ry=62.0, cy=20.0, size=15.0, name_scale=1.0, grain_ra
 ORRERY = Stage(rx=250.0, ry=66.0, cy=24.0, size=15.0, name_scale=1.0, grain_rad=1.12, trace=TRACE, grains=160,
                warp=-0.22, box=(370.0, -120.0, 303.0), hint=HINT_BOX)
 MAIN_ORBITS = (CRESCENT, ORRERY)
-EDGE_U = 0.035  # A crescent's ends: a planet dissolves over this share of the round as it leaves, and forms as it comes.
+EDGE_U = 0.035  # A crescent's ends: a planet fades out over this share of the round as it leaves, and in as it comes.
 HOVER_LIFT = 0.16  # On a main overlay orbit a hovered planet rises toward you by this share of its size,
 HOVER_DIM = 0.45  # the others dim by this share, and the orbit eases to a stop while the pointer rests on it.
 
@@ -1141,19 +1141,10 @@ def whole(stage, theta):
     return smooth(u / EDGE_U) * smooth((1.0 - u) / EDGE_U)
 
 
-def _dissolve(data, cx, cy, e, dim):
-    """One planet's rows as it dissolves (e falls to 0): its grains drift out from its centre and fade; dim scales them."""
+def _dim(data, dim):
+    """One planet's rows lit by dim: every grain in place, all scaled by one factor."""
     out = list(data)
-    if e >= 1.0:
-        out[2::11] = [v * dim for v in out[2::11]]
-        return out
-    k = 1.0 + 0.55 * (1.0 - e) ** 1.3
-    a = dim * e ** 2.2
-    for j, i in enumerate(range(0, len(out), 11)):
-        w = 1.0 + 0.9 * ((j * 2654435761) % 997 / 997.0 - 0.5) * (1.0 - e)  # Each grain its own way: dust, not a ghost.
-        out[i] = cx + (out[i] - cx) * k * w
-        out[i + 1] = cy + (out[i + 1] - cy) * k * w
-        out[i + 2] *= a
+    out[2::11] = [v * dim for v in out[2::11]]
     return out
 
 
@@ -2124,12 +2115,10 @@ class Familiars:
             chunks.append((self.trace_slot, self._trace_rows(now)))
         for b in self.bodies.values():
             got = self._body_rows(b, now)
-            e = whole(self.stage, b.theta)
             dim = 1.0 - HOVER_DIM * self.hover_k if self.hovered != b.tid else 1.0
-            if e < 1.0 and arc_u(b.theta) < 0.5:  # Coming round the left end it fades in whole, never pieced together;
-                e, dim = 1.0, dim * e ** 2.2  # it dissolves into dust only as it leaves at the right.
-            if (e < 1.0 or dim < 1.0) and b.last is not None:
-                got = [(slot, _dissolve(data, b.last[0], b.last[1], e, dim)) for slot, data in got]
+            dim *= whole(self.stage, b.theta) ** 2.2  # Round either end of a crescent it fades whole, never in dust.
+            if dim < 1.0:
+                got = [(slot, _dim(data, dim)) for slot, data in got]
             chunks += got
         pieces = []
         for slot, data in chunks:
