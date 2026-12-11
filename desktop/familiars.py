@@ -5,7 +5,7 @@ looks the same and two neighbours read as different worlds: its rings (none, one
 bands and storm, its spin, its density and its tone all come from a stable hash of the id. Each running subagent is a
 moonlet, a smaller world on its own orbit. Nothing joins a planet to its moonlets or to the loop.
 
-The grain field turns beneath a lit limb. Ocean currents, continents and solar prominences belong to the surface.
+Two streams of gold or white dust enclose moving eddies of blue, green or molten orange grains.
 The rings stay in their own plane. The gold setting keeps the original latitude bands and storm. States are motion
 and light only. Working: it spins slowly and its moonlets go round. Reporting: one short straight packet of light
 leaves its limb for the loop's nearest point, and the loop shimmers from there (see Familiars.beam and shimmer).
@@ -51,6 +51,7 @@ FAMILIES = (
 # planet_colors setting is off. The overlay sets PLANET_HUES live; it covers the planets, moons, pulses and names.
 HUE_STEP = 4.0
 HUES = {"star": 1, "whorl": 2, "bell": 3}
+WHITE_DUST = HUE_STEP * HUES["star"] + 2.999  # The third Codex tone, at full strength.
 PLANET_HUES = True
 
 
@@ -363,7 +364,7 @@ def build_planet(key, n, tall):
         grains = _Grains(grains)
         grains.caps, grains.dense = _caps(grains, sp, tall)
         grains.orders = [g[7] for g in grains]
-        grains.phase, grains.world = sp.phase, None
+        grains.phase = sp.phase
         _PLANETS[(key, n, tall_k)] = grains
     return _PLANETS[(key, n, tall_k)]
 
@@ -411,7 +412,7 @@ BLOOM_AIM = 2.0  # The caps aim this far against the knee (past it, so a lit arc
 class _Grains(list):
     """A planet's grain records with their light caps and which are dense (see _caps), so the caps live exactly as
     long as the grains."""
-    __slots__ = ("caps", "dense", "orders", "phase", "world")
+    __slots__ = ("caps", "dense", "orders", "phase")
 
 
 def _spark(gid):
@@ -578,75 +579,79 @@ def _cap(caps, f):
     return caps[i] if i >= CAP_STEPS - 1 else caps[i] + (caps[i + 1] - caps[i]) * (x - i)
 
 
-def _world(grains, hue):
-    """Bake the markings once in sphere coordinates. The same slots still fly, fold and land in the same order."""
-    if grains.world and grains.world[0] == hue:
-        return grains.world[1]
-    phase = grains.phase
-    face = [i for i, g in enumerate(grains) if g[4] in (0, 3) or not g[3]]
-    world = _Grains(grains)
-    world.caps = list(grains.caps)
-    for i, (x, y, z, glow, part, _, base, order) in enumerate(grains):
-        if part == 2 and glow:
-            a = math.atan2(y, x)
-            day = -0.64 * x - 0.77 * y
-            tone = 2 if day > 0.62 and hue != 3 else int(day > -0.32)
-            if hue == 3:  # Hot, broken rim around the solar surface.
-                glow *= 1.05 + 0.15 * sin(5 * a + phase)
-            world[i] = x, y, z, glow, part, tone, base, order
-        elif part == 1:
-            tone = 2 if sin(2 * math.atan2(z, x) + phase) > 0.58 else 1
-            world[i] = x, y, z, glow, part, tone, base, order
-    # A fine curl of dust above the limb of each sun. The arch returns to the surface at both ends.
-    arcs = len(face) // 6 if hue == 3 else 0
-    for j, i in enumerate(face[:arcs]):
-        u = (j + 0.5) / arcs
-        a = phase + 0.65 * (u - 0.5)
-        r = 1 + (0.19 + 0.07 * cos(phase * 3)) * sin(math.pi * u)
-        world[i] = r * cos(a), r * sin(a), 0, 0.95, 2, int(u < 0.5), 0.55, grains.orders[i]
-        world.caps[i] = 1.0
-    # A sparse field of motes and a broken ribbon turn above the shaded surface.
-    count = len(face) - arcs
-    bed = round(0.68 * count)
-    for j, i in enumerate(face[arcs:]):
-        a = phase + (j * 2.399963 if j < bed else TAU * (j - bed) / (count - bed))
-        curl = sin(2 * a + phase + 0.65 * sin(3 * a - phase))
-        if j < bed:
-            y = 1 - 2 * (j + 0.5) / bed
-            if hue == 1:  # Forests and grassland, with frost toward the poles.
-                land = sin(3 * a + 4 * y + phase) + 0.65 * cos(5 * y - a) + 0.35 * curl
-                tone = 2 if abs(y) > 0.81 else int(land > -0.25)
-            elif hue == 2:  # The shallows follow the current.
-                tone = int(sin(8 * y + 1.9 * curl + phase) > 0.1)
-            else:
-                tone = int(cos(4 * a + 5 * y + curl) > -0.12)
-            glow = 0.48 + 0.16 * curl
-        else:
-            y = 0.14 * cos(phase) + 0.32 * curl + 0.09 * sin(5 * a + phase)
-            tone = 2 if hue != 3 or curl > 0.1 else 1
-            glow = 0.66 + 0.25 * sin(3 * a - phase)
-        r = sqrt(1 - y * y)
-        world[i] = r * cos(a), y, r * sin(a), glow, 0, tone, grains[i][6], grains.orders[i]
-        world.caps[i] = 1.0
-    grains.world = hue, world
-    return world
-
-
 def _planet_shape(grains, mats, bx, by, s, light, breath, rad, flare=None, tint=None):
-    """Project the turning surface, still limb and tilted rings into the existing dust slots."""
+    """Project the dust shell, its currents and the tilted rings into the existing slots."""
     m0, m1, mt, flow = mats
     out = []
     ext = out.extend
     if tint:
-        grains = _world(grains, tint)
-    for (gx, gy, gz, glow, part, pigment, base, _), (held, tone, size) in zip(grains, _still(grains, mats)):
-        if held.__class__ is tuple:  # The limb and the rings: still.
+        seed, spin = grains.phase, -flow
+        shell = WHITE_DUST if tint == 1 else None
+        # The inner and outer rims pass one another. Their light stays fixed to the upper left.
+        turn = 1.65 * spin
+        ct, st = cos(turn), sin(turn)
+        j = 0
+    for (gx, gy, gz, glow, part, _, base, _), (held, tone, size) in zip(grains, _still(grains, mats)):
+        if held.__class__ is tuple:
             xv, yv, zv, b = held
+            if tint:
+                tone = shell or tone
+                if part == 2:
+                    u = gx * gy * 8.0 + seed + 3.0 * spin
+                    r = 0.99 + 0.024 * sin(u) + 0.035 * (base - 0.65)
+                    xv, yv = r * (gx * ct - gy * st), r * (gx * st + gy * ct)
+                    b = _lit(xv, yv, 0.0) * (0.96 + 0.15 * sin(2 * u + 8 * base))
+                    size *= 1.16
+                else:
+                    b *= 0.88 + 0.18 * sin(seed + 6 * spin + 4 * gx + 3 * gz)
             b *= breath
-            if part == 2:
-                if flare is not None:
-                    b *= (1.0 + 0.3 * flare[1] * smooth((cos(math.atan2(gy, gx) - flare[0]) - 0.5) / 0.5)) ** (
-                        1.0 / SCREEN_GAMMA)  # 1.3 times on screen.
+            if part == 2 and flare is not None:
+                b *= (1.0 + 0.3 * flare[1] * smooth((cos(math.atan2(yv, xv) - flare[0]) - 0.5) / 0.5)) ** (
+                    1.0 / SCREEN_GAMMA)
+        elif tint:
+            # Even a sparsely sampled current keeps its course when a neighbour changes the grain budget.
+            j += 1
+            u = j * 2.399963 + seed
+            drift = sin(7 * spin + u * 1.7)
+            size *= 1.10
+            if j % 4 == 0:
+                a = (j // 4) * 2.399963 + seed - 2.1 * spin
+                r = 0.86 + 0.075 * drift + 0.045 * sin(3 * a + seed)
+                xv, yv, zv = r * cos(a), r * sin(a), 0.0
+                tone = shell or tone
+                b = (0.68 + 0.19 * drift) * _lit(xv, yv, 0.0)
+            else:
+                # A few white or gold grains travel with the coloured dust inside the shell.
+                glint = j % 5 == 0
+                if not glint:
+                    tone = HUE_STEP * tint + (1 if j % 7 else 0) + 0.999
+                elif shell:
+                    tone = shell
+                if tint == 3:
+                    # Three lava lakes. Their edges roll around a slowly moving centre.
+                    lake = seed + TAU * (j % 3) / 3 + 1.3 * spin + 0.37 * sin(seed + j % 3)
+                    a = u + (5.5 + base) * spin
+                    reach = 0.37 + 0.12 * sin(3 * spin + lake)
+                    r = 0.21 + 0.095 * drift + 0.045 * sin(3 * a)
+                    xv = reach * cos(lake) + r * cos(a)
+                    yv = reach * sin(lake) + 0.64 * r * sin(a)
+                    zv = sin(a)
+                elif tint == 2:
+                    # Two rolling wave crests share a tide but shear at different speeds.
+                    side = 1 if j % 3 else -1
+                    a = u + (3.5 + 0.7 * side) * spin
+                    xv, zv = 0.70 * sin(a), cos(a)
+                    yv = 0.21 * side + 0.17 * sin(5 * xv + seed - 3 * spin) + 0.105 * drift
+                else:
+                    # White wisps loop through a pair of curling green arms.
+                    a = u + 3.0 * spin
+                    r = 0.44 + 0.23 * cos(2 * u + spin) + 0.08 * drift
+                    arc = a + 1.8 * r
+                    xv, yv, zv = r * cos(arc), 0.82 * r * sin(arc), sin(a)
+                xv, yv = mt[0] * xv - mt[3] * yv, mt[3] * xv + mt[0] * yv
+                b = (0.99 + 0.20 * drift + 0.14 * zv) * (0.84 if glint else 1.0)
+                zv *= 0.4
+            b *= breath
         else:
             if part == 3:  # A band: its grains flow along its near side and fade in and out at the ends of their run.
                 span, caps = held  # The run in radians, so every band turns at the spin's rate; the caps along it.
@@ -670,12 +675,6 @@ def _planet_shape(grains, mats, bx, by, s, light, breath, rad, flare=None, tint=
                 ext((bx, by, 0.0, 0.0, 0.0, 0.0, rad, base, 1.0, tone, 1.0))
                 continue
             b = glow * breath * _lit(xv, yv, zv) * (1.0 if zv >= 0.1 else smooth(zv / 0.1))
-        if tint:
-            tone = tint * HUE_STEP + pigment + (0.94 if tint == 3 else 0.999)
-            if part == 0:
-                b *= 0.48 + 0.52 * zv
-            elif part == 2:
-                size *= 1.22
         q = s / (1.0 - zv * PERSP * 0.5)
         zn = 0.45 * zv
         ext((bx + xv * q, by + yv * q, b ** SCREEN_GAMMA * light, zn if -1.0 < zn < 1.0 else (1.0 if zn > 0 else -1.0), 0.0, 0.0,
@@ -714,11 +713,13 @@ def _moon_grains(ms, s, n, limb):
     return _MOONS[key][1]
 
 
-def _moon_shape(ms, cx, cy, s, light, rad, n, limb, tint=None):
+def _moon_shape(ms, cx, cy, s, light, rad, n, limb, tint=None, spin=0.0):
     """A moon inherits its planet's palette. Its own seed places the crescent and the bright edge."""
     out = []
     pts = _moon_grains(ms, s, n, limb)
-    ax, ay = cos(ms.phase), sin(ms.phase)
+    if tint:
+        turn = spin * (2.2 + 0.6 * sin(ms.phase))
+        ct, st = cos(turn), sin(turn)
     for i in range(n):
         if i >= len(pts):
             out.extend((cx, cy, 0.0, 0.0, 0.0, 0.0, rad, 0.5, 1.0, 1.0, 1.0))
@@ -726,8 +727,14 @@ def _moon_shape(ms, cx, cy, s, light, rad, n, limb, tint=None):
         px, py, b = pts[i]
         tone = min(2, ms.tone + TONE_LIFT)
         if tint:
-            side = px * ax + py * ay
-            tone = HUE_STEP * tint + (2 if i >= limb else int(side > -0.25)) + 0.999
+            if i >= limb:
+                tone = HUE_STEP * tint + 1.999
+                px, py = 0.8 * (px * ct - py * st), 0.8 * (px * st + py * ct)
+                b *= 1.05 + 0.16 * sin(turn + i)
+            else:
+                if tint == 1:
+                    tone = WHITE_DUST
+                b *= 0.85 + 0.15 * sin(i * TAU / limb * 2 - turn + ms.phase)
         out.extend((cx + px * s, cy + py * s, b ** SCREEN_GAMMA * light, 0.0, 0.0, 0.0, rad * 0.9, 0.5, 1.0, tone, 1.0))
     return out
 
@@ -749,9 +756,6 @@ def _condense(pts, orders, cx, cy, r, t, length=CONDENSE, start=0):
         return pts
     out = list(pts)
     for n in range(0, len(pts), 11):
-        if pts[n + 10] < 0.0:  # The surface appears under the last grains to settle.
-            out[n + 2] *= smooth((t / length - 0.48) / 0.52)
-            continue
         o = orders[n // 11]
         k = (t - 0.4 * length * o) / (0.6 * length)
         if k >= 1.0:
@@ -854,11 +858,10 @@ def _pour(pts, orders, strand, cx, cy, r, t):
     return out
 
 
-def _bang(pts, orders, cx, cy, r, t):
+def _bang(pts, orders, cx, cy, r, t, phase=0.0):
     """pts (a planet's rows about (cx, cy), r px its radius) as they are t s into a big-bang birth. Every grain starts
-    on one small point of light at the centre, which swells for BANG_SEED s; then it bursts, each grain thrown out on
-    its own rail's bearing past the planet, and falls back in onto its rail, the limb first and the rings last, with a
-    small turn. One ease per stage, each from where the last left the grain, so no grain jumps."""
+    on one point of light at the centre, which swells for BANG_SEED s. The shell leads the burst. Grains spread on
+    stable bearings, then curl onto their moving paths, the limb first and the rings last."""
     if t >= BANG:
         return pts
     out = list(pts)
@@ -867,18 +870,20 @@ def _bang(pts, orders, cx, cy, r, t):
     e = 0.0 if e <= 0.0 else 1.0 - (1.0 - min(1.0, e / BANG_OUT)) ** 3
     for n in range(0, len(pts), 11):
         j = n // 11
-        ang, f = _cloud(j)
+        # Independent steps for angle and radius spread the blast across the whole disc.
+        ang, f = 2.39996 * j, (j * 0.414213562) % 1.0
         tx, ty = pts[n] - cx, pts[n + 1] - cy
-        rt = math.hypot(tx, ty)
-        a = (math.atan2(ty, tx) if rt > 1e-6 else ang) + 0.4 * (f - 0.5)
+        a = ang + phase + 0.55 * e * (0.5 + f) + 0.11 * sin(phase + j * 1.7)
         r0 = r * 0.16 * (0.35 + 0.65 * f) * (0.25 + 0.75 * seed)  # The point: a small ball of the grains.
         rr = r0 + (r * (BANG_REACH[0] + (BANG_REACH[1] - BANG_REACH[0]) * f) - r0) * e
         x, y = cx + rr * cos(a), cy + rr * sin(a)
         v = BANG_LIGHT * (0.1 + 0.22 * seed * seed + 1.0 * e * exp(-(t - BANG_SEED) / 0.35)) * (0.75 + 0.25 * f)
         g = smoother((t - BANG_SEED - 0.4 * BANG_OUT - BANG_SPREAD * (0.75 * orders[j] + 0.25 * f)) / BANG_IN)
+        if pts[n + 9] >= HUE_STEP and pts[n + 9] != WHITE_DUST:  # Coloured currents follow gold and white.
+            v *= 0.28
         end = pts[n + 2]
         if g > 0.0:
-            turn = 0.5 * (1.0 - g)
+            turn = 0.85 * (1.0 - g)
             px, py = cx + tx * cos(turn) - ty * sin(turn), cy + tx * sin(turn) + ty * cos(turn)
             x, y = x + (px - x) * g, y + (py - y) * g
             if end <= 0.0:  # A grain on the far side gives its light back as it arrives.
@@ -2242,7 +2247,7 @@ class Familiars:
                 # a lit grain takes the nearer, deeper ink of the loop's own front.
                 for i in range(2, len(out), 11):
                     d = out[i]
-                    if d > 0.002 and out[i + 8] >= 0.0:
+                    if d > 0.002:
                         out[i] = 0.5 + 0.75 * d
                         z = out[i + 1] + 0.9 * (d - 0.45)
                         out[i + 1] = -1.0 if z < -1.0 else 1.0 if z > 1.0 else z
@@ -2297,7 +2302,7 @@ class Familiars:
                             self.tint(b.family))
         orders = b.grains.orders
         if b.bang_at is not None and now - b.bang_at < BANG:
-            pts = _bang(pts, orders, x, y, size, now - b.bang_at)
+            pts = _bang(pts, orders, x, y, size, now - b.bang_at, b.spec.phase)
         elif b.feed is not None and now - b.feed[1] < POUR:
             pts = _pour(pts, orders, b.feed[0], x, y, size, now - b.feed[1])
         elif b.origin is not None and b.feed is None and b.bang_at is None and now - b.born < CONDENSE:
@@ -2307,14 +2312,6 @@ class Familiars:
             pts = _unwind(pts, orders, x, y, size, now - b.finish_at, a, self.loop_y)
         for o, k in self._sparks(b):
             pts[o] *= k
-        hue = self.tint(b.family)
-        if hue:
-            # The first dust slot holds the globe. A negative blue rank marks it for the shader.
-            formed = smooth(((now - b.born) / CONDENSE - 0.48) / 0.52) if b.origin is not None or b.feed else 1.0
-            if b.finish_at is not None:
-                formed *= 1.0 - smooth((now - b.finish_at) / UNWIND_SPREAD)
-            pts[:11] = (x, y, light * breath ** SCREEN_GAMMA * formed, b.spec.tilt, -mats[3], b.spec.phase,
-                        size, 0.5, 1.0, HUE_STEP * hue + 0.999, -1.0)
         b.last = (x, y, z, size, pts)
         chunks.append((b.slot, pts))
         b.low = extent(b.plan)[2] * size  # Its name starts under its system: its moonlets never cross it.
@@ -2520,7 +2517,8 @@ class Familiars:
         n = yg.grains
         if yg.limb is None:
             yg.limb = max(8, min(n - 3, round(TAU * s / MOON_STEP)))
-        pts = _moon_shape(yg.spec, cx, cy, s, light, rad, n, yg.limb, self.tint(b.family))
+        pts = _moon_shape(yg.spec, cx, cy, s, light, rad, n, yg.limb, self.tint(b.family),
+                          TAU * b.phase / b.spec.lap)
         key = (yg.slot, n)  # Its grains are close: a sparkle slot among them loses its boost (see _sparks).
         if yg.sparks is None or yg.sparks[0] != key:
             yg.sparks = (key, [(11 * i + 2, SPARK_KEEP) for i, gid in enumerate(self._gids(yg.slot, n)) if _spark(gid)])
@@ -2532,13 +2530,6 @@ class Familiars:
             pts = _condense(pts, orders, cx, cy, max(s, 2.0), now - born, MOON_CONDENSE, start=yg.k * 17)
         if yg.gone is not None:
             pts = _thin(pts, orders, cx, cy, max(s, 2.0), now - yg.gone, MOON_THIN, start=yg.k * 17)
-        hue = self.tint(b.family)
-        if hue:
-            formed = smooth(((now - born) / MOON_CONDENSE - 0.48) / 0.52)
-            if yg.gone is not None:
-                formed *= 1.0 - smooth((now - yg.gone) / MOON_THIN)
-            pts[:11] = (cx, cy, light * formed, b.spec.tilt, TAU * b.phase / b.spec.lap, yg.spec.phase,
-                        s, 0.5, 1.0, HUE_STEP * hue + 0.999, -1.0)
         yg.at = (xv, yv, zv, s)
         yg.box = (cx - s - 2.0, cy - s - 2.0, cx + s + 2.0, cy + s + 2.0)
         return pts
@@ -3361,9 +3352,6 @@ def fold(flock, rows, now, k):
                     rows[i] = (1.0 - t) * (x * c + dy * aspect * s) + width * (rows[i] - x)
                     rows[i + 1] = cy + (1.0 - t) * (dy * c - x / aspect * s) + width * (rows[i + 1] - y)
                     rows[i + 2] *= light * (1.0 - 0.55 * release * tail)
-                    if rows[i + 10] < 0.0:
-                        rows[i + 6] *= width
-                        rows[i + 2] *= 1.0 - smooth(p / 0.32)
         return rows
     for b in flock.bodies.values():
         if b.last is None:

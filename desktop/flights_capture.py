@@ -659,24 +659,20 @@ def check():
     assert len([y for y in b0.young if y.gone is None]) == 2 and b1.asking_at == t[0] and b1.answered_at is None
     run_for(1.0)
 
-    def hues(b, moons=False, parts=(0, 1, 2, 3)):  # Each body's tints by share of its lit grains (of those parts).
+    def hues(b, moons=False):
         rows = fl.flock.rows(t[0])
-        sets = [(y.slot, y.grains, None) for y in b.young if y.slot is not None] if moons else [
-            (b.slot, len(b.grains), b.grains)]
-        out = []
-        for slot, n, grains in sets:
-            lit = [int(rows[i * 11 + 9] // fm.HUE_STEP) for j, i in enumerate(fm.slot_range(slot, n))
-                   if rows[i * 11 + 2] > 0.0 and (grains is None or grains[j][4] in parts)]
-            out.append({h: lit.count(h) / len(lit) for h in set(lit)} if lit else {0: 1.0})
-        return out
+        sets = [(y.slot, y.grains) for y in b.young if y.slot is not None] if moons else [(b.slot, len(b.grains))]
+        return [{int(rows[i * 11 + 9] // fm.HUE_STEP) for i in fm.slot_range(slot, n) if rows[i * 11 + 2] > 0}
+                for slot, n in sets]
 
     def names():  # Each shown name's colour, by its text.
         return {s[0]: s[9] for s in fl.spots if s[7] == "name"}
-    gold, look = [{0: 1.0}], ov.devs_pack.LOOK["hues"]
+    gold, look = [{0}], ov.devs_pack.LOOK["hues"]
     claude, codex = look[fm.HUES["bell"] - 1], look[fm.HUES["star"] - 1]
     assert claude["agent"] == "claude" and codex["agent"] == "codex", "the Devs look's hues in familiars.HUES' order"
-    assert hues(b0) == [{fm.HUES["bell"]: 1.0}], "the whole solar surface takes the thread's colour"
-    assert hues(b0, True) == hues(b0) * 2, "both a different model and an unnamed one inherit their planet"
+    assert hues(b0)[0] == {0, fm.HUES["bell"]}, "orange lakes within a gold shell"
+    moons = hues(b0, True)
+    assert len(moons) == 2 and all(m == {0, fm.HUES["bell"]} for m in moons), "both inherit their planet"
     assert b0.young[0].spec.phase != b0.young[1].spec.phase, "siblings have distinct markings"
     assert names().get(ov._cased(b0.shown, "name")) == tuple(claude["label"]), ("a name in its agent's colour", names())
     feed(sc, {"planet_colors": False}, t[0])
@@ -688,16 +684,21 @@ def check():
     assert ov._name_tint("bell") == tuple(claude["light_label"]) and ov._name_tint("pod") is None, "light: deep ink"
     ov._use_theme("dark")
     assert ov._name_tint("star") == tuple(codex["label"]) and ov._name_tint(None) is None, "dark: pale"
-    # The shader gets a stable surface seed and a turning angle in the first slot, under the dust.
-    rows = fl.flock.rows(t[0])
+    # Each family draws only grains. The shell leads the burst and the current moves inside it.
     for b in fl.flock.bodies.values():
-        i = 11 * next(iter(fm.slot_range(b.slot, len(b.grains))))
-        assert rows[i + 10] < 0 and rows[i + 5] == fm._phase(b.tid)
-        assert rows[i + 4] == -b.mats()[3] and int(rows[i + 9] // fm.HUE_STEP) == fm.HUES[b.family]
-        grains = fm._world(b.grains, fm.HUES[b.family])
-        assert {g[5] for g in grains} == {0, 1, 2} and len(grains) == len(b.grains)
-        assert any(g[4] == 0 for g in grains), "the dust turns with the surface"
-        assert any(g[4] == 2 and math.hypot(*g[:2]) > 1.05 for g in grains) == (b.family == "bell"), "solar arches"
+        hue = fm.HUES[b.family]
+        assert b.grains.phase == fm._phase(b.tid)
+        rows = fm._planet_shape(b.grains, b.mats(), 0, 0, 1, 1, 1, 1, tint=hue)
+        mats = (*b.mats()[:3], b.mats()[3] - 0.12)
+        later = fm._planet_shape(b.grains, mats, 0, 0, 1, 1, 1, 1, tint=hue)
+        assert len(rows) == 11 * len(b.grains) and min(rows[10::11]) >= 0
+        shell = [i * 11 for i, g in enumerate(b.grains) if g[4] in (1, 2) and g[3]]
+        assert all(rows[i + 9] == fm.WHITE_DUST if hue == 1 else rows[i + 9] < fm.HUE_STEP for i in shell)
+        colour = [i for i in range(0, len(rows), 11) if rows[i + 9] >= fm.HUE_STEP and rows[i + 9] != fm.WHITE_DUST]
+        assert colour and all(int(rows[i + 9] // fm.HUE_STEP) == hue and math.hypot(*rows[i:i + 2]) < 1 for i in colour)
+        assert any(math.dist(rows[i:i + 2], later[i:i + 2]) > 0.1 for i in colour), "moving interior"
+        burst = fm._bang(rows, b.grains.orders, 0, 0, 1, fm.BANG_SEED + 0.1)
+        assert min(burst[i + 2] for i in shell) > max(burst[i + 2] for i in colour)
     assert all(t is None for t in map(fm.Familiars.tint, ("pod", None))), "Herdr, Pi or unknown: pure gold"
     feed(sc, {"flights": roster([0, 1, 2], young={0: 1})}, t[0])
     assert len([y for y in b0.young if y.gone is None]) == 1 and b1.answered_at == t[0], "a young home, an answer"

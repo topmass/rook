@@ -82,69 +82,26 @@ const RookFlights = (() => {
     };
   }
 
-  // Sample the markings once in sphere coordinates so they turn with the dust.
-  function surface(hue, x, y, z, phase) {
-    const eddy = sin(4 * x + phase + 1.5 * sin(3 * z - phase)) + 0.45 * sin(7 * z + 4 * y);
-    if (hue === 1) {
-      const land = sin(3 * z + phase + eddy) + cos(4 * y - phase + x) + 0.42 * sin(8 * x + 5 * y + phase);
-      return land > 0 ? 1 : 0;
-    }
-    const band = hue === 2 ? sin(8 * y + 2.6 * eddy + phase) : sin(13 * y + eddy + 0.6 * sin(9 * x + phase));
-    return band > 0.82 ? 2 : band > -0.25 ? 1 : 0;
-  }
-
+  // The outer shell forms first, then the inner rim and currents, then the rings.
+  const RIM = 48, SHELL = RIM + 16, INTERIOR = 60;
   function look(id, hue) {
     const seed = hashId(id), phase = seed / 4294967296 * TAU, rnd = seeded(seed);
     const pick = rnd() * 100;
     const ring = pick < 35 && hue !== 2 ? 0 : pick < 70 ? 1 : pick < 85 ? 2 : 3;
     const tilt = (rnd() < 0.5 ? -1 : 1) * (0.24 + 0.44 * rnd());
-    const kind = [], pa = [], pb = [], pc = [], tone = [], order = [];
-    function add(k, a, b, c, t, o) {
-      kind.push(k); pa.push(a); pb.push(b); pc.push(c); tone.push(t); order.push(o);
-    }
-    for (let k = 0; k < 20; k++) {
-      const a = TAU * k / 20;
-      add(0, cos(a), sin(a), 0, k % 3 ? 0 : 1, 0.2 * k / 20);
-    }
-    function grain(y, lon, accent) {
-      const r = sqrt(1 - y * y), x = r * sin(lon), z = r * cos(lon);
-      add(1, x, y, z, accent ? 2 : surface(hue, x, y, z, phase), 0.22 + 0.5 * rnd());
-    }
-    for (let k = 0; k < 80; k++) grain(1 - (2 * k + 1) / 80, k * 2.39996, false);
-    // Three broken wisps, curling crests or short loops above the solar limb.
-    for (let i = 0; i < 3; i++) {
-      const a = phase + i * TAU / 3, lat = (i - 1) * 0.45 + 0.14 * sin(a);
-      for (let k = 0; k < 8; k++) {
-        const u = k / 7, arc = PI * u;
-        if (hue === 3) {
-          const r = 1 + (0.14 + 0.06 * cos(a)) * sin(arc), th = a + 0.16 * cos(arc);
-          add(2, r * cos(th), r * sin(th), 0, k > 1 && k < 6 ? 2 : 1, 0.55 + u * 0.15);
-        } else if (hue === 2) {
-          grain(lat + 0.23 * sin(1.6 * arc), a + (0.52 - 0.3 * u) * cos(1.6 * arc), true);
-        } else grain(lat + 0.1 * sin(5 * u + a), a + 1.1 * u, true);
-      }
-    }
-    const rings = ring === 1 ? [[1.7, 36]] : ring === 2 ? [[1.5, 28], [1.94, 32]] : ring === 3 ? [[1.72, 30]] : [];
-    for (const [r, n] of rings) for (let k = 0; k < n; k++) {
+    const order = [], rings = [];
+    for (let j = 0; j < SHELL; j++) order.push(0.25 * j / SHELL);
+    for (let j = 0; j < INTERIOR; j++) order.push(0.25 + 0.47 * rnd());
+    const rails = ring === 1 ? [[1.7, 36]] : ring === 2 ? [[1.5, 28], [1.94, 32]] : ring === 3 ? [[1.72, 30]] : [];
+    for (const [r, n] of rails) for (let k = 0; k < n; k++) {
       const width = ring === 1 ? 0.19 : 0.06;
-      add(ring === 3 ? 4 : 3, r + width * (rnd() - 0.5), TAU * k / n, 0, k % 7 ? (r > 1.8 ? 0 : 1) : 2, 0.75 + 0.25 * k / n);
+      rings.push({ r: r + width * (rnd() - 0.5), angle: TAU * k / n });
+      order.push(0.75 + 0.25 * k / n);
     }
     return {
-      n: kind.length, kind, pa, pb, pc, tone, order, phase, tilt, open: 0.22 + 0.26 * rnd(),
+      n: order.length, order, rings, halo: ring === 3, phase, tilt, open: 0.22 + 0.26 * rnd(),
       size: 0.92 + 0.16 * rnd(), rhythm: 0.35 + 0.3 * rnd(),
     };
-  }
-
-  function moonGrains(hue, phase) {
-    const angle = 0.62 * sin(phase), grains = [];
-    for (let j = 0; j < 12; j++) {
-      const r = j < 8 ? 1 : 0.45, a = phase + (j < 8 ? TAU * j / 8 : TAU * j / 4 + 0.6);
-      const x = r * cos(a), y = r * sin(a), z = sqrt(1 - r * r);
-      const face = KEY[0] * (x * cos(angle) + y * sin(angle)) + KEY[1] * (y * cos(angle) - x * sin(angle));
-      const tone = hue === 1 && j === 9 ? 2 : surface(hue, x, y, z, phase);
-      grains.push({ x, y, tone, v: PLANET_GAIN * (0.85 * lit(face - 0.18 * z, 0.35)) ** SCREEN_GAMMA });
-    }
-    return grains;
   }
 
   function moon(parent, id, born) {
@@ -153,7 +110,7 @@ const RookFlights = (() => {
     const taken = new Set(parent.moons.map((m) => m.place));
     let place = 0;
     while (taken.has(place)) place++;
-    return { id, phase, grains: moonGrains(parent.hue, phase), born, gone: null, place };
+    return { id, phase, born, gone: null, place };
   }
 
   const lit = (face, floor) => LIT_PEAK * (floor + (1 - floor) * smooth((face + 0.2) / 1.1));
@@ -422,7 +379,6 @@ const RookFlights = (() => {
         if (b.model && family !== b.hue) {
           b.hue = family;
           b.look = look(f.id, family);
-          for (const m of b.moons) m.grains = moonGrains(family, m.phase);
         }
         b.doing = f.doing !== f.name ? f.doing : null;
         if (f.state === "asking" && (b.askingAt === null || b.answeredAt !== null)) [b.askingAt, b.answeredAt] = [now, null];
@@ -484,7 +440,7 @@ const RookFlights = (() => {
 
     // ---- rows ----
     let n = 0;
-    // Comets keep hue + weight. Negative values select a dust pigment or a globe (16 + family + radius / 64).
+    // Comets keep hue + weight. Negative values select a dust pigment.
     let hue = 0;
     const tint = (h) => { hue = h; };
     function put(x, y, v, z, vx, vy, w = 0, tone = -1) {
@@ -498,19 +454,6 @@ const RookFlights = (() => {
       rows[k + 4] = vx * STREAK;
       rows[k + 5] = vy * STREAK;
       n += 1;
-    }
-
-    // One slot per body draws the same hemisphere as the desktop. It fades under the gathering dust.
-    function globe(j, x, y, size, power, tilt, spin, seed) {
-      if (!hue || j >= n) return;
-      hues[j] = -(16 + hue + size / 64);
-      const k = j * 6;
-      rows[k] = x;
-      rows[k + 1] = y + LOOP_Y;
-      rows[k + 2] = power;
-      rows[k + 3] = tilt;
-      rows[k + 4] = spin;
-      rows[k + 5] = seed;
     }
 
     function rippleLift(x, y, now, gain) {
@@ -541,10 +484,6 @@ const RookFlights = (() => {
       if (t >= length) return;
       for (let j = 0; from + j < n; j++) {
         const k = (from + j) * 6;
-        if (hues[from + j] < -16) {
-          rows[k + 2] *= smooth((t / length - 0.48) / 0.52);
-          continue;
-        }
         const q = (t - 0.4 * length * orders(j)) / (0.6 * length);
         if (q >= 1) continue;
         if (q <= 0) { rows[k + 2] = 0; continue; }
@@ -565,10 +504,6 @@ const RookFlights = (() => {
       if (t <= 0) return;
       for (let j = 0; from + j < n; j++) {
         const k = (from + j) * 6;
-        if (hues[from + j] < -16) {
-          rows[k + 2] *= 1 - smooth(t / (0.5 * length));
-          continue;
-        }
         const q = (t - 0.4 * length * (1 - orders(j))) / (0.6 * length);
         if (q <= 0) continue;
         const e = smooth(q), f = (j * 0.618034) % 1;
@@ -581,28 +516,26 @@ const RookFlights = (() => {
       }
     }
 
-    function bangRows(from, orders, cx, cy, r, t) {
+    function bangRows(from, orders, cx, cy, r, t, phase) {
       if (t >= BANG) return;
       const seed = smooth(t / BANG_SEED);
       let e = t - BANG_SEED;
       e = e <= 0 ? 0 : 1 - (1 - min(1, e / BANG_OUT)) ** 3;
       for (let j = 0; from + j < n; j++) {
         const k = (from + j) * 6;
-        if (hues[from + j] < -16) {
-          rows[k + 2] *= smooth((t / BANG - 0.55) / 0.45);
-          continue;
-        }
-        const ang = 2.39996 * j, f = (j * 0.618034) % 1;
-        const tx = rows[k] - cx, ty = rows[k + 1] - LOOP_Y - cy, rt = hypot(tx, ty);
-        const a = (rt > 1e-6 ? atan2(ty, tx) : ang) + 0.4 * (f - 0.5);
+        const ang = 2.39996 * j, f = (j * 0.414213562) % 1;
+        const tx = rows[k] - cx, ty = rows[k + 1] - LOOP_Y - cy;
+        const a = ang + phase + 0.55 * e * (0.5 + f) + 0.11 * sin(phase + j * 1.7);
         const r0 = r * 0.16 * (0.35 + 0.65 * f) * (0.25 + 0.75 * seed);
         const rr = r0 + (r * (BANG_REACH[0] + (BANG_REACH[1] - BANG_REACH[0]) * f) - r0) * e;
         let x = cx + rr * cos(a), y = cy + rr * sin(a);
         let v = BANG_LIGHT * (0.1 + 0.22 * seed * seed + e * exp(-(t - BANG_SEED) / 0.35)) * (0.75 + 0.25 * f);
         const g = smoother((t - BANG_SEED - 0.4 * BANG_OUT - BANG_SPREAD * (0.75 * orders(j) + 0.25 * f)) / BANG_IN);
+        // The shell leads the burst. The coloured currents brighten as the grains return.
+        if (hues[from + j] < 0 && hues[from + j] !== -3) v *= 0.28;
         const end = rows[k + 2];
         if (g > 0) {
-          const turn = 0.5 * (1 - g), px = cx + tx * cos(turn) - ty * sin(turn), py = cy + tx * sin(turn) + ty * cos(turn);
+          const turn = 0.85 * (1 - g), px = cx + tx * cos(turn) - ty * sin(turn), py = cy + tx * sin(turn) + ty * cos(turn);
           x += (px - x) * g;
           y += (py - y) * g;
           v = end <= 0 ? v * (1 - g) : v + (end - v) * g;
@@ -614,43 +547,68 @@ const RookFlights = (() => {
       }
     }
 
-    // One planet's grains at its place: its lit limb, its spinning face and bands, its rings, and its moons.
+    // A moon follows the same currents with its own phase and just twelve grains.
+    function dust(x, y, depth, size, light, phase, spin, ct, st, small) {
+      const rim = small ? 8 : RIM, shell = small ? 8 : SHELL, inside = small ? 4 : INTERIOR;
+      const white = hue === 1 ? 2 : -1;
+      for (let j = 0; j < shell; j++) {
+        const outer = j < rim;
+        const a = phase + (outer ? TAU * j / rim + spin : TAU * (j - rim) / (shell - rim) - 0.7 * spin);
+        const wave = sin(3 * a - 1.6 * spin + phase);
+        const angle = a + 0.055 * wave + 0.025 * sin(j * 2.4 + spin);
+        const r = (outer ? 0.99 : 0.87) + 0.025 * wave + 0.025 * sin(5 * a + spin + 2.4 * j);
+        const gx = cos(angle), gy = sin(angle);
+        const v = lit(gx * KEY[0] + gy * KEY[1], NIGHT_FLOOR) * (outer ? 0.92 : 0.64) * (1 + 0.13 * wave);
+        put(x + size * r * gx, y + size * r * gy, PLANET_GAIN * v ** SCREEN_GAMMA * light, depth, 0, 0, 0, white);
+      }
+      // The same streams as familiars._planet_shape, on the faster web spin clock.
+      const t = spin * 0.5;
+      for (let j = 1; j <= inside; j++) {
+        const u = j * 2.399963 + phase, drift = sin(7 * t + u * 1.7);
+        const glint = j % 5 === 0, tone = glint ? white : j % 7 ? 1 : 0;
+        let px, py, z;
+        if (hue === 3) {
+          const lake = phase + TAU * (j % 3) / 3 + 1.3 * t + 0.37 * sin(phase + j % 3);
+          const a = u + (5.5 + (j * 0.618034) % 1) * t;
+          const reach = 0.37 + 0.12 * sin(3 * t + lake);
+          const r = 0.21 + 0.095 * drift + 0.045 * sin(3 * a);
+          px = reach * cos(lake) + r * cos(a);
+          py = reach * sin(lake) + 0.64 * r * sin(a);
+          z = sin(a);
+        } else if (hue === 2) {
+          const side = j % 3 ? 1 : -1, a = u + (3.5 + 0.7 * side) * t;
+          px = 0.7 * sin(a);
+          py = 0.21 * side + 0.17 * sin(5 * px + phase - 3 * t) + 0.105 * drift;
+          z = cos(a);
+        } else {
+          const a = u + 3 * t, r = 0.44 + 0.23 * cos(2 * u + t) + 0.08 * drift;
+          const arc = a + 1.8 * r;
+          px = r * cos(arc);
+          py = 0.82 * r * sin(arc);
+          z = sin(a);
+        }
+        const v = (0.99 + 0.2 * drift + 0.14 * z) * (glint ? 0.84 : 1);
+        put(x + size * (px * ct - py * st), y + size * (px * st + py * ct),
+            PLANET_GAIN * v ** SCREEN_GAMMA * light, depth, 0, 0, 0, tone);
+      }
+    }
+
     function planet(b, now, x, y, z, size, light) {
       const lk = b.look, ph = b.phase + lk.phase, ct = cos(lk.tilt), st = sin(lk.tilt);
-      const cp = cos(ph), sp = sin(ph), co = cos(lk.open), so = sin(lk.open);
-      const depth = 0.45 * z;
+      const co = cos(lk.open), so = sin(lk.open), depth = 0.45 * z;
       tint(fl.planetColors ? b.hue : 0);
-      const first = n;
-      for (let j = 0; j < lk.n; j++) {
-        let gx, gy, gz = 0, v;
-        const kind = lk.kind[j], a = lk.pa[j], w = lk.pb[j];
-        if (kind === 0 || kind === 2) {
-          gx = a;
-          gy = w;
-          v = lit(gx * KEY[0] + gy * KEY[1], NIGHT_FLOOR) * (kind === 2 ? 0.92 : 0.72);
-        } else if (kind === 1) {
-          const px = a * cp + lk.pc[j] * sp;
-          gz = lk.pc[j] * cp - a * sp;
-          gx = px * ct - w * st;
-          gy = px * st + w * ct;
-          v = lit(gx * KEY[0] + gy * KEY[1] + gz * KEY[2], 0.39) * smooth(gz / 0.42);
-        } else if (kind === 3) {  // A ring, open toward the viewer and rolled; the planet hides its far side.
-          const ang = w + 0.3 * ph, rx = a * cos(ang), rz = a * sin(ang), ry = rz * so;
-          gz = rz * co;
-          gx = rx * ct - ry * st;
-          gy = rx * st + ry * ct;
-          v = gz < 0 && gx * gx + gy * gy < 1.05 ? 0 : lit((gx * KEY[0] + gy * KEY[1]) / a, RING_FLOOR);
-        } else {  // A halo in the screen's plane, faint.
-          const ang = w + 0.2 * ph;
-          gx = a * cos(ang);
-          gy = a * sin(ang);
-          v = 0.5 * lit(gx / a * KEY[0] + gy / a * KEY[1], RING_FLOOR);
-        }
-        if (kind === 1 && hue) v *= lk.tone[j] === 2 ? 0.52 : 0.32;
+      dust(x, y, depth, size, light, lk.phase, b.phase, ct, st, false);
+      for (const ring of lk.rings) {
+        const ang = ring.angle + (lk.halo ? 0.2 : 0.5) * ph;
+        const r = ring.r + 0.025 * sin(4 * ang + ph);
+        const rx = r * cos(ang), rz = r * sin(ang), ry = rz * so;
+        const gx = lk.halo ? rx : rx * ct - ry * st, gy = lk.halo ? rz : rx * st + ry * ct;
+        const gz = lk.halo ? 0 : rz * co;
+        const v = gz < 0 && gx * gx + gy * gy < 1.05 ? 0
+          : lit((gx * KEY[0] + gy * KEY[1]) / r, RING_FLOOR) * (lk.halo ? 0.5 : 1);
         put(x + gx * size, y + gy * size, PLANET_GAIN * v ** SCREEN_GAMMA * light, depth + 0.3 * gz,
-            0, 0, 0, lk.tone[j]);
+            0, 0, 0, hue === 1 ? 2 : -1);
       }
-      globe(first, x, y, size, light, lk.tilt, ph, lk.phase);
       // Its moons, each on the one orbit, open to MOON_ASPECT, hidden only while behind the disc.
       for (const m of b.moons) {
         const from = n, k = m.place, radius = k < 4 ? 0.29 + 0.03 * sin(m.phase) : 0.18;
@@ -660,11 +618,8 @@ const RookFlights = (() => {
         const px = MOON_ORBIT * cos(ang), py = MOON_ORBIT * MOON_ASPECT * sin(ang);
         const mx = px * ct - py * st, my = px * st + py * ct, mz = sqrt(1 - MOON_ASPECT ** 2) * sin(ang);
         const hidden = mz < 0 && mx * mx + my * my < (1 + radius) ** 2;
-        for (const g of m.grains) {
-          put(x + (mx + radius * g.x) * size, y + (my + radius * g.y) * size,
-              hidden ? 0 : g.v * light * grow, depth + 0.3 * mz, 0, 0, 0, g.tone);
-        }
-        globe(from, x + mx * size, y + my * size, radius * size, hidden ? 0 : light * grow, lk.tilt, ph, m.phase);
+        dust(x + mx * size, y + my * size, depth + 0.3 * mz, radius * size, hidden ? 0 : light * grow,
+             m.phase, b.phase * (1.2 + 0.3 * cos(m.phase)), ct, st, true);
         if (grow < 1) condense(from, (j) => j / 11, x + mx * size, y + my * size, radius * size, grow * MOON_CONDENSE,
                                MOON_CONDENSE);
       }
@@ -802,10 +757,6 @@ const RookFlights = (() => {
           rows[i] = (1 - t) * (x * c + dy * aspect * s) + width * (rows[i] - x);
           rows[i + 1] = LOOP_Y + k * ORRERY.cy + (1 - t) * (dy * c - x / aspect * s) + width * (rows[i + 1] - LOOP_Y - y);
           rows[i + 2] *= light * (1 - 0.55 * release * tail);
-          if (hues[j] < -16) {
-            hues[j] = Math.trunc(hues[j]) + (hues[j] % 1) * width;
-            rows[i + 2] *= 1 - smooth(p / 0.32);
-          }
         }
         return;
       }
@@ -906,7 +857,7 @@ const RookFlights = (() => {
         if (b.bangAt !== null) {
           const t = now - b.bangAt;
           if (t < 0) for (let j = from; j < n; j++) rows[j * 6 + 2] = 0;
-          else bangRows(from, orders, x, y, size, t);
+          else bangRows(from, orders, x, y, size, t, b.look.phase);
         } else if (b.origin) {
           condense(from, orders, x, y, size, now - b.born, CONDENSE);
         }

@@ -9920,46 +9920,6 @@ void main() {
 _TIME_WRAP = 40.0 * math.pi  # Seamless common period for twinkle (1.55 -> 31 cycles) and glint (0.90 -> 18 cycles).
 
 
-# Exported by phone/forms.py too. A single sprite beneath the moving dust shades the near hemisphere.
-WORLD_GLSL = """
-vec3 globe(vec2 uv, vec4 world, vec3 low, vec3 mid, vec3 high) {
-    float z = sqrt(max(0.0, 1.0 - dot(uv, uv)));
-    vec3 normal = vec3(uv, z);
-    float sun = dot(normal, vec3(-0.50, -0.60, 0.62));
-    float day = smoothstep(-0.25, 0.86, sun);
-    float rim = pow(1.0 - z, 2.0);
-    // Undo the axial tilt and spin. Warp the surface in 3D so a full turn has no seam at the poles.
-    float seed = world.y, a = world.z, tilt = world.w;
-    vec3 p = normal;
-    p.xy = mat2(cos(tilt), -sin(tilt), sin(tilt), cos(tilt)) * p.xy;
-    p.xz = mat2(cos(a), sin(a), -sin(a), cos(a)) * p.xz;
-    vec3 q = p + 0.21 * sin(4.0 * p.yzx + seed + 0.65 * sin(6.0 * p.zxy - seed));
-    q += 0.055 * sin(12.0 * q.zxy + seed);
-    float field = sin(4.6 * q.x + seed) + cos(5.1 * q.z - seed) + sin(6.0 * q.y + q.x);
-    float lace = sin(15.0 * q.y + 4.0 * q.z + seed + 1.7 * sin(5.0 * q.x));
-    vec3 color;
-    if (world.x < 1.5) {
-        float land = smoothstep(-0.36, 0.35, field + 0.28 * lace);
-        float frost = smoothstep(0.71, 0.96, abs(p.y) + 0.09 * field);
-        float cloud = smoothstep(0.36, 0.94, lace) * smoothstep(-0.94, 0.78, cos(4.0 * q.x - seed) + q.z);
-        color = mix(low, mid, land);
-        color = mix(color, high, max(frost, cloud));
-    } else if (world.x < 2.5) {
-        float tide = sin(10.0 * q.y + 2.4 * field + seed);
-        color = mix(low, mid, smoothstep(-0.65, 0.88, tide));
-        color = mix(color, high, 0.86 * smoothstep(0.72, 1.15, tide + 0.28 * lace));
-        color += high * pow(max(0.0, dot(normal, vec3(-0.32, -0.39, 0.86))), 28.0);
-    } else {
-        float plasma = sin(8.0 * q.x + 5.0 * q.z + seed) + lace + 0.6 * field;
-        color = mix(low, mid, smoothstep(-1.6, 0.45, plasma));
-        color = mix(color, high, smoothstep(0.55, 1.9, plasma));
-        day = 0.42 + 0.58 * day;
-    }
-    return color * (0.075 + 0.64 * day) + rim * mix(mid, high, day) * 0.40;
-}
-"""
-
-
 def _build_soft_shaders(look):
     """Build live GLSL soft-grain, Kawase bloom, and warm-gold tonemap shaders directly from devs_pack.LOOK."""
     dk = look["dark"]
@@ -10010,18 +9970,16 @@ uniform vec2 origin, size_px;
 out vec2 v_uv;
 flat out vec3 v_col;
 flat out float v_alpha;
-flat out vec4 v_world;
 {hue_glsl}
 void main() {{
     float b = a1.w;
     float d_val = a0.z;
     uint gid = uint(gl_InstanceID);
     int hue = min(int(a2.y) >> 2, {len(hues)});  // 0 for Rook's own gold, else an agent family's tint,
-    v_world = vec4(0.0);
     float hk = hue > 0 ? fract(a2.y) : 0.0;  // blended in by this weight.
     int hi = max(hue, 1) - 1;
     bool is_spark = ((gid * 2654435761u) % 100u) < {sp_cut}u;
-    if (d_val <= 0.002 || (spark == 1 && (!is_spark || light_mode > 0 || a2.z < 0.0))) {{
+    if (d_val <= 0.002 || (spark == 1 && (!is_spark || light_mode > 0))) {{
         gl_Position = vec4(-2.0, -2.0, 0.0, 1.0);
         v_uv = vec2(0.0);
         v_col = vec3(0.0);
@@ -10039,11 +9997,7 @@ void main() {{
         : mix(tint(vec3({spk[0]:.4f}, {spk[1]:.4f}, {spk[2]:.4f}), HUE_SPARK[hi], hk, HUE_BRIDGE[hi]), ember, err);
     float stretch = 0.0;
     vec2 vdir = vec2(1.0, 0.0);
-    if (a2.z < 0.0 && hue > 0) {{
-        v_world = vec4(float(hue), a1.y, a1.x, a0.w);
-        rad = a1.z * scale;
-        col = vec3(d_val * intensity);
-    }} else if (spark == 1) {{
+    if (spark == 1) {{
         rad = {float(look.get("spark_radius_px", 3.5)):.4f} * scale * min(1.0, size_k);
         col = sp_col * (0.28 * tw * d_val * intensity);
     }} else {{
@@ -10081,6 +10035,8 @@ void main() {{
                 }}
                 col = u_z < 0.5 ? mix(c_far, c_mid, u_z * 2.0) : mix(c_mid, c_near, (u_z - 0.5) * 2.0);
             }}
+            // Silver shadows between the white grains keep the shell legible on paper.
+            if (hue == 1 && t == 2 && hk > 0.99) col = mix(vec3(0.19, 0.32, 0.39), col, smoothstep(0.42, 0.83, b));
             col = mix(col, vec3(0.70, 0.18, 0.10), err);
         }} else if (color_set == 1) {{
             // Nova plasma stand-in (violet, pink, white-lavender core, cyan) until forge dispatch flipbook lands.
@@ -10141,26 +10097,11 @@ void main() {{
 in vec2 v_uv;
 flat in vec3 v_col;
 flat in float v_alpha;
-flat in vec4 v_world;
-{hue_glsl}
-{WORLD_GLSL}
 uniform int spark, light_mode;
 out vec4 result;
 void main() {{
     float u2 = dot(v_uv, v_uv);
     if (u2 >= 1.0) discard;
-    if (v_world.x > 0.0) {{
-        int i = 3 * (int(v_world.x) - 1);
-        float power = v_col.x * (1.0 - smoothstep(0.89, 1.0, u2));
-        if (light_mode == 1) {{
-            vec3 ink = globe(v_uv, v_world, HUE_LIGHT[i], HUE_LIGHT[i + 1], HUE_LIGHT[i + 2]);
-            float alpha = min(0.92, power);
-            result = vec4(min(1.36 * ink, vec3(1.0)) * alpha, alpha);
-        }} else {{
-            result = vec4(globe(v_uv, v_world, HUE_TONES[i], HUE_TONES[i + 1], HUE_TONES[i + 2]) * power, 0.0);
-        }}
-        return;
-    }}
     if (light_mode == 2) {{
         float w = (1.0 - u2) * (1.0 - u2);
         float a = clamp(v_alpha * w, 0.0, 1.0);
