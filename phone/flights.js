@@ -124,8 +124,8 @@ const RookFlights = (() => {
   // blends from gold into its tint by top * smooth(a + kn * night + kz * z + kp * pole), a ring grain by
   // top * smooth(ra + rn * night): Codex a platinum rim light on the night side, Claude a copper-ember heart, Antigravity
   // a sapphire aurora at both poles. Each: [[a, kn, kz, kp], [ra, rn], top].
-  const GLOWS = { 1: [[0.2, 1.4, -2.6, 0], [0.3, 0.6], 0.9], 3: [[-0.7, 0, 1.9, 0], [0.22, 0], 0.85],
-                  2: [[-1.55, 0, 0, 2.75], [-1, 0], 0.9] };
+  const GLOWS = { 1: [[0.25, 0.9, -1.5, 0], [0.3, 0.55], 0.9], 3: [[-0.2, 0, 1.2, 0], [0.22, 0], 0.85],
+                  2: [[-0.55, 0, 0, 1.55], [-1, 0], 0.9] };
   // A surface grain's tint weight for hue at (x, y, z), its spin axis on screen (ax, ay).
   function weight(hue, x, y, z, ax = 0, ay = 1) {
     const g = GLOWS[hue];
@@ -708,7 +708,7 @@ const RookFlights = (() => {
         const tx = 2 * m * (mx - x0) + 2 * h * (x1 - mx), ty = 2 * m * (my - y0) + 2 * h * (y1 - my);
         const q = BEAM_STREAK * (1 - tail / BEAM_GRAINS) / (hypot(tx, ty) || 1);
         // Its head wears its planet's colour; its tail and its landing give it back to gold (familiars._comet).
-        put(gx, gy, v, 0.3, tx * q, ty * q, 0.9 * (1 - tail / (BEAM_GRAINS - BEAM_KNOT)) * (1 - smooth((p - 0.45) / 0.5)));
+        put(gx, gy, v, 0.3, tx * q, ty * q, 0.9 * (1 - smooth(tail / (BEAM_GRAINS - BEAM_KNOT))) * (1 - smooth((p - 0.45) / 0.5)));
       }
     }
 

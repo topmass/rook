@@ -564,10 +564,15 @@ const RookPresence = (() => {
     ctx.beginPath();
     for (const i of sparks) ctx.rect(x[i] - 1.8, y[i] - 1.8, 3.6, 3.6);
     ctx.fill();
-    // The layer's grains as soft squares in gold blended into their tint by its weight, their light as alpha.
+    // The layer's grains as soft squares in gold blended into their tint by its weight, bowed through its bridge as
+    // DustGL's tint() is, their light as alpha.
     const tints = [data.tones[1], ...(data.look?.hues || []).map((h) => {
       const top = Math.max(...h.tones_lin[1]);
       return h.tones_lin[1].map((v) => (v / top) ** (1 / 2.2));
+    })];
+    const bows = [[0, 0, 0], ...(data.look?.hues || []).map((h) => {
+      const top = Math.max(...h.tones_lin[1]);
+      return (h.bridge_lin || [0, 0, 0]).map((v) => v / top);
     })];
     for (let j = 0; j < extra.count; j++) {
       const k = j * 6;
@@ -575,8 +580,9 @@ const RookPresence = (() => {
       if (a <= 0.01) continue;
       const s = 1.6 + 0.5 * extra.rows[k + 3];
       const h = extra.hues?.[j] ?? 0, hk = h % 1, [r0, g0, b0] = tints[0];
-      const [r1, g1, b1] = tints[Math.floor(h)] || tints[0];
-      const lr = r0 + (r1 - r0) * hk, lg = g0 + (g1 - g0) * hk, lb = b0 + (b1 - b0) * hk;
+      const [r1, g1, b1] = tints[Math.floor(h)] || tints[0], [qr, qg, qb] = bows[Math.floor(h)] || bows[0];
+      const bow = hk * (1 - hk);
+      const lr = r0 + (r1 - r0) * hk + bow * qr, lg = g0 + (g1 - g0) * hk + bow * qg, lb = b0 + (b1 - b0) * hk + bow * qb;
       ctx.fillStyle = `rgba(${Math.round(lr * 255)},${Math.round(lg * 255)},${Math.round(lb * 255)},${a})`;
       ctx.fillRect(extra.rows[k] - s / 2, extra.rows[k + 1] - s / 2, s, s);
     }
@@ -709,8 +715,15 @@ function DustGL(canvas, look) {
     const rows = list.length ? list : Array.from({ length: empty }, () => [0, 0, 0]);
     return `const vec3 ${name}[${rows.length}] = vec3[](${rows.map(v3).join(", ")});`;
   };
+  // tint() melts gold into a hue evenly (in square-root light) and bows its middle through the hue's bridge, so a far
+  // hue stays clear and luminous there instead of passing through grey (desktop/overlay.py _build_soft_shaders).
   const HUE_GLSL = `${table("HUE_TONES", hues.flatMap((h) => h.tones_lin), 3)}
-${table("HUE_SPARK", hues.map((h) => h.spark_lin))}`;
+${table("HUE_SPARK", hues.map((h) => h.spark_lin))}
+${table("HUE_BRIDGE", hues.map((h) => h.bridge_lin || [0, 0, 0]))}
+vec3 tint(vec3 g, vec3 h, float w, vec3 br) {
+  vec3 m = mix(sqrt(max(g, 0.0)), sqrt(max(h, 0.0)), w);
+  return m * m + w * (1.0 - w) * br;
+}`;
 
   const GRAIN_VERT = `#version 300 es
 layout(location = 0) in vec4 a0;  // x, y, depth brightness, z
@@ -742,7 +755,7 @@ void main() {
   float rad;
   vec3 col;
   vec3 ember = ${v3(dk.ember_lin)};
-  vec3 sp_col = mix(mix(${v3(dk.spark_lin)}, HUE_SPARK[hi], hk), ember, err);
+  vec3 sp_col = mix(tint(${v3(dk.spark_lin)}, HUE_SPARK[hi], hk, HUE_BRIDGE[hi]), ember, err);
   float stretch = 0.0;
   vec2 vdir = vec2(1.0, 0.0);
   if (spark == 1) {
@@ -764,7 +777,7 @@ void main() {
         col.g = clamp(col.g * (1.0 + 0.12 * zi), 0.34, 0.95);
         col.b = clamp(col.b * (1.0 + 0.28 * zi), 0.03, 0.60);
       }
-      if (t < 3 && hk > 0.0) col = mix(col, mix(HUE_TONES[3 * hi + t], ember, err), hk);
+      if (t < 3 && hk > 0.0) col = tint(col, mix(HUE_TONES[3 * hi + t], ember, err), hk, HUE_BRIDGE[hi]);
       col *= (0.38 + 0.50 * norm_b) * d_val * intensity * ${f(look.energy_gain)};
     }
     if (is_spark || t < 3) {
@@ -773,7 +786,7 @@ void main() {
       vec3 nrm = normalize(vec3(a0.x / 52.0 + 0.55 * h1, a0.y / 52.0 + 0.55 * h2,
                                 max(0.05, 0.65 + 0.55 * zi) + 0.25 * sin(u_time * 0.9 + float(gid) * 0.73)));
       float ndh = dot(nrm, vec3(-0.30, -0.42, 0.856));
-      if (ndh > 0.55) col += mix(mix(vec3(1.0, 0.84, 0.44), HUE_SPARK[hi], hk), ember, err)
+      if (ndh > 0.55) col += mix(tint(vec3(1.0, 0.84, 0.44), HUE_SPARK[hi], hk, HUE_BRIDGE[hi]), ember, err)
         * (pow(ndh, 20.0) * 1.45 * ${f(look.glint_strength)} * d_val * intensity * ${f(look.energy_gain)});
     }
     float spd = length(a1);

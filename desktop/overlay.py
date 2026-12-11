@@ -9903,7 +9903,8 @@ def _build_soft_shaders(look):
     ht = look.get("highlight_target", (1.0, 0.89, 0.54))
     sp_cut = int(round(float(look.get("sparkle_fraction", 0.12)) * 100))
     # The agent families' tints (familiars.HUES): grain tone 4 * k + t + w blends tone t of the gold into hues[k - 1]'s
-    # tone t by the weight w, its fraction (familiars.GLOWS).
+    # tone t by the weight w, its fraction (familiars.GLOWS). tint() melts it evenly and bows its middle through the
+    # hue's bridge, so gold into a far hue stays clear and luminous there instead of passing through grey.
     hues = look.get("hues") or []
 
     def table(name, rows, empty=1):
@@ -9913,7 +9914,16 @@ def _build_soft_shaders(look):
     hue_glsl = "\n".join((table("HUE_TONES", [t for h in hues for t in h["tones_lin"]], 3),
                           table("HUE_SPARK", [h["spark_lin"] for h in hues]),
                           table("HUE_LIGHT", [t for h in hues for t in h["light"]], 3),
-                          table("HUE_LIGHT_SPARK", [h["light_spark"] for h in hues])))
+                          table("HUE_LIGHT_SPARK", [h["light_spark"] for h in hues]),
+                          table("HUE_BRIDGE", [h.get("bridge_lin", (0.0, 0.0, 0.0)) for h in hues]),
+                          table("HUE_LIGHT_BRIDGE", [h.get("light_bridge", (0.0, 0.0, 0.0)) for h in hues]),
+                          # Dark: mixed in square-root light, so the change spreads evenly across the weight.
+                          "vec3 tint(vec3 g, vec3 h, float w, vec3 br) {",
+                          "    vec3 m = mix(sqrt(max(g, 0.0)), sqrt(max(h, 0.0)), w);",
+                          "    return m * m + w * (1.0 - w) * br;",
+                          "}",
+                          # Light: the theme's colours are already display values.
+                          "vec3 tint_light(vec3 g, vec3 h, float w, vec3 br) { return mix(g, h, w) + w * (1.0 - w) * br; }"))
     soft_vert = f"""#version 430 core
 layout(location = 0) in vec4 a0;  // x, y, depth_bright, z_norm
 layout(location = 1) in vec4 a1;  // vx, vy, rad_override, base
@@ -9948,7 +9958,7 @@ void main() {{
     vec2 l_off = vec2(0.0);
     vec3 ember = vec3({emb[0]:.4f}, {emb[1]:.4f}, {emb[2]:.4f});
     vec3 sp_col = color_set == 1 ? vec3(0.96, 0.90, 1.00)
-        : mix(mix(vec3({spk[0]:.4f}, {spk[1]:.4f}, {spk[2]:.4f}), HUE_SPARK[hi], hk), ember, err);
+        : mix(tint(vec3({spk[0]:.4f}, {spk[1]:.4f}, {spk[2]:.4f}), HUE_SPARK[hi], hk, HUE_BRIDGE[hi]), ember, err);
     float stretch = 0.0;
     vec2 vdir = vec2(1.0, 0.0);
     if (spark == 1) {{
@@ -9975,16 +9985,16 @@ void main() {{
             if (t == 3) {{
                 col = vec3({lac[0]:.4f}, {lac[1]:.4f}, {lac[2]:.4f});
             }} else if (is_spark) {{
-                col = mix(vec3({lsc[0]:.4f}, {lsc[1]:.4f}, {lsc[2]:.4f}), HUE_LIGHT_SPARK[hi], hk);
+                col = tint_light(vec3({lsc[0]:.4f}, {lsc[1]:.4f}, {lsc[2]:.4f}), HUE_LIGHT_SPARK[hi], hk, HUE_LIGHT_BRIDGE[hi]);
             }} else {{
                 float u_z = clamp(0.5 + 0.45 * zi + 0.12 * (float(t) - 1.0), 0.0, 1.0);
                 vec3 c_far = vec3({laf[0]:.4f}, {laf[1]:.4f}, {laf[2]:.4f});
                 vec3 c_mid = vec3({lam[0]:.4f}, {lam[1]:.4f}, {lam[2]:.4f});
                 vec3 c_near = vec3({lan[0]:.4f}, {lan[1]:.4f}, {lan[2]:.4f});
                 if (hk > 0.0) {{
-                    c_far = mix(c_far, HUE_LIGHT[3 * hi], hk);
-                    c_mid = mix(c_mid, HUE_LIGHT[3 * hi + 1], hk);
-                    c_near = mix(c_near, HUE_LIGHT[3 * hi + 2], hk);
+                    c_far = tint_light(c_far, HUE_LIGHT[3 * hi], hk, HUE_LIGHT_BRIDGE[hi]);
+                    c_mid = tint_light(c_mid, HUE_LIGHT[3 * hi + 1], hk, HUE_LIGHT_BRIDGE[hi]);
+                    c_near = tint_light(c_near, HUE_LIGHT[3 * hi + 2], hk, HUE_LIGHT_BRIDGE[hi]);
                 }}
                 col = u_z < 0.5 ? mix(c_far, c_mid, u_z * 2.0) : mix(c_mid, c_near, (u_z - 0.5) * 2.0);
             }}
@@ -10011,7 +10021,7 @@ void main() {{
                     col.g = clamp(col.g * (1.0 + 0.12 * zi), 0.34, 0.95);
                     col.b = clamp(col.b * (1.0 + 0.28 * zi), 0.03, 0.60);
                 }}
-                if (t < 3 && hk > 0.0) col = mix(col, mix(HUE_TONES[3 * hi + t], ember, err), hk);
+                if (t < 3 && hk > 0.0) col = tint(col, mix(HUE_TONES[3 * hi + t], ember, err), hk, HUE_BRIDGE[hi]);
                 col *= (0.38 + 0.50 * norm_b) * d_val * intensity * en_gain;
             }}
             if (glint_k > 0.0 && (is_spark || t < 3)) {{
@@ -10021,7 +10031,7 @@ void main() {{
                                           max(0.05, 0.65 + 0.55 * zi) + 0.25 * sin(u_time * 0.9 + float(gid) * 0.73)));
                 float ndh = dot(nrm, vec3(-0.30, -0.42, 0.856));
                 if (ndh > 0.55) {{
-                    vec3 glint_col = mix(mix(vec3(1.0, 0.84, 0.44), HUE_SPARK[hi], hk), ember, err);
+                    vec3 glint_col = mix(tint(vec3(1.0, 0.84, 0.44), HUE_SPARK[hi], hk, HUE_BRIDGE[hi]), ember, err);
                     col += glint_col * (pow(ndh, 20.0) * 1.45 * glint_k * d_val * intensity * en_gain);
                 }}
             }}

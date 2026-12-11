@@ -62,10 +62,12 @@ PLANET_HUES = True
 # - Claude: a copper-ember heart, the disc's middle aglow under a gold limb; its rings a faint copper.
 # - Antigravity: a sapphire aurora over both poles, above a gold equator; gold rings.
 # A moon takes its family's shape about the screen's vertical, and a pulse's head its colour, which its tail and its
-# landing give back to gold. phone/flights.js mirrors GLOWS. Each: ((a, kn, kz, kp), (ra, rn), top).
-GLOWS = {"star": ((0.2, 1.4, -2.6, 0.0), (0.3, 0.6), 0.9),
-         "bell": ((-0.7, 0.0, 1.9, 0.0), (0.22, 0.0), 0.85),
-         "whorl": ((-1.55, 0.0, 0.0, 2.75), (-1.0, 0.0), 0.9)}
+# landing give back to gold. Every slope is gentle, so the colour melts into the gold across much of the disc rather
+# than at a line; the shader's tint() keeps that melt's middle clear (the hues' bridges in themes/devs/manifest.json).
+# phone/flights.js mirrors GLOWS. Each: ((a, kn, kz, kp), (ra, rn), top).
+GLOWS = {"star": ((0.25, 0.9, -1.5, 0.0), (0.3, 0.55), 0.9),
+         "bell": ((-0.2, 0.0, 1.2, 0.0), (0.22, 0.0), 0.85),
+         "whorl": ((-0.55, 0.0, 0.0, 1.55), (-1.0, 0.0), 0.9)}
 
 
 def _weight(glow, x, y, z, ax=0.0, ay=1.0, az=0.0):
@@ -3325,7 +3327,7 @@ def _comet(out, x0, y0, mx, my, x1, y1, t, flight, rad, head, hue=0.0):
         gx, gy = m * m * x0 + 2.0 * m * h * mx + h * h * x1, m * m * y0 + 2.0 * m * h * my + h * h * y1
         tail = max(0, j - BEAM_KNOT)
         if hue:
-            tone += hue + 0.9 * (1.0 - tail / (BEAM_GRAINS - BEAM_KNOT)) * (1.0 - smooth((p - 0.45) / 0.5))
+            tone += hue + 0.9 * (1.0 - smooth(tail / (BEAM_GRAINS - BEAM_KNOT))) * (1.0 - smooth((p - 0.45) / 0.5))
         sway = ((j * 0.754878 + 0.31) % 1.0 - 0.5) * (0.35 * tail if tail else 1.4)  # The tail sheds sideways.
         gx, gy = gx - uy * sway, gy + ux * sway
         if tail:
