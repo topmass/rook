@@ -1901,7 +1901,8 @@ class Familiars:
             for _ in range(2):
                 self.spin_v += (w * w * (want - self.spin) - 2.0 * w * self.spin_v) * dt / 2
                 self.spin += self.spin_v * dt / 2
-            orbit = ORRERY_SPIN * self.spin * pace * (1.0 + 5.0 * smooth((1.0 - infold_scale(self)) / 0.5))
+            closing = 1.0 - self.open_k if self.closing else 0.0
+            orbit = ORRERY_SPIN * self.spin * pace * (1.0 + 9.0 * smooth(closing / 0.14))
         self.trace_phase = getattr(self, "trace_phase", 0.0) + orbit * dt
         live = any(b.finish_at is None for b in self.bodies.values())
         self.trace_a = min(1.0, max(0.0, getattr(self, "trace_a", 0.0) + (dt if live else -dt) / 0.8))
@@ -3268,9 +3269,14 @@ def _rows_at(rows, slot, n):
     return [i * 11 for i in slot_range(slot, n) if i * 11 + 11 <= len(rows)]
 
 
+def _peel(progress, lag=0.0):
+    """Spin at full radius first. Each following grain leaves the rim a little later."""
+    return progress * smooth((progress - 0.10 - 0.34 * lag) / 0.44)
+
+
 def infold_scale(flock):
     """The radius of the leading grains and their names, as a fraction of the open orbit."""
-    return flock.open_k if flock.stage is ORRERY and flock.closing else 1.0
+    return 1.0 - _peel(1.0 - flock.open_k) if flock.stage is ORRERY and flock.closing else 1.0
 
 
 def fold(flock, rows, now, k):
@@ -3283,12 +3289,22 @@ def fold(flock, rows, now, k):
         return rows
     st = flock.stage
     if st is ORRERY and flock.closing:
-        p, ly = 1.0 - k, flock.loop_y
-        # The line yields to the streams. Each grain keeps its place in the stream even on a reversal.
-        for i in _rows_at(rows, flock.trace_slot, st.trace):
-            rows[i] *= k
-            rows[i + 1] = ly + (rows[i + 1] - ly) * k
-            rows[i + 2] *= smooth((k - 0.35) / 0.65)
+        progress, ly = 1.0 - k, flock.loop_y
+        # Five arcs feed their leading grains. Gather along the orbit so the tails still ride the rim.
+        gather = smooth((progress - 0.06) / 0.50)
+        phase = getattr(flock, "trace_phase", 0.0)
+        glow = 0.42 * gather * getattr(flock, "trace_a", 0.0)
+        for j, i in enumerate(_rows_at(rows, flock.trace_slot, st.trace)):
+            lag = (-5 * j % st.trace) / st.trace
+            u = _peel(progress, lag)
+            t = u - 1.65 * u * u * (1.0 - u) * lag
+            th = phase + TAU * (j / st.trace + lag * gather / 5)
+            x, y, _ = st.at(th + 5.8 * max(0.0, t - 0.14) ** 2, flock.trace_spread)
+            rows[i] = x * (1.0 - t)
+            rows[i + 1] = ly + (y - ly) * (1.0 - t)
+            rows[i + 2] = (rows[i + 2] + glow) * smooth((1.0 - t) / 0.59)
+        p = _peel(progress)
+        k = 1.0 - p
         release = smooth(p / 0.6)
         width = k * (1.0 - 0.78 * release)
         cy = ly + (st.cy - ly) * k

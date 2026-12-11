@@ -631,8 +631,9 @@ const RookFlights = (() => {
       }
     }
 
-    // The orrery's size as it spirals in after its send (familiars.infold_scale), 1 otherwise.
-    const infoldScale = () => (fl.stage === ORRERY && fl.closing ? fl.out : 1);
+    // The orbit spins at full radius before the leading grains and their names leave the rim.
+    const peel = (progress, lag = 0) => progress * smooth((progress - 0.10 - 0.34 * lag) / 0.44);
+    const infoldScale = () => (fl.stage === ORRERY && fl.closing ? 1 - peel(1 - fl.out) : 1);
 
     function trace(now) {
       const st = fl.stage, unfurl = st === CRESCENT;
@@ -749,11 +750,13 @@ const RookFlights = (() => {
     // once the unfurling line has reached it, over nearly half the open; on the orrery after the wave, left to right.
     // A planet in its big bang forms by the bang: the opening only lights it.
     function fold(b, from, x, y, size, now) {
-      const k = fl.out;
+      let k = fl.out;
       if (k >= 1) return;
       if (fl.stage === ORRERY && fl.closing) {
         // Turn the seat in the orbit's own proportions. Its moons and rings narrow into the same stream.
-        const p = 1 - k, release = smooth(p / 0.6), light = smooth(k / 0.59);
+        const p = peel(1 - k);
+        k = 1 - p;
+        const release = smooth(p / 0.6), light = smooth(k / 0.59);
         const aspect = ORRERY.rx * b.spread / (ORRERY.ry * (0.6 + 0.4 * b.spread ** 2));
         const dy = y - ORRERY.cy, width = k * (1 - 0.78 * release);
         for (let j = from; j < n; j++) {
@@ -794,7 +797,8 @@ const RookFlights = (() => {
           fl.spinV += (w * w * (want - fl.spin) - 2 * w * fl.spinV) * dt / 2;
           fl.spin += fl.spinV * dt / 2;
         }
-        orbit = ORRERY_SPIN * fl.spin * pace * (1 + 5 * smooth((1 - infoldScale()) / 0.5));
+        const closing = fl.closing ? 1 - fl.out : 0;
+        orbit = ORRERY_SPIN * fl.spin * pace * (1 + 9 * smooth(closing / 0.14));
       }
       fl.phase += orbit * dt;
       const live = [...bodies.values()].filter((b) => b.finishAt === null);
@@ -896,12 +900,17 @@ const RookFlights = (() => {
         tint(0);
       }
       waves(now);
-      if (fl.stage === ORRERY && fl.closing) {  // The line yields to the streams.
-        const s = infoldScale(), light = smooth((s - 0.35) / 0.65);
+      if (fl.stage === ORRERY && fl.closing) {  // Five arcs gather along the orbit before their tails leave the rim.
+        const progress = 1 - fl.out, gather = smooth((progress - 0.06) / 0.50);
+        const glow = 0.42 * gather * fl.traceA;
         for (let j = 0; j < TRACE; j++) {
-          rows[j * 6] *= s;
-          rows[j * 6 + 1] = LOOP_Y + (rows[j * 6 + 1] - LOOP_Y) * s;
-          rows[j * 6 + 2] *= light;
+          const lag = (5 * (TRACE - j) % TRACE) / TRACE, u = peel(progress, lag);
+          const t = u - 1.65 * u * u * (1 - u) * lag;
+          const th = fl.phase + TAU * (j / TRACE + lag * gather / 5);
+          at(ORRERY, th + 5.8 * max(0, t - 0.14) ** 2, fl.spread, p3);
+          rows[j * 6] = p3[0] * (1 - t);
+          rows[j * 6 + 1] = LOOP_Y + p3[1] * (1 - t);
+          rows[j * 6 + 2] = (rows[j * 6 + 2] + glow) * smooth((1 - t) / 0.59);
         }
       }
       if (fl.give < 1) for (let j = 0; j < n; j++) rows[j * 6 + 2] *= fl.give;
