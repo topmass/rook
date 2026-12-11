@@ -7184,8 +7184,7 @@ class Companion:
         if (was or self.debug_replay_on) and self.overlay and self.overlay.returncode is None:
             send(self.overlay, {"debug_replay": self.debug_replay_on})  # Shift+left-click on the loop goes to Rook.
         self.flights_view, self.flights_sent = relay.settings.flights_view_in_force(saved)[0], None
-        colors = {key: relay.settings.flight_colors_in_force(saved, key)[0] == "on"
-                  for key in relay.settings.FLIGHT_COLORS}
+        colors = {"planet_colors": relay.settings.planet_colors_in_force(saved)[0] == "on"}
         if wake := getattr(self, "flights_wake", None):  # The flights task reads now, or stops reading.
             wake.set()
         if self.overlay and self.overlay.returncode is None and (font or dust or theme_pack or self.gone_dark() or self.held_waiting):
@@ -7301,9 +7300,8 @@ class Companion:
                                                                     relay.companion_screen_in_force(saved))),
                                              "flights_view": dict(zip(("value", "source"),
                                                                 relay.settings.flights_view_in_force(saved))),
-                                             **{key: dict(zip(("value", "source"),
-                                                              relay.settings.flight_colors_in_force(saved, key)))
-                                                for key in relay.settings.FLIGHT_COLORS},
+                                             "planet_colors": dict(zip(("value", "source"),
+                                                                 relay.settings.planet_colors_in_force(saved))),
                                              "listen_after": {"value": listen, "source": listen_source},
                                              "smart_turn": {"value": st_mode, "source": st_source},
                                              "smart_turn_threshold": {"value": st_thresh, "source": st_thresh_source},

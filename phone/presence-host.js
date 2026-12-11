@@ -121,6 +121,8 @@
         continue;
       }
       if (el.className !== l.kind) el.className = l.kind;
+      const hue = String(l.hue || 0);  // A planet name's agent colour (see presence.css), 0 for the label's own.
+      if (el.dataset.hue !== hue) el.dataset.hue = hue;
       if (el.textContent !== l.text) el.textContent = l.text;
       el.style.opacity = l.a.toFixed(3);
       el.style.transform = `translate(${l.x.toFixed(1)}px, ${(ANCHOR_TOP + drop + l.y).toFixed(1)}px) translateX(-50%)`;
@@ -851,7 +853,7 @@
       if (flights) {  // The flights' news, in the Linux overlay's order: a send comes before this message's flights.
         const now = performance.now() / 1000;
         if (typeof o.flights_view === "string") flights.setView(o.flights_view);
-        flights.setColors(o.planet_colors, o.moon_colors);
+        flights.setColors(o.planet_colors);
         if (Array.isArray(o.send)) flights.send(o.send, now, sendFormAt === null ? 0 : sendFormAt + SEND_SETTLE - now);
         if (Array.isArray(o.flights)) flights.apply(o.flights, now);
         if (o.flight_pulse && typeof o.flight_pulse === "object") flights.pulse(o.flight_pulse.id, o.flight_pulse.way, now);

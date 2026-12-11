@@ -20,6 +20,7 @@ for its whole life. A settled planet costs one rotation of its own small point s
 from __future__ import annotations
 
 import bisect
+import itertools
 import math
 import random
 import re
@@ -47,17 +48,25 @@ FAMILIES = (
 )
 # An agent family's tint. The dust shader reads a grain's tone index plus HUE_STEP times its family's hue as that
 # family's own tones: hue k is the Devs look's hues[k - 1] (themes/devs/manifest.json, in this order: Codex silver,
-# Antigravity blue, Claude terracotta). The Pod (Herdr, Pi or unknown) keeps Rook's gold, as does every grain while
-# its setting is off: planet_colors tints the planets, moon_colors the moonlets. The overlay sets these two live.
+# Antigravity blue, Claude apricot). The Pod (Herdr, Pi or unknown) keeps Rook's gold, as does every grain while the
+# planet_colors setting is off. The overlay sets PLANET_HUES live; it covers the planets, moons, pulses and names.
 HUE_STEP = 4.0
 HUES = {"star": 1, "whorl": 2, "bell": 3}
-PLANET_HUES, MOON_HUES = True, False
-# A tinted body stays Rook's gold dust, flecked with its family's colour: grain i of a planet, moon or pulse is a fleck
-# when (i * FLECK_STRIDE) % 1 < FLECK_SHARE. The golden-ratio stride spreads the flecks evenly with no pattern, so any
-# run of grains, even a small moon's eight, holds close to FLECK_SHARE of them. phone/flights.js draws the same.
+PLANET_HUES = True
+# A tinted moon or pulse stays Rook's gold dust, flecked with its family's colour: grain i is a fleck when
+# (i * FLECK_STRIDE) % 1 < FLECK_SHARE. The golden-ratio stride spreads the flecks evenly with no pattern, so any run of
+# grains, even a small moon's eight, holds close to FLECK_SHARE of them. phone/flights.js draws the same.
 FLECK_SHARE = 0.4
 FLECK_STRIDE = 0.6180339887
 FLECKS = tuple(float(i * FLECK_STRIDE % 1.0 < FLECK_SHARE) for i in range(POOL))
+# A tinted planet keeps Rook's gold core and limb, and its family's colour sits on its elements: the share of each
+# part's grains that take it (part 0 the storm, 1 the rings or halo, 2 the limb, 3 the bands as (even, odd), so a family
+# can stripe alternate bands), picked by the same golden-ratio stride. Codex wears silver-white stripes on every band
+# and silver in its rings; Antigravity blue rings, alternate blue bands and a few blue flecks on the limb; Claude an
+# apricot storm and rings, with light apricot flecks on its bands. phone/flights.js mirrors this as its ELEMENTS.
+ELEMENTS = {"star": {0: 0.0, 1: 0.5, 2: 0.0, 3: (1.0, 1.0)},
+            "whorl": {0: 0.5, 1: 0.8, 2: 0.1, 3: (0.85, 0.0)},
+            "bell": {0: 1.0, 1: 0.6, 2: 0.0, 3: (0.3, 0.3)}}
 
 
 def _words(text):
@@ -360,6 +369,7 @@ def build_planet(key, n, tall):
         grains = _Grains(grains)
         grains.caps, grains.dense = _caps(grains, sp, tall)
         grains.orders = [g[7] for g in grains]
+        grains.tints = {}  # Per family: each grain's tone offset (see _tints).
         _PLANETS[(key, n, tall_k)] = grains
     return _PLANETS[(key, n, tall_k)]
 
@@ -407,7 +417,7 @@ BLOOM_AIM = 2.0  # The caps aim this far against the knee (past it, so a lit arc
 class _Grains(list):
     """A planet's grain records with their light caps and which are dense (see _caps), so the caps live exactly as
     long as the grains."""
-    __slots__ = ("caps", "dense", "orders")
+    __slots__ = ("caps", "dense", "orders", "tints")
 
 
 def _spark(gid):
@@ -574,19 +584,36 @@ def _cap(caps, f):
     return caps[i] if i >= CAP_STEPS - 1 else caps[i] + (caps[i + 1] - caps[i]) * (x - i)
 
 
-def _planet_shape(grains, mats, bx, by, s, light, breath, rad, flare=None, hue=0.0):
+def _tints(grains, family):
+    """Each of a planet's grains' tone offsets for its family's colour (see ELEMENTS): HUE_STEP times its hue on the
+    grains of its elements that take it, else 0. Cached on its grains."""
+    if family not in grains.tints:
+        hue, el = HUE_STEP * HUES.get(family, 0), ELEMENTS.get(family)
+        seen, band, lat, out = [0, 0, 0, 0], -1, None, []
+        for gx, _, gz, _, part, *_ in grains:
+            if part == 3 and (gx, gz) != lat:  # A band keeps its latitude's cos and sin, and its grains run together.
+                band, lat = band + 1, (gx, gz)
+            share = 0.0 if el is None else el[3][band % 2] if part == 3 else el[part]
+            out.append(hue if seen[part] * FLECK_STRIDE % 1.0 < share else 0.0)
+            seen[part] += 1
+        grains.tints[family] = tuple(out)
+    return grains.tints[family]
+
+
+def _planet_shape(grains, mats, bx, by, s, light, breath, rad, flare=None, tints=None):
     """A planet's grains as dust rows at (bx, by), s px per unit. mats (see Body.mats): m0 turns its surface, m1
     holds its rings, mt tilts its bands, whose grains flow along them by flow (radians) as it spins. light
     scales it all, and breath every grain again (an asking planet breathes). The key light shades it (see _lit); its
     far side is hidden; a ring dims behind the planet and vanishes where the disc hides it. flare (angle, k): the limb
     on that side rises to 1.3 times as a pulse leaves. Each grain's light is worked out as it shows on screen, then
-    raised to SCREEN_GAMMA once for the overlay's linear values. hue is its family's tone offset (see HUES), taken by
-    its flecks (see FLECKS)."""
+    raised to SCREEN_GAMMA once for the overlay's linear values. tints: each grain's tone offset for its family's
+    colour (see _tints), or None for Rook's gold."""
     m0, m1, mt, flow = mats
     out = []
     ext = out.extend
-    for (gx, gy, gz, glow, part, _, base, _), (held, tone, size), fleck in zip(grains, _still(grains, mats), FLECKS):
-        tone += hue * fleck
+    for (gx, gy, gz, glow, part, _, base, _), (held, tone, size), tint in zip(
+            grains, _still(grains, mats), tints or itertools.repeat(0.0)):
+        tone += tint
         if held.__class__ is tuple:  # The limb and the rings: still.
             xv, yv, zv, b = held
             b *= breath
@@ -1491,6 +1518,7 @@ class Familiars:
         self.nb, self.ny, self.nh = budget(1, 0, stage.grains, stage.trace)
         self.last_t = None
         self.name_cuts = []  # Per name from the last names(): the width it is cut at, or None (see names).
+        self.name_families = []  # Per name from the last names(): its body's family, for its colour.
         self._rooms_key = None  # The thread list the name rooms were last solved for (see _cut).
 
     # Events. --------------------------------------------------------------------------------------------------------
@@ -2177,9 +2205,9 @@ class Familiars:
 
     # One planet. ----------------------------------------------------------------------------------------------------
     @staticmethod
-    def hue(family, moon=False):
-        """The tone offset a planet (or a moonlet) of this family draws with: its tint while its setting is on."""
-        return HUE_STEP * HUES.get(family, 0) if (MOON_HUES if moon else PLANET_HUES) else 0.0
+    def hue(family):
+        """The tone offset a moonlet or pulse of this family flecks with: its tint while planet_colors is on."""
+        return HUE_STEP * HUES.get(family, 0) if PLANET_HUES else 0.0
 
     def _body_rows(self, b, now):
         if b.slot is None:
@@ -2210,12 +2238,13 @@ class Familiars:
             k = smooth((now - b.old[2]) / XFADE)
             if k < 1.0:
                 old = _planet_shape(b.old[1], mats, x, y, size, light * (1.0 - k), breath, rad, flare,
-                                    self.hue(b.family))
+                                    _tints(b.old[1], b.family) if PLANET_HUES else None)
                 for o, f in _spark_rows(self._gids(b.old[0], len(b.old[1])), b.old[1]):
                     old[o] *= f
                 chunks.append((b.old[0], old))
                 fade = k
-        pts = _planet_shape(b.grains, mats, x, y, size, light * fade, breath, rad, flare, self.hue(b.family))
+        pts = _planet_shape(b.grains, mats, x, y, size, light * fade, breath, rad, flare,
+                            _tints(b.grains, b.family) if PLANET_HUES else None)
         orders = b.grains.orders
         if b.bang_at is not None and now - b.bang_at < BANG:
             pts = _bang(pts, orders, x, y, size, now - b.bang_at)
@@ -2433,7 +2462,7 @@ class Familiars:
         n = yg.grains
         if yg.limb is None:
             yg.limb = max(8, min(n - 3, round(TAU * s / MOON_STEP)))
-        pts = _moon_shape(yg.spec, cx, cy, s, light, rad, n, yg.limb, self.hue(yg.family, moon=True))
+        pts = _moon_shape(yg.spec, cx, cy, s, light, rad, n, yg.limb, self.hue(yg.family))
         key = (yg.slot, n)  # Its grains are close: a sparkle slot among them loses its boost (see _sparks).
         if yg.sparks is None or yg.sparks[0] != key:
             yg.sparks = (key, [(11 * i + 2, SPARK_KEEP) for i, gid in enumerate(self._gids(yg.slot, n)) if _spark(gid)])
@@ -2461,8 +2490,8 @@ class Familiars:
         alone is wider than the room is the text that word, cut: then name_cuts[i] is the cut width in px (else None),
         x is the word's middle, so its ink starts at x minus half its width; draw it only to that start plus the cut
         width, fading out over the last NAME_FADE px. On an orbit a name is cut so too, at any text, where the bodies
-        and names beside it leave it no room (see _placed)."""
-        self.name_cuts = []
+        and names beside it leave it no room (see _placed). name_families[i] is its body's family."""
+        self.name_cuts, self.name_families = [], []
         out = []
         if not self.stage.names:
             return out
@@ -2494,6 +2523,7 @@ class Familiars:
                     out.append((text, x0 + (half if cut is None else self.measure(text) / 2.0), y + b.low + NAME_GAP,
                                 a * (1.0 - k), -1.0, "c"))
                     self.name_cuts.append(cut)
+                    self.name_families.append(b.family)
             else:
                 b.was = None
             # No room for more than its fade: no name, unless pointed at while its detail finds no place.
@@ -2501,6 +2531,7 @@ class Familiars:
                 x0, _ = b.name_span(x)
                 out.append((b.shown, x0 + b.name_half, y + b.low + NAME_GAP, a * k, reveal if k >= 1.0 else -1.0, "c"))
                 self.name_cuts.append(b.cut if b.fit is None else b.fit)
+                self.name_families.append(b.family)
         return out
 
 

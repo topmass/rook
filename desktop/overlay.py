@@ -5205,14 +5205,22 @@ def _flight_seconds(value):
         value) else None
 
 
-def _flight_sprite(cr, text, scale, grow, kind="name"):
+def _flight_sprite(cr, text, scale, grow, kind="name", color=None):
     """A flight's name ("name") or one of its small lines ("label"): the pack's lettering for that kind, or, where it
     does not apply (the light theme, a chosen font), the label style of the theme, ink with its hairline in the light
-    theme."""
+    theme. color, if given, replaces its colour (see _name_tint)."""
     if LETTERING:
-        return _lettering_sprite(cr, text, scale, kind, None, grow)[0]
-    return _word_sprite(cr, text, scale, _grown(LABEL_FONT, grow), PALETTE["label"], LABEL_SPACING * grow,
+        return _lettering_sprite(cr, text, scale, kind, color, grow)[0]
+    return _word_sprite(cr, text, scale, _grown(LABEL_FONT, grow), color or PALETTE["label"], LABEL_SPACING * grow,
                         PALETTE["label_halos"], PALETTE["label_halo"], PALETTE["label_outline"])[0]
+
+
+def _name_tint(family):
+    """A planet's name colour while planet_colors is on: its family's label in the Devs look's hues (light_label in
+    the light theme). None for Rook's gold family or with the setting off: the theme's own label colour."""
+    k = familiars.HUES.get(family) if familiars.PLANET_HUES else None
+    hues = devs_pack.LOOK.get("hues") or ()
+    return tuple(hues[k - 1]["light_label" if PALETTE is THEMES["light"] else "label"]) if k and k <= len(hues) else None
 
 
 def _parse_flights(items):
@@ -5643,7 +5651,7 @@ class FlightsState:
         rows += familiars.pulse_rows(self.flock, (), now, None, len(rows) // 11)  # pulse took each in (Familiars.beam).
         if self.give < 1.0:
             rows[2::11] = [a * self.give for a in rows[2::11]]
-        for text, x, top, a, t_r, anchor, grow, kind, cut in self.spots:
+        for text, x, top, a, t_r, anchor, grow, kind, cut, _ in self.spots:
             if 0.0 <= t_r < REVEAL_SECONDS:  # A name's reveal grains, as the fan's names have.
                 geo = self.geometry(text, grow, kind)
                 sx, sy = self.corner(geo, x, top, anchor)
@@ -5702,10 +5710,11 @@ class FlightsState:
         self.edge = flock.stage.box[0] - FLIGHT_MARGIN if flock.stage.box else None
         small = grow * familiars.LANDED_SCALE  # Landed lines are lettered smaller, so many fit (the model seats them).
         names = flock.names(now)
-        lines = [(n, "name", grow * familiars.NAME_SIZE, cut) for n, cut in zip(names, flock.name_cuts)] + [
-            (n, "label", grow, None) for n in flock.details(now)] + [
-            (p[:6], "label", small, p[6]) for p in (flock.landed_parts(now) if self.staged else ())]  # Main: none.
-        for (text, x, top, a, t_r, anchor), kind, grow, cut in lines:
+        lines = [(n, "name", grow * familiars.NAME_SIZE, cut, _name_tint(fam))
+                 for n, cut, fam in zip(names, flock.name_cuts, flock.name_families)] + [
+            (n, "label", grow, None, None) for n in flock.details(now)] + [
+            (p[:6], "label", small, p[6], None) for p in (flock.landed_parts(now) if self.staged else ())]  # Main: none.
+        for (text, x, top, a, t_r, anchor), kind, grow, cut, tint in lines:
             fade = seen if kind == "name" else seen * (1.0 - self.fan_k)
             if a * fade > 0.004:
                 text, t_r = _cased(text, kind), t_r if LETTERING else -1.0  # Only the pack's lettering has a dust reveal.
@@ -5714,7 +5723,7 @@ class FlightsState:
                     left = self.corner(geo, x, top, anchor)[0] + geo[0][0]
                     if left < -self.edge:  # Wider than the stage: it starts at the margin, and its tail fades (tail).
                         x, t_r = x - self.edge - left, -1.0
-                spot = (text, x, top, a * fade, t_r, anchor, grow, kind, cut)
+                spot = (text, x, top, a * fade, t_r, anchor, grow, kind, cut, tint)
                 band = self.band
                 if kind == "name" and self.staged and band and familiars._gap(self.box(spot), band) < 0.0:
                     spot = spot[:3] + (a * fade * (1 - band[4]),) + spot[4:]  # It fades whole with the foot line.
@@ -6584,9 +6593,8 @@ class Scene:
                                 r["id"] for r in ds._tracked_rows() if r.get("held") and r["id"] is not None))
                             for k in list(self.held_sends)[:-64]:  # Ids are per call: the last 64 cover a turn.
                                 del self.held_sends[k]
-        for key, setting in (("planet_colors", "PLANET_HUES"), ("moon_colors", "MOON_HUES")):
-            if isinstance(msg.get(key), bool):  # Read by every frame's rows: the flights change colour at once.
-                setattr(familiars, setting, msg[key])
+        if isinstance(msg.get("planet_colors"), bool):  # Read by every frame's rows and names: a change shows at once.
+            familiars.PLANET_HUES = msg["planet_colors"]
         if msg.get("flights_view") in FLIGHT_VIEWS:
             self.flights_view = msg["flights_view"]
             if self.flights_view == "off":
@@ -13212,12 +13220,12 @@ class Overlay(Gtk.Application):
         """The flights' names about the loop's centre (cx, cy), from cached textures: each revealed in the Filament
         lettering's dust as the fan's names are, then faded with its body and the view."""
         flights = self.scene.flights
-        for text, x, top, alpha, t_r, anchor, grow, kind, cut in flights.spots if flights is not None else ():
-            key = ("flight", text, scale, grow, kind, _flight_font(), id(PALETTE))  # Whole: the mask makes the cut.
+        for text, x, top, alpha, t_r, anchor, grow, kind, cut, tint in flights.spots if flights is not None else ():
+            key = ("flight", text, scale, grow, kind, _flight_font(), id(PALETTE), tint)  # Whole: the mask cuts.
             if key not in self._name_textures:
                 while len(self._name_textures) > max(64, 2 * len(flights.spots)):  # The oldest goes; on screen stays.
                     del self._name_textures[next(iter(self._name_textures))]
-                sprite = _flight_sprite(self._probe_cr, text, scale, grow, kind)
+                sprite = _flight_sprite(self._probe_cr, text, scale, grow, kind, tint)
                 self._name_textures[key] = (DispatchState._surface_to_texture(sprite),
                                             sprite.get_width() / scale, sprite.get_height() / scale)
             texture, tw, th = self._name_textures[key]

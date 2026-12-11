@@ -130,10 +130,10 @@ class Camera:
     def names(self, cr, sc, cx, cy, scale):
         """The flights' names as the overlay's _append_flight_names lays them, in Cairo."""
         fl = sc.flights
-        for text, x, top, alpha, t_r, anchor, grow, kind, cut in fl.spots if fl is not None else ():
-            key = (text, scale, grow, kind)
+        for text, x, top, alpha, t_r, anchor, grow, kind, cut, tint in fl.spots if fl is not None else ():
+            key = (text, scale, grow, kind, tint)
             if key not in self.sprites:
-                self.sprites[key] = ov._flight_sprite(self.probe, text, scale, grow, kind)
+                self.sprites[key] = ov._flight_sprite(self.probe, text, scale, grow, kind, tint)
             sprite, geo = self.sprites[key], fl.geometry(text, grow, kind)
             sx, sy = fl.corner(geo, x, top, anchor)
             px, py = round((cx + sx) * scale) / scale, round((cy + sy) * scale) / scale
@@ -658,25 +658,53 @@ def check():
     assert len([y for y in b0.young if y.gone is None]) == 2 and b1.asking_at == t[0] and b1.answered_at is None
     run_for(1.0)
 
-    def hues(b, moons=False):  # Each body's tints by share of its lit grains: tone // HUE_STEP (familiars.HUES).
+    def hues(b, moons=False, parts=(0, 1, 2, 3)):  # Each body's tints by share of its lit grains (of those parts).
         rows = fl.flock.rows(t[0])
-        sets = [(y.slot, y.grains) for y in b.young if y.slot is not None] if moons else [(b.slot, len(b.grains))]
+        sets = [(y.slot, y.grains, None) for y in b.young if y.slot is not None] if moons else [
+            (b.slot, len(b.grains), b.grains)]
         out = []
-        for slot, n in sets:
-            lit = [int(rows[i * 11 + 9] // fm.HUE_STEP) for i in fm.slot_range(slot, n) if rows[i * 11 + 2] > 0.0]
+        for slot, n, grains in sets:
+            lit = [int(rows[i * 11 + 9] // fm.HUE_STEP) for j, i in enumerate(fm.slot_range(slot, n))
+                   if rows[i * 11 + 2] > 0.0 and (grains is None or grains[j][4] in parts)]
             out.append({h: lit.count(h) / len(lit) for h in set(lit)} if lit else {0: 1.0})
         return out
 
-    def flecked(b, hue, moons=False):  # Rook's gold dust, with close to FLECK_SHARE of it in the family's colour.
-        return all(set(s) == {0, hue} and abs(s[hue] - fm.FLECK_SHARE) < 0.12 for s in hues(b, moons))
-    gold = [{0: 1.0}]
-    assert flecked(b0, fm.HUES["bell"]) and hues(b0, True) == gold * 2, "a Claude planet flecked terracotta, moons gold"
-    assert flecked(fl.flock.bodies["oak/t2"], fm.HUES["star"]), "a Codex planet flecked silver"
-    feed(sc, {"moon_colors": True}, t[0])
-    assert flecked(b0, fm.HUES["bell"], True), "moon_colors on: at once, each small moon flecked in its agent's colour"
-    feed(sc, {"planet_colors": False, "moon_colors": False}, t[0])
-    assert hues(b0) == gold and hues(b0, True) == gold * 2, "both off: all Rook's gold"
+    def flecked(b, hue):  # Each moon: Rook's gold dust, with close to FLECK_SHARE of it in the family's colour.
+        return all(set(s) == {0, hue} and abs(s[hue] - fm.FLECK_SHARE) < 0.12 for s in hues(b, True))
+
+    def names():  # Each shown name's colour, by its text.
+        return {s[0]: s[9] for s in fl.spots if s[7] == "name"}
+    gold, look = [{0: 1.0}], ov.devs_pack.LOOK["hues"]
+    claude, codex = look[fm.HUES["bell"] - 1], look[fm.HUES["star"] - 1]
+    assert claude["agent"] == "claude" and codex["agent"] == "codex", "the Devs look's hues in familiars.HUES' order"
+    assert hues(b0, parts=(2,)) == gold and set(hues(b0)[0]) == {0, fm.HUES["bell"]}, "Claude: a gold limb, apricot on"
+    assert hues(fl.flock.bodies["oak/t2"], parts=(2,)) == gold, "Codex: a gold limb"
+    assert flecked(b0, fm.HUES["bell"]), "and each small moon flecked in its agent's colour, with one setting"
+    assert names().get(ov._cased(b0.shown, "name")) == tuple(claude["label"]), ("a name in its agent's colour", names())
+    feed(sc, {"planet_colors": False}, t[0])
+    run_for(0.1)
+    assert hues(b0) == gold and hues(b0, True) == gold * 2, "off: at once, planets and moons all Rook's gold"
+    assert set(names().values()) == {None}, "and every name the theme's own colour"
     feed(sc, {"planet_colors": True}, t[0])
+    ov._use_theme("light")
+    assert ov._name_tint("bell") == tuple(claude["light_label"]) and ov._name_tint("pod") is None, "light: deep ink"
+    ov._use_theme("dark")
+    assert ov._name_tint("star") == tuple(codex["label"]) and ov._name_tint(None) is None, "dark: pale"
+    # The elements: each family's colour sits on its parts at its shares (familiars.ELEMENTS), over many worlds.
+    for fam, el in fm.ELEMENTS.items():
+        hue, worlds = fm.HUE_STEP * fm.HUES[fam], [fm.build_planet(f"world/{k}", 160, 33.0) for k in range(24)]
+        for part in range(3):
+            got = [tint == hue for g in worlds for tint, grain in zip(fm._tints(g, fam), g) if grain[4] == part
+                   and grain[3]]
+            assert got and abs(sum(got) / len(got) - el[part]) < 0.12, (fam, part, sum(got) / len(got), el[part])
+        for g in worlds:  # Each band (its grains run together, at one latitude) at its share: even, then odd.
+            bands = {}
+            for tint, grain in zip(fm._tints(g, fam), g):
+                if grain[4] == 3:
+                    bands.setdefault((grain[0], grain[2]), []).append(tint == hue)
+            for j, band in enumerate(bands.values()):
+                assert abs(sum(band) / len(band) - el[3][j % 2]) < 0.15, (fam, j, sum(band) / len(band))
+        assert not any(fm._tints(worlds[0], "pod")), "Herdr, Pi or unknown: pure gold"
     feed(sc, {"flights": roster([0, 1, 2], young={0: 1})}, t[0])
     assert len([y for y in b0.young if y.gone is None]) == 1 and b1.answered_at == t[0], "a young home, an answer"
     feed(sc, {"flights": roster([0, 1, 2], asking=(1,), young={0: 1})}, t[0])
@@ -1010,7 +1038,7 @@ def check_long_name():
 def check_name_cache():
     """With more than 64 names on screen, a second frame makes no sprite again."""
     fs = ov.FlightsState()
-    fs.spots = [(f"NAME {k}", 0.0, 0.0, 1.0, -1.0, "c", 1.0, "name", None) for k in range(80)]
+    fs.spots = [(f"NAME {k}", 0.0, 0.0, 1.0, -1.0, "c", 1.0, "name", None, None) for k in range(80)]
     made, sprite, to_texture = [], ov._flight_sprite, ov.DispatchState._surface_to_texture
     ov._flight_sprite = lambda *a: made.append(a) or sprite(*a)
     ov.DispatchState._surface_to_texture = staticmethod(lambda _sprite: None)
@@ -1212,7 +1240,7 @@ def check_window_height():
     front = sum(1 for b in fl.flock.bodies.values()  # Behind the loop, at a crescent's end, or with no room: no name.
                 if b.last[2] > -0.1 and fm.whole(fl.flock.stage, b.theta) > 0.1 and (b.fit is None or b.fit >= fm.NAME_FADE))
     assert 0 < front <= len(names) <= 20, (front, len(names))
-    for text, x, y, _a, _t, anchor, grow, kind, cut in names:
+    for text, x, y, _a, _t, anchor, grow, kind, cut, _ in names:
         geo = fl.geometry(text, grow, kind)
         sx, sy = fl.corner(geo, x, y, anchor)
         ix, iy, iw, ih = geo[0]
@@ -1282,7 +1310,7 @@ def check_name_cut():
         return max((data[y * stride + 4 * x + c] for y in range(max(0, y0), min(h, y1)) for x in range(max(0, x0),
                     min(w, x1)) for c in range(3)), default=0)
     for spot, cut in ((cut_spot, True), (whole_spot, False)):
-        text, x, top, _a, _t, anchor, grow, kind, width = spot
+        text, x, top, _a, _t, anchor, grow, kind, width, _ = spot
         geo = fl.geometry(text, grow, kind)
         sx, sy = fl.corner(geo, x, top, anchor)
         ix, iy, iw, ih = geo[0]
