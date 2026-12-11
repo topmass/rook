@@ -138,7 +138,7 @@ const RookFlights = (() => {
     const labels = [];  // This frame's names and the pointed planet's detail line (see names).
     const fl = {
       view: "hover", stage: CRESCENT, known: new Map(), last: null,
-      planetColors: true,  // The planet_colors setting: planets, moons, pulses and names in their agent's colour.
+      planetColors: false,  // Gold until the owner enables agent colours.
       hoverOn: false, hoverUntil: -Infinity, hovered: null, hoverK: 0, hoverA: 0,
       outP: 0, giveP: 0, out: 0, give: 0, fanK: 0, drop: 0, dropVel: 0,
       closing: false, spin: 0, spinV: 0,  // The view closes; the orrery's pace and its rate (see stepBodies).

@@ -120,10 +120,9 @@ DEBUG_REPLAY = "off"
 # first is the default. Off also stops the daemon's reads of them.
 FLIGHTS_VIEW_MODES = ("hover", "always", "off")
 FLIGHTS_VIEW = "hover"
-# Whether the threads in flight take their agent's colour: Codex silver, Antigravity blue, Claude apricot, and Rook's gold
-# for anything else. One setting colours the planets, their moons, their pulses and their names together, live.
+# All planets start gold. Agent colours apply to the planets, moons, pulses and names together.
 PLANET_COLORS_MODES = ("on", "off")
-PLANET_COLORS = "on"
+PLANET_COLORS = "off"
 # Opt-in live thought and between-tool narration: off by default.
 # beats: prompt allows brief plain-English beats between later tool calls.
 # thoughts: narrates cleaned English agent_thought_chunk updates in real time.
@@ -713,7 +712,7 @@ def flights_view_in_force(saved):
 
 
 def planet_colors_in_force(saved):
-    """Return (planet_colors mode, source): the saved mode while valid, else the default (on)."""
+    """Return the saved planet colours mode and its source. The default is off."""
     if saved.get("planet_colors") in PLANET_COLORS_MODES:
         return saved["planet_colors"], "settings file"
     return PLANET_COLORS, "default"

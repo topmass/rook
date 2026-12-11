@@ -7369,7 +7369,7 @@ def check_speech():
                 Companion.send_font(c)
                 saved_font["font"] = "garamond"
                 Companion.send_font(c)
-                colors = {"planet_colors": True}
+                colors = {"planet_colors": False}
                 assert [json.loads(line) for line in piped] == [
                     {"event": "overlay", "overlay": {"font": "mono", "flights_view": "hover", **colors}},
                     {"event": "overlay", "overlay": {"font": "garamond", "flights_view": "hover", **colors}}]

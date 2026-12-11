@@ -670,6 +670,9 @@ def check():
     gold, look = [{0}], ov.devs_pack.LOOK["hues"]
     claude, codex = look[fm.HUES["bell"] - 1], look[fm.HUES["star"] - 1]
     assert claude["agent"] == "claude" and codex["agent"] == "codex", "the Devs look's hues in familiars.HUES' order"
+    assert hues(b0) == gold and hues(b0, True) == gold * 2, "planets and moons start gold"
+    feed(sc, {"planet_colors": True}, t[0])
+    run_for(0.1)
     assert hues(b0)[0] == {0, fm.HUES["bell"]}, "orange lakes within a gold shell"
     moons = hues(b0, True)
     assert len(moons) == 2 and all(m == {0, fm.HUES["bell"]} for m in moons), "both inherit their planet"

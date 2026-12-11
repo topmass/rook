@@ -791,9 +791,9 @@ def check_settings():
                                               "loop all the time."), live_fv.stdout
             assert [cmd for cmd, _ in asked] == ["overlay"], asked
             assert "flights_view: always (settings file)" in run_cli("get", "flights_view").stdout
-            # The agent colours: one setting, on by default, saves, tells only the overlay, and refuses a value that
+            # The agent colours: one setting, off by default, saves, tells only the overlay, and refuses a value that
             # is neither on nor off. An old moon_colors key is ignored, and is no setting any more.
-            assert "planet_colors: on (default)" in run_cli("get", "planet_colors").stdout
+            assert "planet_colors: off (default)" in run_cli("get", "planet_colors").stdout
             asked[:] = []
             assert run_cli("set", "planet_colors", "Off").stdout.strip() == ("Saved planet_colors = off. The threads "
                                                                             "in flight are Rook's gold.")

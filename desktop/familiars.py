@@ -52,7 +52,7 @@ FAMILIES = (
 HUE_STEP = 4.0
 HUES = {"star": 1, "whorl": 2, "bell": 3}
 WHITE_DUST = HUE_STEP * HUES["star"] + 2.999  # The third Codex tone, at full strength.
-PLANET_HUES = True
+PLANET_HUES = False
 
 
 def _phase(key):
