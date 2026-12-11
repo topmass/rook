@@ -828,12 +828,14 @@ def check_pool():
 
 def check_strand_birth():
     """On the stage, a send's flight is born at its strand's end, and the fan row's name, mark and lit head give way:
-    the head (the engine's 14 px row) never draws once the planet is in, while a twin send with no planet draws it."""
+    the head (the engine's 14 px row) never draws once the planet is in, while a twin send that failed with the
+    flights off, where the strands are the only picture, draws it."""
     heads = []
     for planet in (True, False):
-        sc, clock, run = live(ids=(0, 1), staged=True)
+        sc, clock, run = live(ids=(0, 1), staged=True, view="hover" if planet else "off")
         feed(sc, {"state": "thinking"}, clock.t)
-        feed(sc, {"send": [{"id": "k5", "name": NAMES[5], "flight": "oak/t5", "outcome": "pending"}]}, clock.t)
+        outcome = "pending" if planet else "failed"
+        feed(sc, {"send": [{"id": "k5", "name": NAMES[5], "flight": "oak/t5", "outcome": outcome}]}, clock.t)
         run(0.3)
         if planet:
             feed(sc, {"flights": roster([0, 1, 5])}, clock.t)
@@ -849,12 +851,61 @@ def check_strand_birth():
     assert heads[0] == 0 < heads[1], ("no lit head once it is a planet", heads)
 
 
+def check_wake_send():
+    """A send that wakes a thread with no planet in flight shows as its planet's birth alone, like a launch: with other
+    planets in flight or none yet, and with a Bash call beside it. No strand, head or name draws, the genesis form holds
+    (never an old send form), and the planet bangs. A send to a planet in flight is thrown as a comet, with no strand.
+    A wake that failed has no planet, and its row draws nothing either."""
+    wake = {"id": "k5", "name": NAMES[5], "flight": "oak/t5", "outcome": "pending"}
+    for ids in ((0, 1), ()):
+        sc, clock, run = live(ids=ids)
+        assert (sc.flights is None) == (not ids)
+        feed(sc, {"state": "thinking", "activity": "t3_thread_send"}, clock.t)
+        feed(sc, {"send": [dict(wake)]}, clock.t)
+        feed(sc, {"activity": "Bash"}, clock.t)  # A command beside it, and the list again as the calls stream in.
+        feed(sc, {"send": [dict(wake)]}, clock.t)
+        row = sc.dispatch.rows[0]
+        assert row.get("held") and sc.send_burst == 1.0, (ids, "the wake is held for its planet")
+        for k in range(round(3.5 * FPS)):
+            if k == round(1.2 * FPS):
+                assert sc.dispatch_active(clock.t), ids
+                feed(sc, {"send": [{"id": "k5", "outcome": "landed"}]}, clock.t)
+                feed(sc, {"flights": roster([*ids, 5])}, clock.t)
+                assert sc.flights.flock.bodies["oak/t5"].bang_at is not None, (ids, "it bangs")
+            run(1 / FPS)
+            assert sc.form not in ("send_turbine", "send_array"), (ids, sc.form)
+            ds = sc.dispatch
+            if ds is not None:
+                assert ds.eval_gl_rows(clock.t) == [] and ds.reveal_rows(clock.t) == [], (ids, clock.t, "a strand")
+                assert sc.form == "send_genesis" or not sc.dispatch_active(clock.t), (ids, sc.form)
+        assert sc.flights.flock.throws == [], (ids, "thrown into its own new planet")
+    sc, clock, run = live(ids=(0, 1))  # A send to a planet in flight: a comet.
+    feed(sc, {"state": "thinking", "activity": "t3_thread_send"}, clock.t)
+    feed(sc, {"send": [{"id": "k0", "name": NAMES[0], "flight": "oak/t0", "outcome": "pending"}]}, clock.t)
+    feed(sc, {"activity": "Bash"}, clock.t)
+    assert not sc.dispatch.rows[0].get("held") and sc.send_burst == 0.0, "a send to a planet in flight"
+    for _ in range(round(2.0 * FPS)):
+        run(1 / FPS)
+        assert sc.dispatch is None or sc.dispatch.eval_gl_rows(clock.t) == [], (clock.t, "a strand over the comet")
+    assert sc.dispatch.rows[0]["thrown"] and [th[0] for th in sc.flights.flock.throws] == ["oak/t0"], "the comet"
+    sc, clock, run = live(ids=(0, 1))  # A wake that failed: no planet, and no row of its own.
+    feed(sc, {"state": "thinking", "activity": "t3_thread_send"}, clock.t)
+    feed(sc, {"send": [dict(wake)]}, clock.t)
+    run(0.5)
+    feed(sc, {"send": [{"id": "k5", "outcome": "failed"}]}, clock.t)
+    assert sc.dispatch.rows[0]["outcome"] == "not-landed" and sc.dispatch.orrery
+    for _ in range(round(2.0 * FPS)):
+        run(1 / FPS)
+        ds = sc.dispatch
+        assert ds is None or ds.eval_gl_rows(clock.t) == [] and ds.reveal_rows(clock.t) == [], "a failed wake's row"
+
+
 def check_launch_ten():
     """Ten launches in one turn on the main overlay's orrery: as one list whose threads arrive as the fan ends, and as
     Rook sends it while the calls stream in (the list again with each new call, its known outcomes and flights kept).
-    No fan strand, head, name or "and N more" draws over the big bangs, no launch is thrown into its own planet, the
-    genesis form holds until the last planet has formed, each new launch bursts the loop, and every landed launch
-    bangs. A failed launch, shown or folded, still shows its row."""
+    No fan strand, head, name or "and N more" draws over the big bangs, a failed launch's row included, no launch is
+    thrown into its own planet, the genesis form holds until the last planet has formed, every launch rides the turn's
+    one burst and wave, and every landed launch bangs."""
     for waves in (False, True):
         sc, clock, run = live(ids=(0, 1))
         feed(sc, {"state": "thinking", "activity": "t3_thread_launch"}, clock.t)
@@ -886,20 +937,83 @@ def check_launch_ten():
             ever.update(banging)
             assert not banging or (sc.form == "send_genesis" and ds is not None), (waves, clock.t, sc.form, banging)
             assert flock.throws == [], (waves, clock.t, "a launch thrown into its own planet")
+            assert len(flock.shocks) <= 1, (waves, clock.t, "a second wave", flock.shocks)
             if ds is None:
                 continue
-            last = ds  # A folded row draws nothing: it is held, or "and N more" shows for it.
             shown = {r["id"] for r in ds.rows if not r["familiar"] and not r["more"]} | {
                 r["id"] for r in ds.folded_rows if not r.get("held")}
             assert shown <= {f"k{i}" for i in failed}, (waves, clock.t, "a launch's own row", shown)
-            more = ds.rows[-1]
-            if more["more"]:
-                lost = any(r["outcome"] in ("not-landed", "unknown") for r in ds.folded_rows)
-                assert more["familiar"] != lost, (waves, clock.t, "and N more", lost)
-            if not any(sent[i]["outcome"] != "pending" for i in failed):
-                assert ds.eval_gl_rows(clock.t) == [] and ds.reveal_rows(clock.t) == [], (waves, clock.t, "a strand")
+            assert ds.orrery and ds.eval_gl_rows(clock.t) == [] and ds.reveal_rows(clock.t) == [], (waves, clock.t)
         assert ever >= {f"oak/t{k}" for k in born} and len(born) == 10 - len(failed), (waves, ever, born)
-        assert waves or not last.rows[-1]["familiar"] and not last.rows[3]["familiar"], "the failed launches' rows"
+
+
+def check_launch_retry():
+    """One big bang a thinking turn. Three launches, one fails, and Rook launches it again about 2 s later in the same
+    turn: no fan strand, head, name or mark draws at any point, the loop bursts once and one wave runs out, and all
+    three planets bang on the ring, the late one at its seat with no new wave. A new turn gets its own big bang. A
+    send to a planet in flight throws its comet, and a launch after it in the same turn still bursts the loop."""
+    def turn(sc, clock, run, script, length):
+        """script's (seconds, message) fed in time over length seconds. Returns what was seen: each burst's fire and
+        form start, every wave, and every planet a comet was thrown into."""
+        start, seen = clock.t, {"fires": set(), "forms": set(), "waves": set(), "thrown": set()}
+        script = list(script)
+        while clock.t < start + length:
+            while script and start + script[0][0] <= clock.t:
+                feed(sc, script.pop(0)[1], clock.t)
+            run(1 / FPS)
+            ds, flock = sc.dispatch, sc.flights.flock
+            assert ds is None or ds.orrery and ds.eval_gl_rows(clock.t) == [] and ds.reveal_rows(clock.t) == [], (
+                clock.t, "a fan row drew over the orrery")
+            if sc.form == "send_genesis" and sc.send_burst >= 1.0:
+                seen["fires"].add(sc.send_clock(clock.t)[0])
+                seen["forms"].add(sc.form_at)
+            seen["waves"].update(flock.shocks)
+            seen["thrown"].update(th[0] for th in flock.throws)
+        return seen
+    for at, name in ((3.4, NAMES[13]), (6.6, NAMES[12])):  # While the fan shows, and after it, under the same name.
+        sc, clock, run = live(ids=(0, 1))
+        feed(sc, {"state": "thinking", "activity": "t3_thread_launch"}, clock.t)
+        run(0.5)  # Rook streams a call after its turn starts: the presence has left its rest.
+        sent = [{"id": f"k{i}", "name": NAMES[10 + i], "outcome": "pending"} for i in range(3)]
+        landed = [{"id": "k0", "outcome": "landed", "flight": "oak/t10"},
+                  {"id": "k1", "outcome": "landed", "flight": "oak/t11"}]
+        again = [*[dict(r, **o) for r, o in zip(sent, landed)], dict(sent[2], outcome="not-landed"),
+                 {"id": "k3", "name": name, "outcome": "pending"}]
+        start = clock.t
+        seen = turn(sc, clock, run, [
+            (0.0, {"send": [dict(r) for r in sent]}),
+            (1.2, {"send": [*landed, {"id": "k2", "outcome": "failed"}]}),
+            (1.2, {"flights": roster([0, 1, 10, 11])}),
+            (at, {"send": again}),  # After the burst: Rook sends the turn's list again with the new call.
+            (at + 0.5, {"send": [{"id": "k3", "outcome": "landed", "flight": "oak/t12"}]}),
+            (at + 0.5, {"flights": roster([0, 1, 10, 11, 12])}),
+        ], at + 3.6)
+        assert len(seen["fires"]) == 1 and len(seen["waves"]) == 1, (at, "the loop burst again", seen)
+        assert at > 5 or len(seen["forms"]) == 1, (at, "the genesis form started again", seen)
+        assert not seen["thrown"], (at, "a launch thrown into its own planet")
+        flock = sc.flights.flock
+        for tid in ("oak/t10", "oak/t11", "oak/t12"):
+            b = flock.bodies[tid]
+            assert b.bang_at is not None and clock.t > b.bang_at + fm.BANG and b.last is not None, (at, tid)
+        assert flock.bodies["oak/t12"].bang_at < start + at + 1.5, (at, "the late planet waited for a wave")
+    feed(sc, {"state": "ready"}, clock.t)  # A new turn bursts again.
+    run(0.5)
+    feed(sc, {"state": "thinking", "activity": "t3_thread_launch"}, clock.t)
+    run(0.5)
+    seen = turn(sc, clock, run, [(0.0, {"send": [{"id": "k4", "name": NAMES[14], "outcome": "pending"}]})], 3.0)
+    assert len(seen["fires"]) == 1 and len(sc.flights.flock.shocks) == 2, ("a new turn's big bang", seen)
+    sc, clock, run = live(ids=(0, 1))  # A comet to a planet in flight, then a launch in the same turn.
+    feed(sc, {"state": "thinking", "activity": "t3_thread_send"}, clock.t)
+    run(0.5)
+    comet = {"id": "k0", "name": NAMES[0], "flight": "oak/t0", "outcome": "pending"}
+    seen = turn(sc, clock, run, [
+        (0.0, {"send": [dict(comet)]}),
+        (3.0, {"send": [dict(comet, outcome="landed"), {"id": "k5", "name": NAMES[15], "outcome": "pending"}]}),
+        (3.5, {"send": [{"id": "k5", "outcome": "landed", "flight": "oak/t15"}]}),
+        (3.5, {"flights": roster([0, 1, 15])}),
+    ], 6.5)
+    assert "oak/t0" in seen["thrown"] and len(seen["fires"]) == len(seen["waves"]) == 1, ("the comet, one bang", seen)
+    assert sc.flights.flock.bodies["oak/t15"].bang_at is not None, "the launch's planet bangs"
 
 
 def check_list_edges():
@@ -1958,11 +2072,12 @@ CASES = (check_pulses, check_form_shimmer, check_ask_and_land, check_bodies, che
          check_stage_foot, check_window_height, check_grow_bounded, check_name_cut, check_land_again,
          check_give_way_hover, check_small_words, check_room_change_height, check_wide_words, check_theme_wraps,
          check_hover_survey, check_balanced_wrap, check_bounded, check_reused_ids, check_name_cache, check_long_name,
-         check_answers, check_list_edges, check_strand_birth, check_launch_ten, check_crescent_wrap)
+         check_answers, check_list_edges, check_strand_birth, check_wake_send, check_launch_ten, check_launch_retry,
+         check_crescent_wrap)
 CASES_APART = {"check_faults", "check_early_landing", "check_landed_lines", "check_landed_stacks", "check_stage_foot",
                "check_window_height", "check_grow_bounded", "check_name_cut", "check_land_again", "check_small_words",
                "check_wide_words", "check_balanced_wrap", "check_bounded", "check_long_name", "check_list_edges",
-               "check_strand_birth", "check_launch_ten"}
+               "check_strand_birth", "check_wake_send", "check_launch_ten", "check_launch_retry"}
 
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if a not in ("--light", "--2x")]

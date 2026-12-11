@@ -118,6 +118,7 @@ const RookFlights = (() => {
       phase: 0, traceA: 0, spread: 1, quiet: 0,
       ripples: [], shocks: [], throws: [], beams: [], fan: null, drawable: false, visible: false,
       heldIds: [],  // The sends held as launches (see send): ids are per call, so the last 64 cover a turn.
+      turnFire: null,  // When this thinking turn's one genesis wave fires (see send), or null.
     };
 
     const visible = () => fl.give * fl.out > 0.001;
@@ -163,8 +164,8 @@ const RookFlights = (() => {
             if (outcome !== row.outcome) {
               row.outcome = outcome;
               fl.fan.settledAt = now;
-              // A launch that failed or settled unknown has no planet: it is no longer held for one.
-              if ((outcome === "not-landed" || outcome === "unknown") && row.held && !row.flight) {
+              // A held send that failed, or a launch that settled unknown, has no planet: it is no longer held for one.
+              if (row.held && (outcome === "not-landed" || (outcome === "unknown" && !row.flight))) {
                 row.familiar = row.held = false;
               }
             }
@@ -183,13 +184,16 @@ const RookFlights = (() => {
           familiar: false, held: false, thrown: false,
         })),
       };
-      // Whether this send starts a thread: a row with no planet in flight behind it.
-      fl.fan.born = fl.fan.rows.some((r) => !r.flight || !bodies.has(r.flight) || bodies.get(r.flight).finishAt !== null);
-      if (fl.drawable) {  // A launch (no thread yet) shows as its planet's birth alone.
-        // Rook sends the turn's whole list again as each call streams in: a launch held before stays held once its
-        // thread is known, so it is never thrown into its own new planet as a send.
+      // Whether a row starts a thread: no planet in flight behind it (a launch, or a send that wakes a thread).
+      const starts = (r) => !r.flight || !bodies.has(r.flight) || bodies.get(r.flight).finishAt !== null;
+      // One wave a turn: a send after this turn's wave fired brings its planets in at their seats, with no new wave.
+      fl.fan.born = !(fl.turnFire !== null && now >= fl.turnFire) && fl.fan.rows.some(starts);
+      if (fl.fan.born) fl.turnFire = fl.fan.t0 + fl.fan.lead;
+      if (fl.drawable) {  // A row that starts a thread shows as its planet's birth alone.
+        // Rook sends the turn's whole list again as each call streams in: a send held before stays held once its
+        // planet is in, so it is never thrown into its own new planet as a send.
         for (const r of fl.fan.rows) {
-          if ((!r.flight || fl.heldIds.includes(r.id)) && r.outcome !== "not-landed" && r.outcome !== "unknown") {
+          if ((starts(r) || fl.heldIds.includes(r.id)) && r.outcome !== "not-landed" && r.outcome !== "unknown") {
             r.familiar = r.held = true;
             if (!fl.heldIds.includes(r.id)) fl.heldIds = [...fl.heldIds, r.id].slice(-64);
           }
@@ -814,6 +818,7 @@ const RookFlights = (() => {
       fl.last = now;
       fl.drawable = Boolean(ctx.drawable) && fl.view !== "off";
       if (fl.fan && !ctx.thinking && fl.fan.leftAt === null) fl.fan.leftAt = now;
+      if (!ctx.thinking) fl.turnFire = null;  // A new turn gets its own wave.
       const hovered = fl.hoverOn || now < fl.hoverUntil;
       const fan = fanAtLoop(now);
       const want = fan ? ORRERY : CRESCENT;
