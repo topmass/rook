@@ -99,7 +99,7 @@ body.pack-mode #dust {
 #flights > .name[data-hue="3"] { color: rgb(252 194 153); }
 
 @media (prefers-color-scheme: light) {
-  #flights > .name[data-hue="1"] { color: rgb(51 66 87); }
+  #flights > .name[data-hue="1"] { color: rgb(46 69 102); }
   #flights > .name[data-hue="2"] { color: rgb(26 64 158); }
   #flights > .name[data-hue="3"] { color: rgb(117 56 31); }
 }
