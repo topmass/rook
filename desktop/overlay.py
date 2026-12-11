@@ -5448,7 +5448,7 @@ class FlightsState:
                 and scene.dispatch is not None and self._fan_at_loop(scene, now) else None)
         if any(s > now and s != fire for s in self.flock.shocks):
             self.flock.shocks = [s for s in self.flock.shocks if s <= now or s == fire]
-        if fire is not None:
+        if fire is not None and fire > now:  # One already past is a spent burst's (a riding send's after the turn).
             self.flock.shock(fire)  # The loop bursts for a new thread: its wave runs out.
 
     def _throw(self, scene, now):
@@ -5477,9 +5477,9 @@ class FlightsState:
     def _fan_at_loop(scene, now):
         """A send fan holds the flights, so a flight may be born from its strand: only when flights can draw, on the
         companion stage where it shows at the resting loop's height, and on the main overlay always, its orbit coming
-        round the presence."""
+        round the presence. Not while the orrery spirals in after its fan (Scene._infold): the fan has ended."""
         return (not scene.dark and scene.view is None and scene.spring_gl and not scene.flights_panel
-                and scene.dispatch_active(now) and (
+                and scene.dispatch_active(now) and (scene.dispatch.active(now) or scene._banging(now)) and (
                     not scene.flights_staged or abs(scene.dispatch_y_offset() - scene.rest_y_offset()) < 1.0))
 
     def _finish(self, fid, now, scene):
@@ -5572,7 +5572,8 @@ class FlightsState:
         # never blink with a state, but gives way to a diagram or a card's frame. Elsewhere flights give way to every
         # form but the resting loop and a send fan.
         give = not scene.dark and scene.view is None and scene.spring_gl and not scene.flights_panel and (
-            (self.staged and scene.form not in ("render", "frame")) or resting or self._fan_at_loop(scene, now))
+            (self.staged and scene.form not in ("render", "frame")) or resting or self._fan_at_loop(scene, now)
+            or scene._infold())  # The orrery spirals in after its send, not faded in place.
         if not self.flock.bodies and not (self.staged and self.flock.landed):
             out = give = False  # Nothing in flight (or landed, on the stage): nothing grows, the canvas keeps its size.
         if not give or fan or scene.flights_hidden:  # A send's orbit takes no pointer: its names have given way.
@@ -5582,10 +5583,15 @@ class FlightsState:
         def ease(p, on, up, down):
             return min(1.0, p + dt / up) if on else max(0.0, p - dt / down)
 
-        self.out_p = ease(self.out_p, out, DISPATCH_TRAVEL, DISPATCH_OUT)
+        orrery = self.flock.stage is familiars.ORRERY and not staged
+        self.out_p = ease(self.out_p, out, DISPATCH_TRAVEL, familiars.INFOLD if orrery else DISPATCH_OUT)
         self.give_p = ease(self.give_p, give, REST_IN, REST_OUT)
         self.out, self.give = _smooth(self.out_p), _smooth(self.give_p)
-        self.fan_k += ((1.0 if fan else 0.0) - self.fan_k) * (1.0 - math.exp(-dt / 0.25))
+        # Closing, until it has closed or opened again: a send's orrery that opens again as it spirals in comes back
+        # out the way it went (see familiars.fold), and its names stay hushed.
+        self.flock.closing = 0.0 < self.out and (not out or self.flock.closing and self.out < 1.0)
+        held = fan or orrery and self.flock.closing
+        self.fan_k += ((1.0 if held else 0.0) - self.fan_k) * (1.0 - math.exp(-dt / 0.25))
         self._ride(scene, now, dt, fan)
         self.flock.open_k, self.flock.hush = self.out, self.fan_k
         self._wave(scene, now)
@@ -5692,6 +5698,7 @@ class FlightsState:
         if seen <= 0.004:
             return self.spots
         flock, grow = self.flock, self.flock.stage.name_scale
+        infold = familiars.infold_scale(flock)  # A newborn's name draws in with the orrery as it fades.
         self.edge = flock.stage.box[0] - FLIGHT_MARGIN if flock.stage.box else None
         small = grow * familiars.LANDED_SCALE  # Landed lines are lettered smaller, so many fit (the model seats them).
         names = flock.names(now)
@@ -5707,6 +5714,8 @@ class FlightsState:
                     left = self.corner(geo, x, top, anchor)[0] + geo[0][0]
                     if left < -self.edge:  # Wider than the stage: it starts at the margin, and its tail fades (tail).
                         x, t_r = x - self.edge - left, -1.0
+                if infold < 1.0:
+                    x, top = x * infold, flock.loop_y + (top - flock.loop_y) * infold
                 spot = (text, x, top, a * fade, t_r, anchor, grow, kind, cut)
                 band = self.band
                 if kind == "name" and self.staged and band and familiars._gap(self.box(spot), band) < 0.0:
@@ -5925,7 +5934,7 @@ class Scene:
                 self.state != "thinking" and self.dispatch.cut is None and not self.dispatch.leaving(t)):
             self.dispatch = None
             return False
-        if not self.dispatch.active(t) and not self._banging(t):
+        if not self.dispatch.active(t) and not self._banging(t) and not self._infold():
             self.dispatch = None
             return False
         return True
@@ -5937,6 +5946,13 @@ class Scene:
         return fl is not None and fl.flock is not None and fl.visible() and any(
             b.bang_at is not None and b.finish_at is None and t < b.bang_at + familiars.BANG
             for b in fl.flock.bodies.values())
+
+    def _infold(self):
+        """The orrery spirals into the send's gathered form after its fan (familiars.fold): the form holds where it is
+        until the orrery has gone. Only then does the turn's next form start, or the presence rise to its rest."""
+        fl = self.flights
+        return fl is not None and not fl.staged and fl.flock is not None and fl.flock.stage is familiars.ORRERY and (
+            fl.visible())
 
     def send_clock(self, now):
         """For the send forms: when the first strand leaves its port, and how far the form has gathered into its

@@ -20,6 +20,7 @@ const RookFlights = (() => {
   const easeOut = (p) => 1 - (1 - clamp01(p)) ** 3;
 
   // desktop/familiars.py, by the same names.
+  const ORRERY_SPIN = 0.09, SPIN_EASE = 0.7, INFOLD_SCALE = 0.2, INFOLD = 2.0;
   const ORBIT = 0.052, GLIDE = 1.8, CONDENSE = 1.6, THIN = 1.0, NAME_OUT = 0.25, NAME_GAP = 8;
   const SYSTEM = 2.67, SYSTEM_TALL = 1.92, BARE = 1.95, BARE_TALL = 1.45;
   const EDGE_U = 0.035, HOVER_LIFT = 0.16, HOVER_DIM = 0.45, NAME_LIGHT = 0.75, NAME_MID = 0.85;
@@ -115,6 +116,7 @@ const RookFlights = (() => {
       view: "hover", stage: CRESCENT, known: new Map(), last: null,
       hoverOn: false, hoverUntil: -Infinity, hovered: null, hoverK: 0, hoverA: 0,
       outP: 0, giveP: 0, out: 0, give: 0, fanK: 0, drop: 0, dropVel: 0,
+      closing: false, spin: 0, spinV: 0,  // The view closes; the orrery's pace and its rate (see stepBodies).
       phase: 0, traceA: 0, spread: 1, quiet: 0,
       ripples: [], shocks: [], throws: [], beams: [], fan: null, drawable: false, visible: false,
       heldIds: [],  // The sends held as launches (see send): ids are per call, so the last 64 cover a turn.
@@ -358,6 +360,7 @@ const RookFlights = (() => {
     // The stage changed while hidden: the same flights, seated afresh, with no births.
     function rebuild(stage, now = fl.last ?? 0) {
       fl.stage = stage;
+      fl.spin = fl.spinV = 0;  // A new orrery starts at rest.
       let gone = false;
       for (const b of [...bodies.values()]) {
         if (b.finishAt !== null) {
@@ -551,9 +554,12 @@ const RookFlights = (() => {
       }
     }
 
+    // The orrery's size as it spirals in after its send (familiars.infold_scale), 1 otherwise.
+    const infoldScale = () => (fl.stage === ORRERY && fl.closing ? INFOLD_SCALE + (1 - INFOLD_SCALE) * fl.out : 1);
+
     function trace(now) {
       const st = fl.stage, unfurl = st === CRESCENT;
-      const grow = unfurl ? 1 : 0.25 + 0.75 * easeOut(fl.out);
+      const grow = unfurl || (st === ORRERY && fl.closing) ? 1 : 0.25 + 0.75 * easeOut(fl.out);
       const drawn = 0.56 * easeOut(fl.out);
       const hit = fl.shocks.length ? shockLift(now) : 0;
       for (let i = 0; i < TRACE; i++) {
@@ -587,7 +593,7 @@ const RookFlights = (() => {
     function waves(now) {
       const st = fl.stage;
       const live = fl.shocks.filter((s) => now - s >= 0 && now - s < WAVE_TRAVEL + 0.12);
-      const opening = st === ORRERY && fl.out > 0 && fl.out < 1;
+      const opening = st === ORRERY && fl.out > 0 && fl.out < 1 && !fl.closing;  // It spirals in with no ripple.
       if (!live.length && !opening) return;
       const ring = (s, light, band) => {
         for (let i = 0; i < WAVE_GRAINS; i++) {
@@ -663,10 +669,10 @@ const RookFlights = (() => {
 
     // fold: the view opening (k rises to 1) and closing: each planet condenses at its seat. On the crescent each forms
     // once the unfurling line has reached it, over nearly half the open; on the orrery after the wave, left to right.
-    // A planet in its big bang forms by the bang: the opening only lights it.
+    // A planet in its big bang forms by the bang: the opening only lights it. The orrery closes as a whole (see draw).
     function fold(b, from, x, y, size, now) {
       const k = fl.out;
-      if (k >= 1) return;
+      if (k >= 1 || (fl.stage === ORRERY && fl.closing)) return;
       if (b.bangAt !== null && now - b.bangAt < BANG) {
         for (let j = from; j < n; j++) rows[j * 6 + 2] *= k;
         return;
@@ -684,7 +690,16 @@ const RookFlights = (() => {
       fl.hoverK += ((lifts ? 1 : 0) - fl.hoverK) * (1 - exp(-dt / 0.3));
       fl.hoverA += max(-dt / 0.25, min(dt / 0.25, (lifts ? 1 : 0) - fl.hoverA));
       const pace = 1 - fl.hoverK;  // The orbit eases to a stop under the pointer, and on again after.
-      fl.phase += ORBIT * pace * dt;
+      let orbit = ORBIT * pace;
+      if (fl.stage === ORRERY) {  // Still while a wave runs out; on as it meets the line; faster as it draws in.
+        const want = fl.shocks.some((s) => now < s + WAVE_TRAVEL) ? 0 : 1 / infoldScale(), w = 1 / SPIN_EASE;
+        for (let s = 0; s < 2; s++) {
+          fl.spinV += (w * w * (want - fl.spin) - 2 * w * fl.spinV) * dt / 2;
+          fl.spin += fl.spinV * dt / 2;
+        }
+        orbit = ORRERY_SPIN * fl.spin * pace;
+      }
+      fl.phase += orbit * dt;
       const live = [...bodies.values()].filter((b) => b.finishAt === null);
       fl.traceA = clamp01(fl.traceA + (live.length ? dt : -dt) / 0.8);
       const asking = live.some((b) => b.askingAt !== null && b.answeredAt === null);
@@ -703,9 +718,8 @@ const RookFlights = (() => {
         b.phase += dt * b.look.rhythm * b.rate;
         b.moonT += dt * b.rate;  // Its moons hold while it asks, as its spin does.
         b.liftK += ((fl.hovered === b.id ? 1 : 0) - b.liftK) * (1 - exp(-dt / 0.22));
-        const orbit = ORBIT * pace * dt;
-        b.seat += orbit;
-        b.seatFrom += orbit;
+        b.seat += orbit * dt;
+        b.seatFrom += orbit * dt;
         const gliding = now < b.seatAt + GLIDE;
         b.theta = b.seatFrom + (b.seat - b.seatFrom) * smoother((now - b.seatAt) / GLIDE);
         at(fl.stage, b.theta, b.spread, p3);
@@ -782,6 +796,14 @@ const RookFlights = (() => {
         comet(x0, y0, (x0 + lx) / 2 - uy * bow, (y0 + ly) / 2 + ux * bow, lx, ly, t, flight);
       }
       waves(now);
+      if (fl.stage === ORRERY && fl.closing) {  // The whole system draws in toward the loop as it turns, and fades.
+        const s = infoldScale(), light = smooth(fl.out / 0.6);
+        for (let j = 0; j < n; j++) {
+          rows[j * 6] *= s;
+          rows[j * 6 + 1] *= s;
+          rows[j * 6 + 2] *= light;
+        }
+      }
       if (fl.give < 1) for (let j = 0; j < n; j++) rows[j * 6 + 2] *= fl.give;
     }
 
@@ -791,9 +813,10 @@ const RookFlights = (() => {
       labels.length = 0;
       const seen = fl.give * smooth((fl.out - 0.7) / 0.3);
       if (seen <= 0.004) return;
+      const s = infoldScale();  // A newborn's name draws in with the orrery as it fades.
       for (const b of bodies.values()) {
         if (!b.last) continue;
-        const [x, y, z] = b.last;
+        const [x0, y, z] = b.last, x = x0 * s;
         let a = (NAME_MID - 0.15 + 0.3 * (0.5 + 0.5 * z)) * b.nameA;
         a *= NAME_LIGHT + (1 - NAME_LIGHT) * (fl.hovered === b.id ? fl.hoverA : 0);
         a *= whole(fl.stage, b.theta) * (fl.hovered !== b.id ? 1 - HOVER_DIM * fl.hoverK : 1);
@@ -801,7 +824,7 @@ const RookFlights = (() => {
         a *= max(1 - fl.fanK, fresh);
         if (fl.stage === ORRERY && fl.hovered !== b.id) a *= max(smooth((z + 0.25) / 0.4), fresh * (1 - b.behind));
         if (b.finishAt !== null) a *= 1 - smooth((now - b.finishAt) / 0.6);
-        const top = y + b.low + NAME_GAP;
+        const top = (y + b.low + NAME_GAP) * s;
         if (a * seen > 0.004) labels.push({ id: b.id, kind: "name", text: b.name, x, y: top + LOOP_Y, a: a * seen });
         if (fl.hovered === b.id && fl.hoverA > 0.004) {
           const detail = [b.model, b.doing].filter(Boolean).join(" · ");
@@ -821,28 +844,34 @@ const RookFlights = (() => {
       if (!ctx.thinking) fl.turnFire = null;  // A new turn gets its own wave.
       const hovered = fl.hoverOn || now < fl.hoverUntil;
       const fan = fanAtLoop(now);
+      // After its send the orrery spirals into the presence (see draw): the presence stays down, and the orrery
+      // shows, until it has gone (Scene._infold).
+      const infold = !fan && fl.stage === ORRERY && fl.visible;
       const want = fan ? ORRERY : CRESCENT;
       let out = (hovered || fan || fl.view === "always") && want === fl.stage;
-      let give = fl.drawable && ((ctx.resting && !fanActive(now)) || fan);
+      let give = fl.drawable && ((ctx.resting && !fanActive(now)) || fan || infold);
       if (!bodies.size) out = give = false;  // Nothing in flight: nothing opens.
       if (!give || fan) {  // A send's orbit takes no pointer.
         fl.hoverOn = false;
         fl.hoverUntil = -Infinity;
         fl.hovered = null;
       }
-      fl.outP = out ? min(1, fl.outP + dt / DISPATCH_TRAVEL) : max(0, fl.outP - dt / DISPATCH_OUT);
+      fl.outP = out ? min(1, fl.outP + dt / DISPATCH_TRAVEL)
+        : max(0, fl.outP - dt / (fl.stage === ORRERY ? INFOLD : DISPATCH_OUT));
       fl.giveP = give ? min(1, fl.giveP + dt / REST_IN) : max(0, fl.giveP - dt / REST_OUT);
       fl.out = smooth(fl.outP);
       fl.give = smooth(fl.giveP);
-      fl.fanK += ((fan ? 1 : 0) - fl.fanK) * (1 - exp(-dt / 0.25));
+      // Closing, until it has closed or opened again: an orrery that opens again as it spirals in comes back out.
+      fl.closing = fl.out > 0 && (!out || (fl.closing && fl.out < 1));
+      fl.fanK += ((fan || (fl.stage === ORRERY && fl.closing) ? 1 : 0) - fl.fanK) * (1 - exp(-dt / 0.25));
       // The presence drops for a send's orrery on the grains' own mean spring (FlightsState._ride), and rises after.
       const w = 8.75 * 1.08;
       for (let s = 0; s < 4; s++) {
         const h = dt / 4;
-        fl.dropVel += (w * w * ((fan ? DROP : 0) - fl.drop) - 1.18 * w * fl.dropVel) * h;
+        fl.dropVel += (w * w * ((fan || infold ? DROP : 0) - fl.drop) - 1.18 * w * fl.dropVel) * h;
         fl.drop += fl.dropVel * h;
       }
-      if (abs(fl.drop) < 0.01 && abs(fl.dropVel) < 0.01 && !fan) fl.drop = fl.dropVel = 0;
+      if (abs(fl.drop) < 0.01 && abs(fl.dropVel) < 0.01 && !fan && !infold) fl.drop = fl.dropVel = 0;
       wave(now);
       throwSends(now);
       if (want !== fl.stage && !visible()) rebuild(want, now);

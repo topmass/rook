@@ -1183,6 +1183,61 @@ def check_crescent_wrap():
         assert abs(last - (1.0 if step > 0 else 0.0)) < 1e-9, (u0, last)
 
 
+def check_orrery_spiral():
+    """A big bang on the orrery, then its send ending while Rook thinks on and while the turn ends. The ring holds
+    still while the wave runs out, and starts to turn from rest as the wave meets it, its pace easing up with no jump.
+    When the fan ends the orrery is not faded in place: it keeps turning, faster, as it draws in toward the presence
+    and fades, a newborn's name drawing in with it, while the send's form holds where it is and the flights' anchor
+    holds still. Only once it has gone does the next form start: the resting loop then rises."""
+    for end in (None, "ready"):
+        sc, clock, run = live(ids=(0, 1))
+        fl = sc.flights
+        feed(sc, {"state": "thinking", "activity": "t3_thread_launch"}, clock.t)
+        run(0.5)
+        feed(sc, {"send": [{"id": f"k{i}", "name": NAMES[10 + i], "outcome": "pending"} for i in range(3)]}, clock.t)
+        run(1.2)
+        feed(sc, {"send": [{"id": f"k{i}", "outcome": "landed", "flight": f"oak/t1{i}"} for i in range(3)]}, clock.t)
+        feed(sc, {"flights": roster([0, 1, 10, 11, 12])}, clock.t)
+        if end:
+            run(1.8)
+            feed(sc, {"state": end}, clock.t)
+        flock, spin, seats, hit, closing = fl.flock, 0.0, None, None, None
+        assert flock.stage is fm.ORRERY and flock.shocks, (end, "the orrery opens on a big bang")
+        while fl.visible() and clock.t < 20.0:
+            run(1 / FPS)
+            now, turn = clock.t, flock.trace_phase  # How far the whole ring has turned.
+            assert closing or abs(flock.spin - spin) < 0.02, (end, now, "the pace eased, with no jump", flock.spin)
+            if any(now < s + fm.WAVE_TRAVEL for s in flock.shocks):
+                assert flock.spin < 1e-3 and (seats is None or turn == seats), (end, now, "still")
+            elif hit is None:
+                hit = now
+                assert flock.spin < 0.01, (end, now, "it starts to turn from rest", flock.spin)
+            if flock.closing and closing is None:
+                assert hit is not None and flock.spin > 0.6, (end, now, "it turns before it closes", flock.spin)
+                closing = {"form": sc.form, "y": fl.y_anchor, "seen": []}
+            if closing is not None and fl.visible():
+                rows = fl.gl_rows(now, 0.0)
+                lit = [i for i in range(0, len(rows), 11) if rows[i + 2] > 1e-3]
+                closing["seen"].append((max((abs(rows[i]) for i in lit), default=0.0), sum(rows[i + 2] for i in lit)))
+                assert flock.closing and fl.give == 1.0 and sc.dispatch is not None and sc.form == closing["form"], (
+                    end, now, "the orrery spirals in, not cut in place, the send's form held")
+                assert fl.y_anchor == closing["y"], (end, now, "the anchor holds")
+                ring = fm.ORRERY.rx * fm.infold_scale(flock)
+                assert fl.out > 0.7 or not fl.spots, (end, now, "a newborn's name fades as it draws in")
+                assert all(abs(spot[1]) < ring for spot in fl.spots), (end, now, "and draws in with it")
+                assert sc.dispatch_y_offset() == 0.0, (end, now, "Rook holds at the send's place")
+                assert turn > seats, (end, now, "it keeps turning as it draws in")
+            seats, spin = turn, flock.spin
+        seen = closing and closing["seen"]
+        assert seen and 1.5 < len(seen) / FPS < 2.5, (end, "it spirals in over about familiars.INFOLD s")
+        assert all(r1 <= r0 + 1.0 for (r0, _), (r1, _) in zip(seen, seen[1:])), (end, "it draws in, never out")
+        assert seen[-1][0] < 0.3 * seen[0][0] and seen[-1][1] < 0.05 * seen[0][1], (end, "drawn in and faded", seen[-1])
+        assert all(a0 - a1 < 0.12 * seen[0][1] for (_, a0), (_, a1) in zip(seen, seen[1:])), (end, "a smooth fade")
+        run(1 / FPS)  # Gone: the turn's next form starts; the resting loop's rises to its rest, well above.
+        assert sc.form not in ov.devs_pack.SEND_FORMS and (end is None or sc.form == "loop"), (end, sc.form)
+        assert end is None or sc.dispatch is None and sc.rest_y_offset() < -50.0, (end, "the loop rises after")
+
+
 def check_landed_lines():
     """On the stage six landed flights give six lines; one leaving the feed takes exactly its line; a renamed one
     keeps one line, with its new name."""
@@ -2073,7 +2128,7 @@ CASES = (check_pulses, check_form_shimmer, check_ask_and_land, check_bodies, che
          check_give_way_hover, check_small_words, check_room_change_height, check_wide_words, check_theme_wraps,
          check_hover_survey, check_balanced_wrap, check_bounded, check_reused_ids, check_name_cache, check_long_name,
          check_answers, check_list_edges, check_strand_birth, check_wake_send, check_launch_ten, check_launch_retry,
-         check_crescent_wrap)
+         check_crescent_wrap, check_orrery_spiral)
 CASES_APART = {"check_faults", "check_early_landing", "check_landed_lines", "check_landed_stacks", "check_stage_foot",
                "check_window_height", "check_grow_bounded", "check_name_cut", "check_land_again", "check_small_words",
                "check_wide_words", "check_balanced_wrap", "check_bounded", "check_long_name", "check_list_edges",
