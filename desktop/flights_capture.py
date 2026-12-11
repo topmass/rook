@@ -1040,6 +1040,32 @@ def check_bounded():
     assert not hasattr(flock, "tick_ms")
 
 
+def check_crescent_wrap():
+    """A planet coming round the crescent's left end fades in whole: every grain of it and its moons in place, all lit
+    by one factor rising smoothly from 0 to 1, never pieced together grain by grain."""
+    flock = fm.Familiars(fm.CRESCENT)
+    flock.add("a", "A", "bell", 0.0)
+    flock.spawn("a", "a1", 0.0)
+    for k in range(90):
+        flock.step(k / FPS)
+        flock.rows(k / FPS)
+    b, now, last = flock.bodies["a"], 1.5, 0.0
+    for k in range(41):
+        b.theta = fm.TAU * (2.0 * fm.EDGE_U * k / 40 - 0.5)  # Across the left end and on into the whole arc.
+        chunks, used = flock._body_rows(b, now), dict(flock.pool.used)
+        assert len(chunks) == 2, "its moon draws beside it"
+        rows, f = flock.rows(now), []
+        for slot, data in chunks:
+            for j, i in enumerate(grains(slot, used)):
+                assert rows[11 * i:11 * i + 2] == data[11 * j:11 * j + 2], "every grain holds its place on the way in"
+                if data[11 * j + 2] > 1e-4:
+                    f.append(rows[11 * i + 2] / data[11 * j + 2])
+        assert max(f) - min(f) < 1e-9, ("one fade for every grain and moon", k)
+        assert last - 1e-9 <= f[0] <= last + 0.12, ("it fades in smoothly, with no pop", k, last, f[0])
+        last = f[0]
+    assert last == 1.0 and fm.whole(fm.CRESCENT, b.theta) == 1.0
+
+
 def check_landed_lines():
     """On the stage six landed flights give six lines; one leaving the feed takes exactly its line; a renamed one
     keeps one line, with its new name."""
@@ -1929,7 +1955,7 @@ CASES = (check_pulses, check_form_shimmer, check_ask_and_land, check_bodies, che
          check_stage_foot, check_window_height, check_grow_bounded, check_name_cut, check_land_again,
          check_give_way_hover, check_small_words, check_room_change_height, check_wide_words, check_theme_wraps,
          check_hover_survey, check_balanced_wrap, check_bounded, check_reused_ids, check_name_cache, check_long_name,
-         check_answers, check_list_edges, check_strand_birth, check_launch_ten)
+         check_answers, check_list_edges, check_strand_birth, check_launch_ten, check_crescent_wrap)
 CASES_APART = {"check_faults", "check_early_landing", "check_landed_lines", "check_landed_stacks", "check_stage_foot",
                "check_window_height", "check_grow_bounded", "check_name_cut", "check_land_again", "check_small_words",
                "check_wide_words", "check_balanced_wrap", "check_bounded", "check_long_name", "check_list_edges",

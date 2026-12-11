@@ -2126,6 +2126,8 @@ class Familiars:
             got = self._body_rows(b, now)
             e = whole(self.stage, b.theta)
             dim = 1.0 - HOVER_DIM * self.hover_k if self.hovered != b.tid else 1.0
+            if e < 1.0 and arc_u(b.theta) < 0.5:  # Coming round the left end it fades in whole, never pieced together;
+                e, dim = 1.0, dim * e ** 2.2  # it dissolves into dust only as it leaves at the right.
             if (e < 1.0 or dim < 1.0) and b.last is not None:
                 got = [(slot, _dissolve(data, b.last[0], b.last[1], e, dim)) for slot, data in got]
             chunks += got
