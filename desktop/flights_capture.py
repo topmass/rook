@@ -1357,6 +1357,7 @@ def check_orrery_spiral():
 def check_landed_lines():
     """On the stage six landed flights give six lines; one leaving the feed takes exactly its line; a renamed one
     keeps one line, with its new name."""
+    assert [fm._duration(t) for t in (59, 60, 3599, 3600, 3900)] == ["<1m", "1m", "59m", "1h", "1h 05m"]
     six = tuple(range(10, 16))
     sc, clock, run = live((0, 1), staged=True)
     feed(sc, {"flights": roster([0, 1], landed=six)}, clock.t)
@@ -1880,8 +1881,8 @@ def check_hover_survey():
 
 
 def check_theme_wraps():
-    """A body named "PR 42 API" with a mixed-case doing text, hovered in the dark theme (which letters labels in
-    capitals), then turned light through Overlay._set_theme: on both surfaces its detail is a fresh wrap in the new
+    """A body named "PR 42 API" with a mixed-case doing text, hovered with a pack that uses capitals,
+    then turned light through Overlay._set_theme: on both surfaces its detail is a fresh wrap in the new
     lettering, never the old one's kept wraps."""
     area = types.SimpleNamespace(queue_draw=lambda: None)
     stub = types.SimpleNamespace(_caption_key=None, area=area, caption_area=area, _theme_shown="dark",
@@ -1889,7 +1890,9 @@ def check_theme_wraps():
     words = "Installer suites from a tagless clone and the parity gate against main pass".split()
     for staged in (False, True):
         sc, clock, run = live(ids=(), staged=staged)
-        assert ov._cased("a", "label") == "A", "the dark theme letters labels in capitals"
+        assert ov._cased("Astra · <1m", "label") == "Astra · <1m"
+        ov._use_pack_text({"text": {"label": {"case": "upper"}}})
+        assert ov._cased("a", "label") == "A", "the pack letters labels in capitals"
         stub.scene, differ = sc, 0
         for k in range(4, len(words) + 1):  # Some of these take two lines in capitals and one as written.
             fs = [dict(flight(0), name="PR 42 API", doing=" ".join(words[:k])), flight(1), flight(2)]
@@ -1913,6 +1916,7 @@ def check_theme_wraps():
                 differ += [d[0] for d in got] != [d[0] for d in dark]
             finally:
                 ov.Overlay._set_theme(stub, "dark")
+        ov._use_pack_text(sc.pack)
         assert differ, ("some doing text wraps otherwise in the new lettering", staged)
 
 

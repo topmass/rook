@@ -125,7 +125,9 @@
       if (el.dataset.hue !== hue) el.dataset.hue = hue;
       if (el.textContent !== l.text) el.textContent = l.text;
       el.style.opacity = l.a.toFixed(3);
-      el.style.transform = `translate(${l.x.toFixed(1)}px, ${(ANCHOR_TOP + drop + l.y).toFixed(1)}px) translateX(-50%)`;
+      // Keep the full line inside the panel even when the planet reaches the edge.
+      const x = `clamp(8px - 50vw, ${l.x.toFixed(1)}px - 50%, 50vw - 8px - 100%)`;
+      el.style.transform = `translate(${x}, ${(ANCHOR_TOP + drop + l.y).toFixed(1)}px)`;
     }
     const rounded = Math.round(drop);  // The tool label stays under the form as it drops.
     if (rounded !== labelDrop) {
@@ -841,6 +843,7 @@
       if (typeof o.font === "string") {
         document.getElementById("label").dataset.font = state.font = o.font;
         document.getElementById("read-more").dataset.font = o.font;
+        document.getElementById("flights").dataset.font = o.font;
       }
       if (typeof o.state === "string") state.quiet = o.state === "thinking" && o.quiet === true;
       if (typeof o.state === "string") overlayDetails(o);

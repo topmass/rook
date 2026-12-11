@@ -1187,7 +1187,7 @@ HINT_CLEAR, LOOP_CLEAR, EDGE_CLEAR = 16.0, 20.0, 20.0  # The least gap from a se
 NAME_FLOOR = 120.0  # The least room a name has, in px, wherever it sits.
 NAME_FADE = 32.0  # A lone word wider than its room is cut there and fades out over its last this many px.
 NAME_SIZE = 0.85  # API: names letter at this share of the stage's name_scale, so the bodies lead (labels as before).
-NAME_LIGHT = 0.75  # Names show at this share of their brightness, except the hovered body's.
+NAME_LIGHT = 0.90  # Names show at this share of their brightness, except the hovered body's.
 SMALL_WORDS = {"of", "the", "a", "an", "and", "for", "to", "on", "in", "from", "with", "its", "their", "this", "that",
                "at", "by", "or", "is", "as", "into", "through"}  # Never the last word shown.
 NAME_SPACE = 24.0  # The least gap between two names on one row, in px at name scale 1: more than a word space.
@@ -2671,7 +2671,7 @@ class Familiars:
     def landed_parts(self, now):
         """API: (text, x, centre y, alpha, reveal seconds, anchor, cut) per part of the companion stage's landed lines
         (see _landed_layout), in the stage's small caps at LANDED_SCALE, quiet. Each line gives two parts: its name,
-        its ink starting at x ("l"), and then its age ("\u00b7 4 min"), its ink starting at x ("l", in a left stack)
+        its ink starting at x ("l"), and then its age ("\u00b7 4m"), its ink starting at x ("l", in a left stack)
         or ending at x ("r", in a right one), LANDED_SEP after the name. cut: the px of a name's ink that show, the
         last NAME_FADE of them fading out as a cut name's do, or None. An age has its own alpha and is never cut. The
         fold is one part, flush with its stack, never cut."""
@@ -2705,9 +2705,9 @@ class Familiars:
 
     def _fit(self, line):
         """A landed line's measures: its name's width (nw) and its cut, so the name and the widest age a line lives
-        to ("30 min") fit LANDED_WIDE (the age stays whole); and its whole line's width (w), which a new lettering
+        to ("30m") fit LANDED_WIDE (the age stays whole); and its whole line's width (w), which a new lettering
         clears."""
-        age = LANDED_SCALE * max(self.measure_label(_landed_age(60.0 * m)) for m in (20, 28, 30))
+        age = LANDED_SCALE * max(self.measure_label(_landed_age(60.0 * m)) for m in (0, 20, 28, 30))
         line.nw = LANDED_SCALE * self.measure_label(line.name)
         room = LANDED_WIDE - age - LANDED_SEP
         line.cut = room if line.nw > room else None
@@ -2766,7 +2766,7 @@ class Familiars:
         cut = b.shown != b.name or b.cut is not None or b.fit is not None
         top = y + b.low + NAME_GAP + (0.0 if cut else 16.0 * ns)  # A cut name's detail takes its place, whole.
         young = sum(1 for yg in b.young if yg.gone is None)
-        meta = [w for w in (model_label(b.model), _ago(now - b.since, short=True),  # The model line.
+        meta = [w for w in (model_label(b.model), _duration(now - b.since),  # The model line.
                             f"{young} subagent{'' if young == 1 else 's'}" if young else None) if w]
         lx, ly = LOOP_BOX
         others = [(-lx - 16.0, self.loop_y - ly - 16.0, lx + 16.0, self.loop_y + ly + 16.0)]  # The loop, and 16 px.
@@ -3083,17 +3083,17 @@ def model_label(model):
 
 
 def _landed_age(seconds):
-    """A landed line's age: "\u00b7 now" under a minute, else "\u00b7 28 min" (a line lives 30 minutes)."""
-    return "\u00b7 " + (_ago(seconds, short=True) if seconds >= 60 else "now")
+    return "\u00b7 " + _duration(seconds)
 
 
-def _ago(seconds, short=False):
-    """How long ago (or how long), in words: "just now", "4 min ago", "2 h ago"; short drops "ago"."""
-    m = int(seconds // 60)
-    if m < 1:
-        return "under a min" if short else "just now"
-    text = f"{m} min" if m < 90 else f"{int(round(m / 60))} h"
-    return text if short else text + " ago"
+def _duration(seconds):
+    """Elapsed time to the last complete minute."""
+    if seconds < 60:
+        return "<1m"
+    hours, minutes = divmod(int(seconds // 60), 60)
+    if not hours:
+        return f"{minutes}m"
+    return f"{hours}h {minutes:02d}m" if minutes else f"{hours}h"
 
 
 def _holds(room, pitch, ink):

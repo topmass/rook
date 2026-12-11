@@ -21,7 +21,7 @@ const RookFlights = (() => {
   const ORRERY_SPIN = 0.09, SPIN_EASE = 0.7, INFOLD = 2.0;
   const ORBIT = 0.052, GLIDE = 1.8, CONDENSE = 1.6, THIN = 1.0, NAME_OUT = 0.25, NAME_GAP = 8;
   const SYSTEM = 2.67, SYSTEM_TALL = 1.92, BARE = 1.95, BARE_TALL = 1.45;
-  const EDGE_U = 0.035, HOVER_LIFT = 0.16, HOVER_DIM = 0.45, NAME_LIGHT = 0.75, NAME_MID = 0.85;
+  const EDGE_U = 0.035, HOVER_LIFT = 0.16, HOVER_DIM = 0.45, NAME_LIGHT = 0.9, NAME_MID = 0.85;
   const TRACE = 150, TRACE_LIGHT = 0.30, TRACE_BACK = 0.55, SCREEN_GAMMA = 2.2;
   const RIPPLE_TIME = 2.2, RIPPLE_SIGMA = 0.45, RIPPLE_LIFT = 0.6, TRACE_RIPPLE = 2.2;
   const WAVE_FROM = 0.06, WAVE_TRAVEL = 0.75, WAVE_GRAINS = 480, WAVE_LAG = 0.1, WAVE_LIGHT = 1.4, WAVE_GLOW = 0.9;
@@ -280,7 +280,7 @@ const RookFlights = (() => {
       const family = hueOf(f.model, f.agent);
       const b = {
         id: f.id, name: f.name, model: f.model || f.agent || "", doing: f.doing !== f.name ? f.doing : null,
-        hue: family,
+        since: f.since ?? now, hue: family,
         look: look(f.id, family), seat, seatFrom: seat, seatAt: -Infinity, theta: seat, born: now, origin: false,
         bangAt: null, finishAt: null, askingAt: null, answeredAt: null, phase: 0, moonT: 0, rate: 1, ask: 0, liftK: 0,
         // On the line as drawn now, at the others' size.
@@ -336,8 +336,9 @@ const RookFlights = (() => {
       if (b.last) fl.ripples.push([orbitAngle(b.last[0], b.last[1]), b.finishAt + 0.3]);
     }
 
-    function cleanFlights(items) {
+    function cleanFlights(items, now) {
       const out = [], seen = new Set();
+      const wall = Date.now() / 1000;  // Rook sends Unix seconds. The page clock starts when the page loads.
       const text = (v, n = 200) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "");
       for (const f of Array.isArray(items) ? items : []) {
         if (!f || typeof f !== "object" || !["working", "asking", "landed"].includes(f.state)) continue;
@@ -353,6 +354,7 @@ const RookFlights = (() => {
           }
         }
         out.push({ id, name: text(f.name) || "A thread", agent: text(f.agent, 60), model: text(f.model, 60),
+                   since: Number.isFinite(f.since) && f.since > 0 ? now - max(0, wall - f.since) : null,
                    state: f.state, doing: text(f.doing), children: kids });
       }
       return out;
@@ -360,7 +362,7 @@ const RookFlights = (() => {
 
     // A new list from Rook: its differences from the last one become events.
     function apply(items, now) {
-      const flights = cleanFlights(items);
+      const flights = cleanFlights(items, now);
       if (!visible() && fanAtLoop(now) && fl.stage !== ORRERY) rebuild(ORRERY, now);  // A birth bangs on the stage it opens on.
       const shown = visible();
       for (const f of flights) {
@@ -382,6 +384,7 @@ const RookFlights = (() => {
           b.look = look(f.id, family);
         }
         b.doing = f.doing !== f.name ? f.doing : null;
+        b.since = f.since ?? b.since;
         if (f.state === "asking" && (b.askingAt === null || b.answeredAt !== null)) [b.askingAt, b.answeredAt] = [now, null];
         else if (f.state === "working" && b.askingAt !== null && b.answeredAt === null) b.answeredAt = shown ? now : -Infinity;
         const kids = new Set(f.children.map((c) => c.id));
@@ -916,6 +919,14 @@ const RookFlights = (() => {
       if (fl.give < 1) for (let j = 0; j < n; j++) rows[j * 6 + 2] *= fl.give;
     }
 
+    function flightAge(seconds) {
+      const minutes = Math.floor(seconds / 60);
+      if (minutes < 1) return "<1m";
+      if (minutes < 60) return `${minutes}m`;
+      const hours = Math.floor(minutes / 60), rest = minutes % 60;
+      return rest ? `${hours}h ${String(rest).padStart(2, "0")}m` : `${hours}h`;
+    }
+
     // This frame's names under their planets, and the pointed planet's detail line, faded in as the view opens. A
     // send's fan hushes the names, but a newborn shows its own for NEWBORN_NAME s once it has formed.
     function names(now) {
@@ -939,9 +950,9 @@ const RookFlights = (() => {
                         hue: fl.planetColors ? b.hue : 0 });
         }
         if (fl.hovered === b.id && fl.hoverA > 0.004) {
-          const detail = [b.model, b.doing].filter(Boolean).join(" · ");
-          if (detail) labels.push({ id: b.id, kind: "detail", text: detail, x, y: top + 16 + LOOP_Y,
-                                    a: fl.hoverA * seen * (1 - fl.fanK) });
+          const detail = [b.model, flightAge(now - b.since), b.doing].filter(Boolean).join(" · ");
+          labels.push({ id: b.id, kind: "detail", text: detail, x, y: top + 18 + LOOP_Y,
+                        a: fl.hoverA * seen * (1 - fl.fanK) });
         }
       }
     }
