@@ -592,6 +592,7 @@ const RookPresence = (() => {
       if (a <= 0.01) continue;
       const s = 1.6 + 0.5 * extra.rows[k + 3];
       const h = extra.hues?.[j] ?? 0;
+      if (h < -16) continue;  // The 2D fallback draws only the dust.
       if (h <= -1 && Math.floor(-h) <= 3 * (tints.length - 1)) {
         const index = Math.floor(-h) - 1;
         const px = extra.rows[k], py = extra.rows[k + 1];
@@ -701,7 +702,7 @@ const RookPresence = (() => {
   // A layer draws grains of its own with the form's, as the desktop's flights do (phone/flights.js): fn(t, dt) returns
   // { rows, hues, count, offsetY }, rows a Float32Array of count grains (x, y, light, z, vx, vy) about the resting loop's
   // centre (form units: the loop's centre is at (0, REST_Y)), hues each grain's tint (0 gold, k the look's
-  // hues[k - 1], negative for a planet tone) or null, and offsetY how far down the whole presence draws.
+  // hues[k - 1], negative for a planet tone or a globe) or null, and offsetY how far down the whole presence draws.
   function setLayer(fn) {
     layer = fn;
     if (!fn) extra = { rows: null, hues: null, count: 0, offsetY: 0 };
@@ -737,6 +738,8 @@ function DustGL(canvas, look) {
   const sparkCut = Math.round(look.sparkle_fraction * 100);
   // The agent families' tints (phone/flights.js hueOf): a layer grain of hue k draws the look's hues[k - 1].
   const hues = look.hues || [];
+  // A cached form pack may predate the surface shader. Keep its WebGL dust.
+  const world = look.world?.includes("vec4 globe(") ? look.world : "";
   const table = (name, list, empty = 1) => {
     const rows = list.length ? list : Array.from({ length: empty }, () => [0, 0, 0]);
     return `const vec3 ${name}[${rows.length}] = vec3[](${rows.map(v3).join(", ")});`;
@@ -764,6 +767,7 @@ uniform vec2 origin, size_px;
 out vec2 v_uv;
 flat out vec3 v_col;
 flat out float v_shadow;
+flat out vec4 v_world;
 ${HUE_GLSL}
 void main() {
   float b = a2.x;
@@ -771,12 +775,15 @@ void main() {
   float hk = hue > 0 ? fract(a3) : 0.0;
   int planetTone = int(-a3) - 1;
   bool planet = planetTone >= 0 && planetTone < ${3 * hues.length};
+  int family = int(-a3) - 16;
+  bool body = family > 0 && family <= 6;
   int hi = max(hue, 1) - 1;
   float d_val = a0.z;
   uint gid = uint(gl_InstanceID);
   bool is_spark = ((gid * 2654435761u) % 100u) < ${sparkCut}u;
   v_shadow = 0.0;
-  if (d_val <= 0.002 || (spark == 1 && (planet || !is_spark))) {
+  v_world = vec4(0.0);
+  if (d_val <= 0.002 || (spark == 1 && (body || planet || !is_spark))) {
     gl_Position = vec4(-2.0, -2.0, 0.0, 1.0);
     v_uv = vec2(0.0);
     v_col = vec3(0.0);
@@ -790,7 +797,11 @@ void main() {
   vec3 sp_col = mix(tint(${v3(dk.spark_lin)}, HUE_SPARK[hi], hk, HUE_BRIDGE[hi]), ember, err);
   float stretch = 0.0;
   vec2 vdir = vec2(1.0, 0.0);
-  if (planet) {
+  if (body) {
+    v_world = vec4(float(family), a1.y, a1.x, a0.w);
+    rad = fract(-a3) * 64.0 * scale;
+    col = vec3(d_val * intensity);
+  } else if (planet) {
     rad = (1.30 + 0.45 * b) * scale;
     vec3 pigment = light_mode ? HUE_LIGHT[planetTone] : HUE_TONES[planetTone];
     col = mix(pigment, ember, err) * d_val * intensity * 1.15;
@@ -832,7 +843,7 @@ void main() {
     }
   }
   // Layer grains have a rank above the form's 0..1 range. Give them contrast on paper.
-  if (light_mode && a2.z > 1.0 && spark == 0) {
+  if (light_mode && !body && a2.z > 1.0 && spark == 0) {
     rad *= 1.25;
     v_shadow = min(0.72, (planetTone == 2 ? 0.9 : 0.6) * d_val * intensity);
   }
@@ -852,11 +863,21 @@ precision highp int;
 in vec2 v_uv;
 flat in vec3 v_col;
 flat in float v_shadow;
+flat in vec4 v_world;
 uniform int spark;
+uniform bool light_mode;
+${HUE_GLSL}
+${world ? table("GOLD_LIGHT", [look.light.amber_far, look.light.amber_mid, look.light.sparkle_core]
+  .map((rgb) => rgb.map((v) => v ** 2.2))) : ""}
+${world}
 out vec4 result;
 void main() {
   float u2 = dot(v_uv, v_uv);
   if (u2 >= 1.0) discard;
+  if (v_world.x > 0.0) {
+    ${world ? "result = globe(v_uv, v_world, v_col.x, light_mode);" : "discard;"}
+    return;
+  }
   // Keep the soft edge of each layer grain in the buffer's alpha channel.
   float shadow = 0.0;
   if (v_shadow > 0.0) {

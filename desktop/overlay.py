@@ -9920,6 +9920,78 @@ void main() {
 _TIME_WRAP = 40.0 * math.pi  # Seamless common period for twinkle (1.55 -> 31 cycles) and glint (0.90 -> 18 cycles).
 
 
+# The Mac renderer gets the same surface from phone/forms.py. Only one small quad per planet or moon.
+WORLD_GLSL = """
+vec4 globe(vec2 uv, vec4 world, float power, bool light) {
+    float z = sqrt(max(0.0, 1.0 - dot(uv, uv)));
+    vec3 p = vec3(uv, z);
+    float day = smoothstep(-0.38, 0.94, dot(p, vec3(-0.50, -0.60, 0.62)));
+    // Unroll the axial tilt and pitch before longitude. All the dust stays attached through a full turn.
+    float seed = world.y, a = world.z, tilt = world.w;
+    p.xy = mat2(cos(tilt), -sin(tilt), sin(tilt), cos(tilt)) * p.xy;
+    p.yz = mat2(0.917, 0.399, -0.399, 0.917) * p.yz;
+    p.xz = mat2(cos(a), sin(a), -sin(a), cos(a)) * p.xz;
+    vec3 q = p + 0.16 * sin(4.0 * p.yzx + seed + 0.7 * sin(6.0 * p.zxy - seed));
+    q += 0.048 * sin(13.0 * q.zxy + seed);
+    float field = sin(4.7 * q.x + seed) + cos(4.4 * q.z - seed) + sin(5.6 * q.y + q.x);
+    float ridge = sin(14.0 * q.y + 4.0 * q.z + seed + 1.7 * sin(5.0 * q.x));
+
+    // Stagger the grains along each parallel. Fewer grains fit as the parallels narrow at the poles.
+    float lat = asin(clamp(p.y, -1.0, 1.0)) * 7.5 + 0.37 * sin(8.0 * q.x + seed + 0.58 * ridge);
+    float row = floor(lat + 0.5);
+    float count = max(1.0, floor(47.0 * cos(row / 7.5) + 0.5));
+    float u = atan(p.z, p.x) * count / 6.2831853 + 0.618 * row + seed + 0.33 * sin(9.0 * q.z - seed);
+    vec2 cell = vec2(mod(floor(u), count), row);
+    vec3 h = fract(cell.xyx * vec3(0.1031, 0.1030, 0.0973));
+    h += dot(h, h.yzx + 33.33);
+    vec3 jitter = fract((h.xxy + h.yzz) * h.zyx);
+    vec2 d = vec2(fract(u) - 0.5, lat - row) + 0.41 * (jitter.xy - 0.5);
+    float dust = (1.0 - smoothstep(0.0, 0.21, dot(d, d))) * (0.31 + 1.16 * jitter.z);
+    // Keep distant grains legible when several land on one pixel.
+    dust = mix(0.32, dust, smoothstep(0.0, 0.78, z));
+
+    int family = (int(world.x) - 1) % 3;
+    float cover, tone, crest;
+    if (family == 0) {
+        float land = field + 0.23 * ridge;
+        float cloud = sin(15.0 * p.y + 2.1 * sin(3.0 * p.x + seed) + 2.2 * p.z + 0.6 * ridge);
+        crest = smoothstep(0.76, 1.0, cloud) * smoothstep(-0.72, 0.58, sin(5.0 * q.x + seed) + q.z + 0.62 * ridge);
+        cover = max(smoothstep(-0.53, 0.07, land), crest);
+        tone = 0.22 + 0.74 * smoothstep(-0.32, 1.35, land);
+    } else if (family == 1) {
+        float wave = sin(12.0 * p.y + 1.45 * field + seed + 0.32 * ridge);
+        cover = smoothstep(-0.62, 0.27, wave);
+        crest = smoothstep(0.84, 1.18, wave + 0.24 * ridge);
+        tone = 0.31 + 0.54 * wave;
+    } else {
+        float fault = abs(field + 0.43 * ridge);
+        float lake = smoothstep(0.38, 1.32, field + 0.26 * ridge);
+        crest = 1.0 - smoothstep(0.0, 0.42, fault);
+        cover = max(lake, crest);
+        tone = 0.32 + 0.61 * lake;
+        day = 0.36 + 0.64 * day;
+    }
+    int i = 3 * family;
+    vec3 lo = light ? HUE_LIGHT[i] : HUE_TONES[i];
+    vec3 mid = light ? HUE_LIGHT[i+1] : HUE_TONES[i+1];
+    vec3 hi = light ? HUE_LIGHT[i+2] : HUE_TONES[i+2];
+    if (world.x > 3.5) {
+        lo = light ? GOLD_LIGHT[0] : vec3(0.64, 0.25, 0.025);
+        mid = light ? GOLD_LIGHT[1] : vec3(1.0, 0.66, 0.13);
+        hi = light ? GOLD_LIGHT[2] : vec3(1.0, 0.92, 0.62);
+    }
+    vec3 color = mix(mix(lo, mid, clamp(tone, 0.0, 1.0)), hi, crest);
+    float density = (0.055 + 0.945 * cover) * (0.22 + 0.92 * dust) + 0.29 * crest;
+    power *= smoothstep(0.12, 0.48, z);
+    if (light) {
+        float alpha = min(0.96, power * density * 1.4);
+        return vec4(color * (0.64 + 0.46 * day) * alpha, alpha);
+    }
+    return vec4(color * density * (0.15 + 0.85 * day) * power, 0.0);
+}
+"""
+
+
 def _build_soft_shaders(look):
     """Build live GLSL soft-grain, Kawase bloom, and warm-gold tonemap shaders directly from devs_pack.LOOK."""
     dk = look["dark"]
@@ -9970,6 +10042,7 @@ uniform vec2 origin, size_px;
 out vec2 v_uv;
 flat out vec3 v_col;
 flat out float v_alpha;
+flat out vec4 v_world;
 {hue_glsl}
 void main() {{
     float b = a1.w;
@@ -9979,7 +10052,9 @@ void main() {{
     float hk = hue > 0 ? fract(a2.y) : 0.0;  // blended in by this weight.
     int hi = max(hue, 1) - 1;
     bool is_spark = ((gid * 2654435761u) % 100u) < {sp_cut}u;
-    if (d_val <= 0.002 || (spark == 1 && (!is_spark || light_mode > 0))) {{
+    v_world = vec4(0.0);
+    if (d_val <= 0.002 || (spark == 1 && (!is_spark || light_mode > 0 || a2.z < 0.0))
+            || (a2.z < 0.0 && light_mode == 2)) {{
         gl_Position = vec4(-2.0, -2.0, 0.0, 1.0);
         v_uv = vec2(0.0);
         v_col = vec3(0.0);
@@ -9997,7 +10072,11 @@ void main() {{
         : mix(tint(vec3({spk[0]:.4f}, {spk[1]:.4f}, {spk[2]:.4f}), HUE_SPARK[hi], hk, HUE_BRIDGE[hi]), ember, err);
     float stretch = 0.0;
     vec2 vdir = vec2(1.0, 0.0);
-    if (spark == 1) {{
+    if (a2.z < 0.0) {{
+        v_world = vec4(-a2.z, a1.y, a1.x, a0.w);
+        rad = a1.z * scale;
+        col = vec3(d_val * intensity);
+    }} else if (spark == 1) {{
         rad = {float(look.get("spark_radius_px", 3.5)):.4f} * scale * min(1.0, size_k);
         col = sp_col * (0.28 * tw * d_val * intensity);
     }} else {{
@@ -10097,11 +10176,19 @@ void main() {{
 in vec2 v_uv;
 flat in vec3 v_col;
 flat in float v_alpha;
+flat in vec4 v_world;
+{hue_glsl}
+{table("GOLD_LIGHT", [laf, lam, lsc])}
+{WORLD_GLSL}
 uniform int spark, light_mode;
 out vec4 result;
 void main() {{
     float u2 = dot(v_uv, v_uv);
     if (u2 >= 1.0) discard;
+    if (v_world.x > 0.0) {{
+        result = globe(v_uv, v_world, v_col.x, light_mode == 1);
+        return;
+    }}
     if (light_mode == 2) {{
         float w = (1.0 - u2) * (1.0 - u2);
         float a = clamp(v_alpha * w, 0.0, 1.0);

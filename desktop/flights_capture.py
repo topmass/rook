@@ -675,7 +675,14 @@ def check():
     assert len(moons) == 2 and all(m == {0, fm.HUES["bell"]} for m in moons), "both inherit their planet"
     assert b0.young[0].spec.phase != b0.young[1].spec.phase, "siblings have distinct markings"
     assert names().get(ov._cased(b0.shown, "name")) == tuple(claude["label"]), ("a name in its agent's colour", names())
+    before = fl.flock.rows(t[0])
     feed(sc, {"planet_colors": False}, t[0])
+    after = fl.flock.rows(t[0])
+    for i in range(0, len(before), 11):
+        assert before[i:i + 9] == after[i:i + 9], "a palette switch preserves motion and light"
+        if before[i + 10] < 0:
+            assert after[i + 10] == -4 - ((-before[i + 10] - 1) % 3), "the same terrain in gold"
+    assert sum(rank < 0 for rank in after[10::11]) == 5, "three worlds and two moons"
     run_for(0.1)
     assert hues(b0) == gold and hues(b0, True) == gold * 2, "off: at once, planets and moons all Rook's gold"
     assert set(names().values()) == {None}, "and every name the theme's own colour"
@@ -684,7 +691,7 @@ def check():
     assert ov._name_tint("bell") == tuple(claude["light_label"]) and ov._name_tint("pod") is None, "light: deep ink"
     ov._use_theme("dark")
     assert ov._name_tint("star") == tuple(codex["label"]) and ov._name_tint(None) is None, "dark: pale"
-    # Each family draws only grains. The shell leads the burst and the current moves inside it.
+    # The shell leads the burst. The moving dust vanishes on the far side of the sphere.
     for b in fl.flock.bodies.values():
         hue = fm.HUES[b.family]
         assert b.grains.phase == fm._phase(b.tid)
@@ -697,6 +704,8 @@ def check():
         colour = [i for i in range(0, len(rows), 11) if rows[i + 9] >= fm.HUE_STEP and rows[i + 9] != fm.WHITE_DUST]
         assert colour and all(int(rows[i + 9] // fm.HUE_STEP) == hue and math.hypot(*rows[i:i + 2]) < 1 for i in colour)
         assert any(math.dist(rows[i:i + 2], later[i:i + 2]) > 0.1 for i in colour), "moving interior"
+        assert any(rows[i + 3] < 0 for i in colour) and any(rows[i + 2] > 0 for i in colour)
+        assert all(rows[i + 2] == 0 for i in colour if rows[i + 3] <= 0), "far side hidden"
         burst = fm._bang(rows, b.grains.orders, 0, 0, 1, fm.BANG_SEED + 0.1)
         assert min(burst[i + 2] for i in shell) > max(burst[i + 2] for i in colour)
     assert all(t is None for t in map(fm.Familiars.tint, ("pod", None))), "Herdr, Pi or unknown: pure gold"

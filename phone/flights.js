@@ -82,8 +82,8 @@ const RookFlights = (() => {
     };
   }
 
-  // The outer shell forms first, then the inner rim and currents, then the rings.
-  const RIM = 48, SHELL = RIM + 16, INTERIOR = 60;
+  // The outer shell forms first, then the inner rim and surface dust, then the rings.
+  const RIM = 48, SHELL = RIM + 16, INTERIOR = 60, MOON_RIM = 8, MOON_GRAINS = 12;
   function look(id, hue) {
     const seed = hashId(id), phase = seed / 4294967296 * TAU, rnd = seeded(seed);
     const pick = rnd() * 100;
@@ -99,7 +99,8 @@ const RookFlights = (() => {
       order.push(0.75 + 0.25 * k / n);
     }
     return {
-      n: order.length, order, rings, halo: ring === 3, phase, tilt, open: 0.22 + 0.26 * rnd(),
+      n: order.length, order, rings, halo: ring === 3, family: hue || 1 + Math.floor(3 * phase / TAU),
+      phase, tilt, open: 0.22 + 0.26 * rnd(),
       size: 0.92 + 0.16 * rnd(), rhythm: 0.35 + 0.3 * rnd(),
     };
   }
@@ -440,7 +441,7 @@ const RookFlights = (() => {
 
     // ---- rows ----
     let n = 0;
-    // Comets keep hue + weight. Negative values select a dust pigment.
+    // Comets keep hue + weight. Negative values select a dust pigment or a globe.
     let hue = 0;
     const tint = (h) => { hue = h; };
     function put(x, y, v, z, vx, vy, w = 0, tone = -1) {
@@ -484,6 +485,10 @@ const RookFlights = (() => {
       if (t >= length) return;
       for (let j = 0; from + j < n; j++) {
         const k = (from + j) * 6;
+        if (hues[from + j] < -16) {
+          rows[k + 2] *= smooth((t / length - 0.48) / 0.52);
+          continue;
+        }
         const q = (t - 0.4 * length * orders(j)) / (0.6 * length);
         if (q >= 1) continue;
         if (q <= 0) { rows[k + 2] = 0; continue; }
@@ -504,6 +509,10 @@ const RookFlights = (() => {
       if (t <= 0) return;
       for (let j = 0; from + j < n; j++) {
         const k = (from + j) * 6;
+        if (hues[from + j] < -16) {
+          rows[k + 2] *= 1 - smooth(t / (0.5 * length));
+          continue;
+        }
         const q = (t - 0.4 * length * (1 - orders(j))) / (0.6 * length);
         if (q <= 0) continue;
         const e = smooth(q), f = (j * 0.618034) % 1;
@@ -516,13 +525,17 @@ const RookFlights = (() => {
       }
     }
 
-    function bangRows(from, orders, cx, cy, r, t, phase) {
+    function bangRows(from, orders, cx, cy, r, t, lk) {
       if (t >= BANG) return;
-      const seed = smooth(t / BANG_SEED);
+      const seed = smooth(t / BANG_SEED), phase = lk.phase;
       let e = t - BANG_SEED;
       e = e <= 0 ? 0 : 1 - (1 - min(1, e / BANG_OUT)) ** 3;
       for (let j = 0; from + j < n; j++) {
         const k = (from + j) * 6;
+        if (hues[from + j] < -16) {
+          rows[k + 2] *= smooth((t / BANG - 0.48) / 0.52);
+          continue;
+        }
         const ang = 2.39996 * j, f = (j * 0.414213562) % 1;
         const tx = rows[k] - cx, ty = rows[k + 1] - LOOP_Y - cy;
         const a = ang + phase + 0.55 * e * (0.5 + f) + 0.11 * sin(phase + j * 1.7);
@@ -531,8 +544,8 @@ const RookFlights = (() => {
         let x = cx + rr * cos(a), y = cy + rr * sin(a);
         let v = BANG_LIGHT * (0.1 + 0.22 * seed * seed + e * exp(-(t - BANG_SEED) / 0.35)) * (0.75 + 0.25 * f);
         const g = smoother((t - BANG_SEED - 0.4 * BANG_OUT - BANG_SPREAD * (0.75 * orders(j) + 0.25 * f)) / BANG_IN);
-        // The shell leads the burst. The coloured currents brighten as the grains return.
-        if (hues[from + j] < 0 && hues[from + j] !== -3) v *= 0.28;
+        // The shell leads the burst in either palette. The surface dust brightens on its return.
+        if (j < lk.n ? j > SHELL && j < SHELL + INTERIOR : (j - lk.n) % MOON_GRAINS > MOON_RIM) v *= 0.28;
         const end = rows[k + 2];
         if (g > 0) {
           const turn = 0.85 * (1 - g), px = cx + tx * cos(turn) - ty * sin(turn), py = cy + tx * sin(turn) + ty * cos(turn);
@@ -547,9 +560,19 @@ const RookFlights = (() => {
       }
     }
 
-    // A moon follows the same currents with its own phase and just twelve grains.
-    function dust(x, y, depth, size, light, phase, spin, ct, st, small) {
-      const rim = small ? 8 : RIM, shell = small ? 8 : SHELL, inside = small ? 4 : INTERIOR;
+    // The first slot draws the surface. Its gold variant keeps the same family, seed and spin.
+    function dust(x, y, depth, size, light, phase, spin, lk, small) {
+      if (n >= POOL) return;
+      const k = n * 6;
+      hues[n++] = -(16 + lk.family + (hue ? 0 : 3) + size / 64);
+      rows[k] = x;
+      rows[k + 1] = y + LOOP_Y;
+      rows[k + 2] = light;
+      rows[k + 3] = lk.tilt;
+      rows[k + 4] = 0.8 * spin;
+      rows[k + 5] = phase;
+      const rim = small ? MOON_RIM : RIM, shell = small ? MOON_RIM : SHELL;
+      const inside = small ? MOON_GRAINS - MOON_RIM : INTERIOR;
       const white = hue === 1 ? 2 : -1;
       for (let j = 0; j < shell; j++) {
         const outer = j < rim;
@@ -561,35 +584,18 @@ const RookFlights = (() => {
         const v = lit(gx * KEY[0] + gy * KEY[1], NIGHT_FLOOR) * (outer ? 0.92 : 0.64) * (1 + 0.13 * wave);
         put(x + size * r * gx, y + size * r * gy, PLANET_GAIN * v ** SCREEN_GAMMA * light, depth, 0, 0, 0, white);
       }
-      // The same streams as familiars._planet_shape, on the faster web spin clock.
-      const t = spin * 0.5;
-      for (let j = 1; j <= inside; j++) {
-        const u = j * 2.399963 + phase, drift = sin(7 * t + u * 1.7);
-        const glint = j % 5 === 0, tone = glint ? white : j % 7 ? 1 : 0;
-        let px, py, z;
-        if (hue === 3) {
-          const lake = phase + TAU * (j % 3) / 3 + 1.3 * t + 0.37 * sin(phase + j % 3);
-          const a = u + (5.5 + (j * 0.618034) % 1) * t;
-          const reach = 0.37 + 0.12 * sin(3 * t + lake);
-          const r = 0.21 + 0.095 * drift + 0.045 * sin(3 * a);
-          px = reach * cos(lake) + r * cos(a);
-          py = reach * sin(lake) + 0.64 * r * sin(a);
-          z = sin(a);
-        } else if (hue === 2) {
-          const side = j % 3 ? 1 : -1, a = u + (3.5 + 0.7 * side) * t;
-          px = 0.7 * sin(a);
-          py = 0.21 * side + 0.17 * sin(5 * px + phase - 3 * t) + 0.105 * drift;
-          z = cos(a);
-        } else {
-          const a = u + 3 * t, r = 0.44 + 0.23 * cos(2 * u + t) + 0.08 * drift;
-          const arc = a + 1.8 * r;
-          px = r * cos(arc);
-          py = 0.82 * r * sin(arc);
-          z = sin(a);
-        }
-        const v = (0.99 + 0.2 * drift + 0.14 * z) * (glint ? 0.84 : 1);
-        put(x + size * (px * ct - py * st), y + size * (px * st + py * ct),
-            PLANET_GAIN * v ** SCREEN_GAMMA * light, depth, 0, 0, 0, tone);
+      // The high dust in familiars._planet_shape crosses the near hemisphere a little faster than the surface.
+      const ct = cos(lk.tilt), st = sin(lk.tilt), t = 0.45 * spin;
+      for (let j = 1; j < inside; j++) {
+        const u = phase + 2.399963 * j, drift = sin(7 * t + 1.7 * u), cloud = j % 4 === 0;
+        const a = u + (1.8 + 0.5 * ((j * 0.618034) % 1)) * t;
+        const lat = cloud ? 0.37 * sin(2 * a + phase) - 0.24 + 0.07 * drift
+          : 1.64 * ((j * 0.414214) % 1 - 0.5) + 0.11 * drift;
+        const r = cos(lat), px = r * sin(a), y0 = sin(lat), z0 = r * cos(a);
+        const py = 0.917 * y0 + 0.399 * z0, z = 0.917 * z0 - 0.399 * y0;  // The surface shader's pitch.
+        const v = (0.76 + 0.2 * drift) * smooth(z / 0.35);
+        put(x + 0.92 * size * (px * ct - py * st), y + 0.92 * size * (px * st + py * ct),
+            PLANET_GAIN * v ** SCREEN_GAMMA * light, depth + 0.3 * z, 0, 0, 0, cloud ? white : j % 7 ? 1 : 0);
       }
     }
 
@@ -597,7 +603,7 @@ const RookFlights = (() => {
       const lk = b.look, ph = b.phase + lk.phase, ct = cos(lk.tilt), st = sin(lk.tilt);
       const co = cos(lk.open), so = sin(lk.open), depth = 0.45 * z;
       tint(fl.planetColors ? b.hue : 0);
-      dust(x, y, depth, size, light, lk.phase, b.phase, ct, st, false);
+      dust(x, y, depth, size, light, lk.phase, b.phase, lk, false);
       for (const ring of lk.rings) {
         const ang = ring.angle + (lk.halo ? 0.2 : 0.5) * ph;
         const r = ring.r + 0.025 * sin(4 * ang + ph);
@@ -619,9 +625,9 @@ const RookFlights = (() => {
         const mx = px * ct - py * st, my = px * st + py * ct, mz = sqrt(1 - MOON_ASPECT ** 2) * sin(ang);
         const hidden = mz < 0 && mx * mx + my * my < (1 + radius) ** 2;
         dust(x + mx * size, y + my * size, depth + 0.3 * mz, radius * size, hidden ? 0 : light * grow,
-             m.phase, b.phase * (1.2 + 0.3 * cos(m.phase)), ct, st, true);
-        if (grow < 1) condense(from, (j) => j / 11, x + mx * size, y + my * size, radius * size, grow * MOON_CONDENSE,
-                               MOON_CONDENSE);
+             m.phase, b.phase * (1.2 + 0.3 * cos(m.phase)), lk, true);
+        if (grow < 1) condense(from, (j) => j / (MOON_GRAINS - 1), x + mx * size, y + my * size,
+                               radius * size, grow * MOON_CONDENSE, MOON_CONDENSE);
       }
     }
 
@@ -757,6 +763,10 @@ const RookFlights = (() => {
           rows[i] = (1 - t) * (x * c + dy * aspect * s) + width * (rows[i] - x);
           rows[i + 1] = LOOP_Y + k * ORRERY.cy + (1 - t) * (dy * c - x / aspect * s) + width * (rows[i + 1] - LOOP_Y - y);
           rows[i + 2] *= light * (1 - 0.55 * release * tail);
+          if (hues[j] < -16) {
+            hues[j] = Math.trunc(hues[j]) + (hues[j] % 1) * width;
+            rows[i + 2] *= 1 - smooth(p / 0.32);
+          }
         }
         return;
       }
@@ -857,7 +867,7 @@ const RookFlights = (() => {
         if (b.bangAt !== null) {
           const t = now - b.bangAt;
           if (t < 0) for (let j = from; j < n; j++) rows[j * 6 + 2] = 0;
-          else bangRows(from, orders, x, y, size, t, b.look.phase);
+          else bangRows(from, orders, x, y, size, t, b.look);
         } else if (b.origin) {
           condense(from, orders, x, y, size, now - b.born, CONDENSE);
         }
