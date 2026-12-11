@@ -114,7 +114,7 @@ def export():
         "tones": [list(t) for t in dark["tones"]], "blueTone": list(dark["blue"]), "spark": list(dark["spark"]),
         "sparkAlpha": dark["spark_alpha"], "ember": list(dark["ember"]),
         "labels": {**overlay.LABELS}, "grain": grains, "forms": forms,
-        "look": devs.LOOK, "meta": {"helix": devs.FORMS_META["helix"]},
+        "look": {**devs.LOOK, "world": overlay.WORLD_GLSL}, "meta": {"helix": devs.FORMS_META["helix"]},
     }
     out = HERE / "forms.json"
     out.write_text(json.dumps(data, separators=(",", ":")) + "\n")

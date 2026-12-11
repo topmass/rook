@@ -507,10 +507,22 @@ const RookPresence = (() => {
     }
   }
 
+  // Cache each planet tone for the Canvas fallback.
+  const lightMode = matchMedia("(prefers-color-scheme: light)");
+  const planetDust = [[], []];
+  function planetColor(index, light) {
+    const hue = data.look.hues[Math.floor(index / 3)];
+    const rgb = light && hue.light ? hue.light[index % 3] : hue.tones_lin[index % 3];
+    const top = Math.max(1, ...rgb);
+    const color = rgb.map((v) => Math.round(255 * (light && hue.light ? v : (v / top) ** (1 / 2.2)))).join(",");
+    return `rgb(${color})`;
+  }
+
   // The overlay's grain model for the dark theme: additive squares, bucketed by tone and by one of seven levels.
   const buckets = Array.from({ length: 32 }, () => []);
   const drawn = { N: 0, extra: null, extraN: 0, top: 0 };  // One frame's arguments to DustGL, kept so a frame makes none.
-  let extra = { rows: null, count: 0, offsetY: 0 };  // The layer's grains this frame: x, y, light, z, vx, vy each.
+  // The layer's grains this frame: x, y, light, z, vx, vy each, and each one's tint in hues (see setLayer).
+  let extra = { rows: null, hues: null, count: 0, offsetY: 0 };
   function draw(idx = view.form === "loop" && view.extra < 0.01 ? restIdx : allIdx) {
     // The form's centre on the canvas, in CSS px from its top, dropped by the layer's offset.
     const top = (anchorTop ?? height / 2) + extra.offsetY;
@@ -518,7 +530,8 @@ const RookPresence = (() => {
       if (data) {
         Object.assign(drawn, { N, x, y, vx, vy, depth, zn, g, idx, width, height, scale, t: view.clock, top,
                                intensity: view.intensity * (1 - 0.55 * view.dim), share: view.share, err: view.err,
-                               strands: helixStrands(view.clock), extra: extra.rows, extraN: extra.count });
+                               strands: helixStrands(view.clock), extra: extra.rows, extraHues: extra.hues,
+                               extraN: extra.count, light: lightMode.matches });
         dust.draw(drawn);
       }
       stats.frames += 1;
@@ -562,13 +575,41 @@ const RookPresence = (() => {
     ctx.beginPath();
     for (const i of sparks) ctx.rect(x[i] - 1.8, y[i] - 1.8, 3.6, 3.6);
     ctx.fill();
-    // The layer's grains as soft gold squares, their light as alpha.
-    const [lr, lg, lb] = data.tones[1];
+    // The layer's grains as soft squares in gold blended into their tint by its weight, bowed through its bridge as
+    // DustGL's tint() is, their light as alpha.
+    const tints = [data.tones[1], ...(data.look?.hues || []).map((h) => {
+      const top = Math.max(...h.tones_lin[1]);
+      return h.tones_lin[1].map((v) => (v / top) ** (1 / 2.2));
+    })];
+    const bows = [[0, 0, 0], ...(data.look?.hues || []).map((h) => {
+      const top = Math.max(...h.tones_lin[1]);
+      return (h.bridge_lin || [0, 0, 0]).map((v) => v / top);
+    })];
+    const light = lightMode.matches, colors = planetDust[Number(light)];
     for (let j = 0; j < extra.count; j++) {
       const k = j * 6;
       const a = Math.min(1, extra.rows[k + 2] * view.intensity * 0.8);
       if (a <= 0.01) continue;
       const s = 1.6 + 0.5 * extra.rows[k + 3];
+      const h = extra.hues?.[j] ?? 0;
+      if (h < -16) continue;  // The 2D fallback draws only the dust.
+      if (h <= -1 && Math.floor(-h) <= 3 * (tints.length - 1)) {
+        const index = Math.floor(-h) - 1;
+        const px = extra.rows[k], py = extra.rows[k + 1];
+        ctx.globalAlpha = a;
+        if (light && index === 2) {
+          ctx.fillStyle = "rgba(36,61,82,0.72)";
+          ctx.fillRect(px - s / 2, py - s / 2, s + 0.7, s + 0.7);
+        }
+        ctx.fillStyle = colors[index] ??= planetColor(index, light);
+        ctx.fillRect(px - s / 2, py - s / 2, s, s);
+        ctx.globalAlpha = 1;
+        continue;
+      }
+      const hk = h > 0 ? h % 1 : 0, [r0, g0, b0] = tints[0];
+      const [r1, g1, b1] = tints[Math.floor(h)] || tints[0], [qr, qg, qb] = bows[Math.floor(h)] || bows[0];
+      const bow = hk * (1 - hk);
+      const lr = r0 + (r1 - r0) * hk + bow * qr, lg = g0 + (g1 - g0) * hk + bow * qg, lb = b0 + (b1 - b0) * hk + bow * qb;
       ctx.fillStyle = `rgba(${Math.round(lr * 255)},${Math.round(lg * 255)},${Math.round(lb * 255)},${a})`;
       ctx.fillRect(extra.rows[k] - s / 2, extra.rows[k + 1] - s / 2, s, s);
     }
@@ -659,11 +700,12 @@ const RookPresence = (() => {
   }
 
   // A layer draws grains of its own with the form's, as the desktop's flights do (phone/flights.js): fn(t, dt) returns
-  // { rows, count, offsetY }, rows a Float32Array of count grains (x, y, light, z, vx, vy) about the resting loop's
-  // centre (form units: the loop's centre is at (0, REST_Y)), and offsetY how far down the whole presence draws.
+  // { rows, hues, count, offsetY }, rows a Float32Array of count grains (x, y, light, z, vx, vy) about the resting loop's
+  // centre (form units: the loop's centre is at (0, REST_Y)), hues each grain's tint (0 gold, k the look's
+  // hues[k - 1], negative for a planet tone or a globe) or null, and offsetY how far down the whole presence draws.
   function setLayer(fn) {
     layer = fn;
-    if (!fn) extra = { rows: null, count: 0, offsetY: 0 };
+    if (!fn) extra = { rows: null, hues: null, count: 0, offsetY: 0 };
     wake();
   }
 
@@ -694,22 +736,54 @@ function DustGL(canvas, look) {
   const dk = look.dark;
   const [t0, t1, t2] = dk.tones_lin;
   const sparkCut = Math.round(look.sparkle_fraction * 100);
+  // The agent families' tints (phone/flights.js hueOf): a layer grain of hue k draws the look's hues[k - 1].
+  const hues = look.hues || [];
+  // A cached form pack may predate the surface shader. Keep its WebGL dust.
+  const world = look.world?.includes("vec4 globe(") ? look.world : "";
+  const table = (name, list, empty = 1) => {
+    const rows = list.length ? list : Array.from({ length: empty }, () => [0, 0, 0]);
+    return `const vec3 ${name}[${rows.length}] = vec3[](${rows.map(v3).join(", ")});`;
+  };
+  // tint() melts gold into a hue evenly (in square-root light) and bows its middle through the hue's bridge, so a far
+  // hue stays clear and luminous there instead of passing through grey (desktop/overlay.py _build_soft_shaders).
+  const HUE_GLSL = `${table("HUE_TONES", hues.flatMap((h) => h.tones_lin), 3)}
+${table("HUE_LIGHT", hues.flatMap((h) => h.light ? h.light.map((rgb) => rgb.map((v) => v ** 2.2)) : h.tones_lin), 3)}
+${table("HUE_SPARK", hues.map((h) => h.spark_lin))}
+${table("HUE_BRIDGE", hues.map((h) => h.bridge_lin || [0, 0, 0]))}
+vec3 tint(vec3 g, vec3 h, float w, vec3 br) {
+  vec3 m = mix(sqrt(max(g, 0.0)), sqrt(max(h, 0.0)), w);
+  return m * m + w * (1.0 - w) * br;
+}`;
 
   const GRAIN_VERT = `#version 300 es
 layout(location = 0) in vec4 a0;  // x, y, depth brightness, z
 layout(location = 1) in vec2 a1;  // vx, vy
 layout(location = 2) in vec3 a2;  // base, tone, blue rank
+layout(location = 3) in float a3;  // tint: 0 Rook's gold, k + w the look's hues[k - 1] blended in by w
 uniform int spark;
+uniform bool light_mode;
 uniform float intensity, share, scale, err, u_time;
 uniform vec2 origin, size_px;
 out vec2 v_uv;
 flat out vec3 v_col;
+flat out float v_shadow;
+flat out vec4 v_world;
+${HUE_GLSL}
 void main() {
   float b = a2.x;
+  int hue = clamp(int(a3), 0, ${hues.length});
+  float hk = hue > 0 ? fract(a3) : 0.0;
+  int planetTone = int(-a3) - 1;
+  bool planet = planetTone >= 0 && planetTone < ${3 * hues.length};
+  int family = int(-a3) - 16;
+  bool body = family > 0 && family <= 6;
+  int hi = max(hue, 1) - 1;
   float d_val = a0.z;
   uint gid = uint(gl_InstanceID);
   bool is_spark = ((gid * 2654435761u) % 100u) < ${sparkCut}u;
-  if (d_val <= 0.002 || (spark == 1 && !is_spark)) {
+  v_shadow = 0.0;
+  v_world = vec4(0.0);
+  if (d_val <= 0.002 || (spark == 1 && (body || planet || !is_spark))) {
     gl_Position = vec4(-2.0, -2.0, 0.0, 1.0);
     v_uv = vec2(0.0);
     v_col = vec3(0.0);
@@ -720,10 +794,18 @@ void main() {
   float rad;
   vec3 col;
   vec3 ember = ${v3(dk.ember_lin)};
-  vec3 sp_col = mix(${v3(dk.spark_lin)}, ember, err);
+  vec3 sp_col = mix(tint(${v3(dk.spark_lin)}, HUE_SPARK[hi], hk, HUE_BRIDGE[hi]), ember, err);
   float stretch = 0.0;
   vec2 vdir = vec2(1.0, 0.0);
-  if (spark == 1) {
+  if (body) {
+    v_world = vec4(float(family), a1.y, a1.x, a0.w);
+    rad = fract(-a3) * 64.0 * scale;
+    col = vec3(d_val * intensity);
+  } else if (planet) {
+    rad = (1.30 + 0.45 * b) * scale;
+    vec3 pigment = light_mode ? HUE_LIGHT[planetTone] : HUE_TONES[planetTone];
+    col = mix(pigment, ember, err) * d_val * intensity * 1.15;
+  } else if (spark == 1) {
     rad = ${f(look.spark_radius_px)} * scale;
     col = sp_col * (0.28 * tw * d_val * intensity);
   } else {
@@ -738,10 +820,11 @@ void main() {
       t = a2.z < min(share, ${f(look.blue_max_share)}) ? 3 : int(a2.y);
       col = t == 3 ? ${v3(dk.accent_lin)} : t == 0 ? ${v3(t0)} : t == 1 ? ${v3(t1)} : ${v3(t2)};
       col = mix(col, ember, err);
-      if (t < 3 && zi != 0.0) {
+      if (t < 3 && zi != 0.0) {  // The gold's warmth by depth; a tint keeps its own.
         col.g = clamp(col.g * (1.0 + 0.12 * zi), 0.34, 0.95);
         col.b = clamp(col.b * (1.0 + 0.28 * zi), 0.03, 0.60);
       }
+      if (t < 3 && hk > 0.0) col = tint(col, mix(HUE_TONES[3 * hi + t], ember, err), hk, HUE_BRIDGE[hi]);
       col *= (0.38 + 0.50 * norm_b) * d_val * intensity * ${f(look.energy_gain)};
     }
     if (is_spark || t < 3) {
@@ -750,7 +833,7 @@ void main() {
       vec3 nrm = normalize(vec3(a0.x / 52.0 + 0.55 * h1, a0.y / 52.0 + 0.55 * h2,
                                 max(0.05, 0.65 + 0.55 * zi) + 0.25 * sin(u_time * 0.9 + float(gid) * 0.73)));
       float ndh = dot(nrm, vec3(-0.30, -0.42, 0.856));
-      if (ndh > 0.55) col += mix(vec3(1.0, 0.84, 0.44), ember, err)
+      if (ndh > 0.55) col += mix(tint(vec3(1.0, 0.84, 0.44), HUE_SPARK[hi], hk, HUE_BRIDGE[hi]), ember, err)
         * (pow(ndh, 20.0) * 1.45 * ${f(look.glint_strength)} * d_val * intensity * ${f(look.energy_gain)});
     }
     float spd = length(a1);
@@ -758,6 +841,11 @@ void main() {
       stretch = min(1.35, ((spd - 18.0) / 145.0) * ${f(look.streak_strength)});
       vdir = a1 / spd;
     }
+  }
+  // Layer grains have a rank above the form's 0..1 range. Give them contrast on paper.
+  if (light_mode && !body && a2.z > 1.0 && spark == 0) {
+    rad *= 1.25;
+    v_shadow = min(0.72, (planetTone == 2 ? 0.9 : 0.6) * d_val * intensity);
   }
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
   vec2 centre = origin + a0.xy * scale;
@@ -774,13 +862,31 @@ precision highp float;
 precision highp int;
 in vec2 v_uv;
 flat in vec3 v_col;
+flat in float v_shadow;
+flat in vec4 v_world;
 uniform int spark;
+uniform bool light_mode;
+${HUE_GLSL}
+${world ? table("GOLD_LIGHT", [look.light.amber_far, look.light.amber_mid, look.light.sparkle_core]
+  .map((rgb) => rgb.map((v) => v ** 2.2))) : ""}
+${world}
 out vec4 result;
 void main() {
   float u2 = dot(v_uv, v_uv);
   if (u2 >= 1.0) discard;
+  if (v_world.x > 0.0) {
+    ${world ? "result = globe(v_uv, v_world, v_col.x, light_mode);" : "discard;"}
+    return;
+  }
+  // Keep the soft edge of each layer grain in the buffer's alpha channel.
+  float shadow = 0.0;
+  if (v_shadow > 0.0) {
+    vec2 offset = v_uv - vec2(0.16, 0.20);
+    shadow = v_shadow * (1.0 - smoothstep(0.04, 0.80, dot(offset, offset)));
+    u2 = min(1.0, u2 * 1.25 * 1.25);
+  }
   float w = exp((spark == 1 ? -${f(look.spark_k)} : -${f(look.gaussian_k)}) * u2) * (1.0 - u2);
-  result = vec4(v_col * w, 0.0);
+  result = vec4(v_col * w, shadow);
 }`;
   const STRAND_VERT = `#version 300 es
 layout(location = 0) in vec3 a_pos;  // x, y in pixels, across from -1 to 1
@@ -850,18 +956,25 @@ float srgb(float c) {
 }
 void main() {
   vec2 uv = gl_FragCoord.xy / vec2(textureSize(hdr_tex, 0));
-  vec3 rgb = texelFetch(hdr_tex, ivec2(gl_FragCoord.xy), 0).rgb
-           + ${f(look.bloom_strength)} * ${v3(look.bloom_tint)} * texture(bloom_tex, uv).rgb;
+  // The glow and the highlight lean gold, but a cool pixel (a Codex or Antigravity tint) keeps its own hue: gold's
+  // blue stays under 0.3 of its red, so the gold's glow is unchanged.
+  vec3 bl = texture(bloom_tex, uv).rgb;
+  vec4 hdr = texelFetch(hdr_tex, ivec2(gl_FragCoord.xy), 0);
+  vec3 rgb = hdr.rgb
+           + ${f(look.bloom_strength)} * mix(${v3(look.bloom_tint)}, vec3(0.86), smoothstep(0.45, 0.85, bl.b / max(bl.r, 1e-4))) * bl;
   float y = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-  if (y <= 1e-5) { result = vec4(0.0); return; }
+  if (y <= 1e-5 && hdr.a <= 0.0) { result = vec4(0.0); return; }
   float y_tm = 1.0 - exp(-${f(look.tonemap_exposure)} * y);
   float t_hot = y / (y + ${f(look.highlight_knee)});
   float hot = min(${f(look.highlight_cap)}, t_hot * t_hot * 0.88);
-  vec3 lin = rgb * (y_tm / y) * (1.0 - hot) + ${v3(look.highlight_target)} * (y_tm * hot);
+  vec3 htarg = mix(${v3(look.highlight_target)}, vec3(0.93, 0.95, 1.0), smoothstep(0.45, 0.85, rgb.b / max(rgb.r, 1e-4)));
+  vec3 lin = rgb * (y_tm / max(y, 1e-5)) * (1.0 - hot) + htarg * (y_tm * hot);
   vec3 sr = vec3(srgb(lin.r), srgb(lin.g), srgb(lin.b));
   float tri = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))) * 2.0 - 1.0;
   sr = clamp(sr + vec3(sign(tri) * (1.0 - sqrt(1.0 - abs(tri))) * (0.5 / 255.0) * ${f(look.dither_strength)}), 0.0, 1.0);
-  result = vec4(sr, max(sr.r, max(sr.g, sr.b)));
+  float alpha = max(sr.r, max(sr.g, sr.b));
+  float shadow = min(0.72, hdr.a) * (1.0 - alpha);
+  result = vec4(sr + vec3(0.14, 0.24, 0.32) * shadow, alpha + shadow);
 }`;
 
   function program(vs, fs) {
@@ -895,6 +1008,7 @@ void main() {
   const grains = gl.createVertexArray();
   const live = gl.createBuffer();
   const still = gl.createBuffer();
+  const tint = gl.createBuffer();  // Each grain's tint (a3): 0 for the form's own, a layer's from its hues.
   const strandVao = gl.createVertexArray();
   const strandBuf = gl.createBuffer();
   gl.bindVertexArray(grains);
@@ -909,6 +1023,10 @@ void main() {
   gl.enableVertexAttribArray(2);
   gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 0, 0);
   gl.vertexAttribDivisor(2, 1);
+  gl.bindBuffer(gl.ARRAY_BUFFER, tint);
+  gl.enableVertexAttribArray(3);
+  gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 0, 0);
+  gl.vertexAttribDivisor(3, 1);
   gl.bindVertexArray(strandVao);
   gl.bindBuffer(gl.ARRAY_BUFFER, strandBuf);
   gl.enableVertexAttribArray(0);
@@ -919,6 +1037,7 @@ void main() {
 
   const EXTRA = 4096;  // The most grains a layer adds (see setLayer): the flights' pool, with room to spare.
   let rows = null;
+  let tints = null;
   let stillFor = null;
   let size = [0, 0];
   let tex = [];  // The full buffer, then each blur level down by half, then the way back up.
@@ -963,12 +1082,13 @@ void main() {
         const k = (s.N + j) * 3;
         data[k] = 0.55 + 0.4 * ((j * 0.618034) % 1);
         data[k + 1] = j % 5 < 2 ? 2 : j % 3;  // Two in five one tone paler, as the desktop's planet grains.
-        data[k + 2] = 1;
+        data[k + 2] = 2;
       }
       gl.bindBuffer(gl.ARRAY_BUFFER, still);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
       stillFor = s.g;
       rows = new Float32Array((s.N + EXTRA) * 6);
+      tints = new Float32Array(s.N + EXTRA);
     }
     rows.fill(0, 0, s.N * 6);
     const extraN = s.extra ? Math.min(EXTRA, s.extraN) : 0;
@@ -984,6 +1104,9 @@ void main() {
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, live);
     gl.bufferData(gl.ARRAY_BUFFER, rows, gl.STREAM_DRAW, 0, (s.N + extraN) * 6);
+    for (let j = 0; j < extraN; j++) tints[s.N + j] = s.extraHues ? s.extraHues[j] : 0;
+    gl.bindBuffer(gl.ARRAY_BUFFER, tint);
+    gl.bufferData(gl.ARRAY_BUFFER, tints, gl.STREAM_DRAW, 0, s.N + extraN);
 
     // The grains, added in light.
     const origin = [W / 2, s.top * s.scale];
@@ -995,6 +1118,7 @@ void main() {
     if (s.strands.length) drawStrands(s, origin, W, H);
     const { p, u } = progs.grain;
     gl.useProgram(p);
+    gl.uniform1i(u.light_mode, s.light ? 1 : 0);
     gl.uniform1f(u.intensity, s.intensity);
     gl.uniform1f(u.share, s.share);
     gl.uniform1f(u.scale, s.scale);

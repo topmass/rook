@@ -791,6 +791,21 @@ def check_settings():
                                               "loop all the time."), live_fv.stdout
             assert [cmd for cmd, _ in asked] == ["overlay"], asked
             assert "flights_view: always (settings file)" in run_cli("get", "flights_view").stdout
+            # The agent colours: one setting, off by default, saves, tells only the overlay, and refuses a value that
+            # is neither on nor off. An old moon_colors key is ignored, and is no setting any more.
+            assert "planet_colors: off (default)" in run_cli("get", "planet_colors").stdout
+            asked[:] = []
+            assert run_cli("set", "planet_colors", "Off").stdout.strip() == ("Saved planet_colors = off. The threads "
+                                                                            "in flight are Rook's gold.")
+            assert run_cli("set", "planet_colors", "on").stdout.strip() == (
+                "Saved planet_colors = on. Codex planets are green and white, Antigravity planets are blue, "
+                "and Claude planets are orange. Each moon matches its planet.")
+            assert [cmd for cmd, _ in asked] == ["overlay", "overlay"], asked
+            assert "planet_colors: on (settings file)" in run_cli("get", "planet_colors").stdout
+            assert "planet_colors must be on or off" in run_cli("set", "planet_colors", "gold").stderr
+            assert settings.valid({"planet_colors": " OFF ", "moon_colors": "on"}) == {"planet_colors": "off"}
+            assert "moon_colors" not in settings.SETTINGS and run_cli("set", "moon_colors", "on").returncode
+            run_cli("set", "planet_colors", "previous")
             refuse.append("overlay")
             assert "The running Rook did not take it (bad)" in run_cli("set", "flights_view", "previous").stdout
             old_dr = run_cli("set", "debug_replay", "off")

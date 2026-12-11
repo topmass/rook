@@ -4303,6 +4303,9 @@ class DispatchState:
         self.end_at = 0.0
         self.total = 0.0
         self.cut = None  # When leave() began the teardown, seconds after t0; outcomes then move it no more.
+        self.orrery = False  # The orrery shows the send (see Scene.handle): no row draws a strand, head, name or mark.
+        self.clock_fire = None  # Pinned fire for a post-burst fan, kept if Scene.genesis_fire clears on state change.
+        self.burst_fire = None  # Fire time of this fan's genesis burst (or the spent turn fire it rides), else None.
         self._recompute_schedule(0.0)
         self._fit_cache: dict[tuple, tuple[str, int, int]] = {}
         self._rooms = (DISPATCH_MAX_W, DISPATCH_MAX_W)  # The last layout's (left, right) name room.
@@ -4411,7 +4414,7 @@ class DispatchState:
 
     def nova_strand_data(self, now: float, tip_at: dict | None = None, y_off: float = 0.0) -> list[dict]:
         """Sample Nova plasma strands (originating at icons.dispatch.tips) + comet head positions/angles."""
-        if not self.rows:
+        if not self.rows or self.orrery:
             return []
         t = max(0.0, now - self.t0)
         out = 0.0 if self.hold == 0.0 else pack_player._ease_in_out_cubic((t - self.end_at) / DISPATCH_OUT)
@@ -4542,8 +4545,9 @@ class DispatchState:
             return outcome_only
         t = max(0.0, now - self.t0)
         for row, outcome in matched:
-            if outcome in ("not-landed", "unknown") and row.get("held") and not row["flight"]:  # A launch that failed
-                row["familiar"] = row["held"] = False  # or settled unknown has no planet: show its name and mark.
+            # A held send that failed, or a launch that settled unknown, has no planet: show its name and mark.
+            if row.get("held") and (outcome == "not-landed" or (outcome == "unknown" and not row["flight"])):
+                row["familiar"] = row["held"] = False
             if outcome != row["outcome"]:
                 row["outcome"] = outcome
                 if outcome is not None:
@@ -4591,7 +4595,7 @@ class DispatchState:
 
     def eval_gl_rows(self, now: float, y_off: float = 0.0) -> list[float]:
         """Build 11-float vertex rows for all live strand grains and comet heads (drawn by _DustGL)."""
-        if not self.rows:
+        if not self.rows or self.orrery:
             return []
         t = max(0.0, now - self.t0)
         out = 0.0 if self.hold == 0.0 else _dispatch_ease((t - self.end_at) / DISPATCH_OUT)
@@ -4684,7 +4688,7 @@ class DispatchState:
         """The names' reveal grains for the dust engine (see _reveal_rows), relative to the presence centre. A name
         has grains only in its first REVEAL_SECONDS and in the teardown, when the reveal runs backwards: the name
         dissolves into dust that runs back to its strand."""
-        if not LETTERING or LETTERING["reveal"] != "spread":
+        if not LETTERING or LETTERING["reveal"] != "spread" or self.orrery:
             return []
         t = max(0.0, now - self.t0)
         rows: list[float] = []
@@ -4730,7 +4734,7 @@ class DispatchState:
 
     def draw_overlay(self, cr, cx: float, cy: float, now: float, mon_w: float, palette, is_nova: bool = False):
         """Draw the thread names (plain text, middle-cut, facing the presence), single-send subtitle, and outcome marks."""
-        if not self.rows:
+        if not self.rows or self.orrery:
             return
         t = max(0.0, now - self.t0)
         out = 0.0 if self.hold == 0.0 else _dispatch_ease((t - self.end_at) / DISPATCH_OUT)
@@ -5104,7 +5108,7 @@ class DispatchState:
     def append_gl_overlay(self, snap, cx: float, cy: float, canvas_w: float, now: float, mon_w: float,
                           scale: float, palette, is_nova: bool = False):
         """Composite cached row name and mark textures via GSK transform + opacity (zero per-frame texture allocs)."""
-        if not self.rows:
+        if not self.rows or self.orrery:
             return
         t = max(0.0, now - self.t0)
         out = 0.0 if self.hold == 0.0 else _dispatch_ease((t - self.end_at) / DISPATCH_OUT)
@@ -5202,14 +5206,22 @@ def _flight_seconds(value):
         value) else None
 
 
-def _flight_sprite(cr, text, scale, grow, kind="name"):
+def _flight_sprite(cr, text, scale, grow, kind="name", color=None):
     """A flight's name ("name") or one of its small lines ("label"): the pack's lettering for that kind, or, where it
     does not apply (the light theme, a chosen font), the label style of the theme, ink with its hairline in the light
-    theme."""
+    theme. color, if given, replaces its colour (see _name_tint)."""
     if LETTERING:
-        return _lettering_sprite(cr, text, scale, kind, None, grow)[0]
-    return _word_sprite(cr, text, scale, _grown(LABEL_FONT, grow), PALETTE["label"], LABEL_SPACING * grow,
+        return _lettering_sprite(cr, text, scale, kind, color, grow)[0]
+    return _word_sprite(cr, text, scale, _grown(LABEL_FONT, grow), color or PALETTE["label"], LABEL_SPACING * grow,
                         PALETTE["label_halos"], PALETTE["label_halo"], PALETTE["label_outline"])[0]
+
+
+def _name_tint(family):
+    """A planet's name colour while planet_colors is on: its family's label in the Devs look's hues (light_label in
+    the light theme). None for Rook's gold family or with the setting off: the theme's own label colour."""
+    k = familiars.HUES.get(family) if familiars.PLANET_HUES else None
+    hues = devs_pack.LOOK.get("hues") or ()
+    return tuple(hues[k - 1]["light_label" if PALETTE is THEMES["light"] else "label"]) if k and k <= len(hues) else None
 
 
 def _parse_flights(items):
@@ -5228,6 +5240,7 @@ def _parse_flights(items):
             if isinstance(c, dict) and (cid := _clean_dispatch_text(c.get("id"))) and cid not in kid_ids:
                 kid_ids.add(cid)
                 kids.append({"id": cid, "name": _clean_dispatch_text(c.get("name")),
+                             "agent": _clean_dispatch_text(c.get("agent"), 60),
                              "model": _clean_dispatch_text(c.get("model"), 60), "since": _flight_seconds(c.get("since")),
                              "doing": _clean_dispatch_text(c.get("doing"))})
         out.append({"id": fid, "name": _clean_dispatch_text(f.get("name")) or "A thread",
@@ -5244,7 +5257,7 @@ def _flight_font():
 
 
 class FlightsState:
-    """The live threads around the resting loop (the flights_view setting): each thread in flight is a gold-dust planet
+    """The live threads around the resting loop (the flights_view setting): each thread in flight is a dust planet
     of the Familiars model (familiars.py), each running subagent a mini-moon. The daemon sends the whole list
     ({"flights": [...]}) when it changes; each list is turned into events by comparing it with the last one, by id: a
     new id condenses at its seat, asking stops its spin and it breathes, a child's moon comes or thins away, and a
@@ -5378,6 +5391,8 @@ class FlightsState:
                 self._born(f, now, scene)
                 continue
             b.name = f["name"]  # Renamed: the model measures its shown text again (see Familiars._cut).
+            if f["model"] or f["agent"]:
+                b.family = familiars.family_of(f["agent"], f["model"])
             self._detail(f, now)
             if f["state"] == "asking" and (b.asking_at is None or b.answered_at is not None):
                 flock.ask(fid, now)
@@ -5442,11 +5457,12 @@ class FlightsState:
         down, or one a later send's fire replaced."""
         genesis = scene.form == "send_genesis" or (scene.form not in devs_pack.SEND_FORMS
                                                    and SEND_CYCLE[1 % len(SEND_CYCLE)] == "send_genesis")
-        fire = (scene.send_clock(now)[0] + familiars.WAVE_LAG if genesis and scene.send_burst >= 1.0
-                and scene.dispatch is not None and self._fan_at_loop(scene, now) else None)
+        ds = scene.dispatch
+        fire = (ds.burst_fire + familiars.WAVE_LAG if genesis and scene.send_burst >= 1.0
+                and ds is not None and ds.burst_fire is not None and self._fan_at_loop(scene, now) else None)
         if any(s > now and s != fire for s in self.flock.shocks):
             self.flock.shocks = [s for s in self.flock.shocks if s <= now or s == fire]
-        if fire is not None:
+        if fire is not None and now < fire + familiars.SHOCK_LINK:
             self.flock.shock(fire)  # The loop bursts for a new thread: its wave runs out.
 
     def _throw(self, scene, now):
@@ -5475,9 +5491,9 @@ class FlightsState:
     def _fan_at_loop(scene, now):
         """A send fan holds the flights, so a flight may be born from its strand: only when flights can draw, on the
         companion stage where it shows at the resting loop's height, and on the main overlay always, its orbit coming
-        round the presence."""
+        round the presence. Not while the orrery spirals in after its fan (Scene._infold): the fan has ended."""
         return (not scene.dark and scene.view is None and scene.spring_gl and not scene.flights_panel
-                and scene.dispatch_active(now) and (
+                and scene.dispatch_active(now) and (scene.dispatch.active(now) or scene._banging(now)) and (
                     not scene.flights_staged or abs(scene.dispatch_y_offset() - scene.rest_y_offset()) < 1.0))
 
     def _finish(self, fid, now, scene):
@@ -5570,7 +5586,8 @@ class FlightsState:
         # never blink with a state, but gives way to a diagram or a card's frame. Elsewhere flights give way to every
         # form but the resting loop and a send fan.
         give = not scene.dark and scene.view is None and scene.spring_gl and not scene.flights_panel and (
-            (self.staged and scene.form not in ("render", "frame")) or resting or self._fan_at_loop(scene, now))
+            (self.staged and scene.form not in ("render", "frame")) or resting or self._fan_at_loop(scene, now)
+            or scene._infold())  # The orrery spirals in after its send, not faded in place.
         if not self.flock.bodies and not (self.staged and self.flock.landed):
             out = give = False  # Nothing in flight (or landed, on the stage): nothing grows, the canvas keeps its size.
         if not give or fan or scene.flights_hidden:  # A send's orbit takes no pointer: its names have given way.
@@ -5580,10 +5597,15 @@ class FlightsState:
         def ease(p, on, up, down):
             return min(1.0, p + dt / up) if on else max(0.0, p - dt / down)
 
-        self.out_p = ease(self.out_p, out, DISPATCH_TRAVEL, DISPATCH_OUT)
+        orrery = self.flock.stage is familiars.ORRERY and not staged
+        self.out_p = ease(self.out_p, out, DISPATCH_TRAVEL, familiars.INFOLD if orrery else DISPATCH_OUT)
         self.give_p = ease(self.give_p, give, REST_IN, REST_OUT)
         self.out, self.give = _smooth(self.out_p), _smooth(self.give_p)
-        self.fan_k += ((1.0 if fan else 0.0) - self.fan_k) * (1.0 - math.exp(-dt / 0.25))
+        # Closing, until it has closed or opened again: a send's orrery that opens again as it spirals in comes back
+        # out the way it went (see familiars.fold), and its names stay hushed.
+        self.flock.closing = 0.0 < self.out and (not out or self.flock.closing and self.out < 1.0)
+        held = fan or orrery and self.flock.closing
+        self.fan_k += ((1.0 if held else 0.0) - self.fan_k) * (1.0 - math.exp(-dt / 0.25))
         self._ride(scene, now, dt, fan)
         self.flock.open_k, self.flock.hush = self.out, self.fan_k
         self._wave(scene, now)
@@ -5634,7 +5656,7 @@ class FlightsState:
         rows += familiars.pulse_rows(self.flock, (), now, None, len(rows) // 11)  # pulse took each in (Familiars.beam).
         if self.give < 1.0:
             rows[2::11] = [a * self.give for a in rows[2::11]]
-        for text, x, top, a, t_r, anchor, grow, kind, cut in self.spots:
+        for text, x, top, a, t_r, anchor, grow, kind, cut, _ in self.spots:
             if 0.0 <= t_r < REVEAL_SECONDS:  # A name's reveal grains, as the fan's names have.
                 geo = self.geometry(text, grow, kind)
                 sx, sy = self.corner(geo, x, top, anchor)
@@ -5690,13 +5712,15 @@ class FlightsState:
         if seen <= 0.004:
             return self.spots
         flock, grow = self.flock, self.flock.stage.name_scale
+        infold = familiars.infold_scale(flock)  # A newborn's name draws in with the orrery as it fades.
         self.edge = flock.stage.box[0] - FLIGHT_MARGIN if flock.stage.box else None
         small = grow * familiars.LANDED_SCALE  # Landed lines are lettered smaller, so many fit (the model seats them).
         names = flock.names(now)
-        lines = [(n, "name", grow * familiars.NAME_SIZE, cut) for n, cut in zip(names, flock.name_cuts)] + [
-            (n, "label", grow, None) for n in flock.details(now)] + [
-            (p[:6], "label", small, p[6]) for p in (flock.landed_parts(now) if self.staged else ())]  # Main: none.
-        for (text, x, top, a, t_r, anchor), kind, grow, cut in lines:
+        lines = [(n, "name", grow * familiars.NAME_SIZE, cut, _name_tint(fam))
+                 for n, cut, fam in zip(names, flock.name_cuts, flock.name_families)] + [
+            (n, "label", grow, None, None) for n in flock.details(now)] + [
+            (p[:6], "label", small, p[6], None) for p in (flock.landed_parts(now) if self.staged else ())]  # Main: none.
+        for (text, x, top, a, t_r, anchor), kind, grow, cut, tint in lines:
             fade = seen if kind == "name" else seen * (1.0 - self.fan_k)
             if a * fade > 0.004:
                 text, t_r = _cased(text, kind), t_r if LETTERING else -1.0  # Only the pack's lettering has a dust reveal.
@@ -5705,7 +5729,9 @@ class FlightsState:
                     left = self.corner(geo, x, top, anchor)[0] + geo[0][0]
                     if left < -self.edge:  # Wider than the stage: it starts at the margin, and its tail fades (tail).
                         x, t_r = x - self.edge - left, -1.0
-                spot = (text, x, top, a * fade, t_r, anchor, grow, kind, cut)
+                if infold < 1.0:
+                    x, top = x * infold, flock.loop_y + (top - flock.loop_y) * infold
+                spot = (text, x, top, a * fade, t_r, anchor, grow, kind, cut, tint)
                 band = self.band
                 if kind == "name" and self.staged and band and familiars._gap(self.box(spot), band) < 0.0:
                     spot = spot[:3] + (a * fade * (1 - band[4]),) + spot[4:]  # It fades whole with the foot line.
@@ -5905,6 +5931,7 @@ class Scene:
         self.fanned_at = None  # The activity_at of the activity whose send fan has shown; after it, no send form.
         self.send_burst = 1.0  # Genesis: 1 bursts for a send that starts a thread, 0 breathes out to one in flight.
         self.held_sends = {}  # Ids of the sends held as launches (see handle), so a list sent again keeps them held.
+        self.genesis_fire = None  # When this thinking turn's one big bang fires (see handle), or None.
         # The companion stage (see CompanionStage): an acceleration every grain feels while the stage carries the presence, so it
         # travels as a body that trails a little; and the room a diagram lays out in there, or None for WIDTH_MAX.
         self.push = (0.0, 0.0)
@@ -5922,7 +5949,7 @@ class Scene:
                 self.state != "thinking" and self.dispatch.cut is None and not self.dispatch.leaving(t)):
             self.dispatch = None
             return False
-        if not self.dispatch.active(t) and not self._banging(t):
+        if not self.dispatch.active(t) and not self._banging(t) and not self._infold():
             self.dispatch = None
             return False
         return True
@@ -5935,6 +5962,13 @@ class Scene:
             b.bang_at is not None and b.finish_at is None and t < b.bang_at + familiars.BANG
             for b in fl.flock.bodies.values())
 
+    def _infold(self):
+        """The orrery spirals into the send's gathered form after its fan (familiars.fold): the form holds where it is
+        until the orrery has gone. Only then does the turn's next form start, or the presence rise to its rest."""
+        fl = self.flights
+        return (self.dispatch is not None and fl is not None and not fl.staged and fl.flock is not None
+                and fl.flock.stage is familiars.ORRERY and fl.visible())
+
     def send_clock(self, now):
         """For the send forms: when the first strand leaves its port, and how far the form has gathered into its
         centre as the fan leaves, 0 to 1."""
@@ -5942,6 +5976,8 @@ class Scene:
         if ds is None or not ds.rows:
             return self.form_at + devs_pack.SEND_FIRE, 0.0
         gather = 0.0 if ds.hold == 0.0 else min(1.0, max(0.0, (now - ds.t0 - ds.end_at) / DISPATCH_OUT))
+        if ds.clock_fire is not None:  # A fan after the turn's big bang keeps its fire, even if the turn ends.
+            return ds.clock_fire, gather
         return ds.t0 + ds.rows[0]["begin"], gather
 
     def _send_new(self):
@@ -6502,6 +6538,7 @@ class Scene:
             elif guide and guide["until"] == "listening" and state == "listening":
                 guide["text"], guide["code"], guide["heard"] = GUIDE_LISTENING, "", True
             self.state, self.state_at = state, now
+            self.genesis_fire = None  # A new turn gets its own big bang.
             self.pending = max(0.0, float(level)) if isinstance(level, (int, float)) else 0.0
             self.said = self.pending
             if state not in READING_STATES:
@@ -6546,7 +6583,9 @@ class Scene:
                 if not outcome_only:
                     # The strands wait for the send form to assemble; Nova's baked fan keeps its own timing.
                     lead = DISPATCH_FORM
-                    riding = self.form == "send_genesis" and now < self.form_at + devs_pack.SEND_FIRE
+                    # One big bang a turn: a send after it rides the burst that fired, and never fires again.
+                    spent = self.genesis_fire is not None and now >= self.genesis_fire
+                    riding = self.form == "send_genesis" and (now < self.form_at + devs_pack.SEND_FIRE or spent)
                     if not (self.pack_kind == "flipbook" and pack_player.has_dispatch_bake(self.pack)):
                         if self.form == "send_genesis" and not riding:
                             # A send after the genesis burst: the loop closes and fires again for it, from the loop.
@@ -6556,15 +6595,27 @@ class Scene:
                     ds = DispatchState(items, now, hold=self.dispatch_hold, rest_anchor=bool(self.home), lead=lead)
                     self.dispatch = ds if ds.rows else None
                     if self.dispatch is not None:  # Before this message's flights: a new thread is not in flight yet.
-                        new = 1.0 if self._send_new() else 0.0
+                        new = 1.0 if self._send_new() and not spent else 0.0
                         self.send_burst = max(self.send_burst, new) if riding else new  # One fire serves both.
+                        if spent:
+                            ds.clock_fire = self.genesis_fire
+                        if self.send_burst >= 1.0:
+                            ds.burst_fire = self.genesis_fire if spent else ds.t0 + ds.rows[0]["begin"]
+                            if not spent:
+                                self.genesis_fire = ds.burst_fire
                         if (not self.dark and self.flights_view != "off" and not self.flights_faulted and self.spring_gl
                                 and self.view is None and not self.flights_panel):
-                            # A launch (no thread yet) shows as its planet's birth alone: no strand, head, name or
-                            # mark of its own. Rook sends the turn's whole list again as each call streams in, so a
-                            # launch held before stays held once its thread is known: never a send's strand or comet.
+                            ds.orrery = True  # The orrery alone shows the send: births and comets, never a fan row.
+                            # A launch (no thread yet), or a send that wakes a thread with no planet in flight (see
+                            # _send_new), shows as its planet's birth alone: no strand, head, name or mark of its own.
+                            # Rook sends the turn's whole list again as each call streams in, so a send held before
+                            # stays held once its planet is in: never a send's strand or comet.
+                            fl = self.flights
+                            live = fl.flock.bodies if fl is not None and fl.flock is not None else {}
+
                             def launch(r):
-                                return ((not r["flight"] or r["id"] in self.held_sends)
+                                return ((not r["flight"] or r["id"] in self.held_sends or r["flight"] not in live
+                                         or live[r["flight"]].finish_at is not None)
                                         and r["outcome"] not in ("not-landed", "unknown"))
                             for row in ds.folded_rows:
                                 row["held"] = launch(row)
@@ -6575,6 +6626,8 @@ class Scene:
                                 r["id"] for r in ds._tracked_rows() if r.get("held") and r["id"] is not None))
                             for k in list(self.held_sends)[:-64]:  # Ids are per call: the last 64 cover a turn.
                                 del self.held_sends[k]
+        if isinstance(msg.get("planet_colors"), bool):  # Read by every frame's rows and names: a change shows at once.
+            familiars.PLANET_HUES = msg["planet_colors"]
         if msg.get("flights_view") in FLIGHT_VIEWS:
             self.flights_view = msg["flights_view"]
             if self.flights_view == "off":
@@ -9867,6 +9920,78 @@ void main() {
 _TIME_WRAP = 40.0 * math.pi  # Seamless common period for twinkle (1.55 -> 31 cycles) and glint (0.90 -> 18 cycles).
 
 
+# The Mac renderer gets the same surface from phone/forms.py. Only one small quad per planet or moon.
+WORLD_GLSL = """
+vec4 globe(vec2 uv, vec4 world, float power, bool light) {
+    float z = sqrt(max(0.0, 1.0 - dot(uv, uv)));
+    vec3 p = vec3(uv, z);
+    float day = smoothstep(-0.38, 0.94, dot(p, vec3(-0.50, -0.60, 0.62)));
+    // Unroll the axial tilt and pitch before longitude. All the dust stays attached through a full turn.
+    float seed = world.y, a = world.z, tilt = world.w;
+    p.xy = mat2(cos(tilt), -sin(tilt), sin(tilt), cos(tilt)) * p.xy;
+    p.yz = mat2(0.917, 0.399, -0.399, 0.917) * p.yz;
+    p.xz = mat2(cos(a), sin(a), -sin(a), cos(a)) * p.xz;
+    vec3 q = p + 0.16 * sin(4.0 * p.yzx + seed + 0.7 * sin(6.0 * p.zxy - seed));
+    q += 0.048 * sin(13.0 * q.zxy + seed);
+    float field = sin(4.7 * q.x + seed) + cos(4.4 * q.z - seed) + sin(5.6 * q.y + q.x);
+    float ridge = sin(14.0 * q.y + 4.0 * q.z + seed + 1.7 * sin(5.0 * q.x));
+
+    // Stagger the grains along each parallel. Fewer grains fit as the parallels narrow at the poles.
+    float lat = asin(clamp(p.y, -1.0, 1.0)) * 7.5 + 0.37 * sin(8.0 * q.x + seed + 0.58 * ridge);
+    float row = floor(lat + 0.5);
+    float count = max(1.0, floor(47.0 * cos(row / 7.5) + 0.5));
+    float u = atan(p.z, p.x) * count / 6.2831853 + 0.618 * row + seed + 0.33 * sin(9.0 * q.z - seed);
+    vec2 cell = vec2(mod(floor(u), count), row);
+    vec3 h = fract(cell.xyx * vec3(0.1031, 0.1030, 0.0973));
+    h += dot(h, h.yzx + 33.33);
+    vec3 jitter = fract((h.xxy + h.yzz) * h.zyx);
+    vec2 d = vec2(fract(u) - 0.5, lat - row) + 0.41 * (jitter.xy - 0.5);
+    float dust = (1.0 - smoothstep(0.0, 0.21, dot(d, d))) * (0.31 + 1.16 * jitter.z);
+    // Keep distant grains legible when several land on one pixel.
+    dust = mix(0.32, dust, smoothstep(0.0, 0.78, z));
+
+    int family = (int(world.x) - 1) % 3;
+    float cover, tone, crest;
+    if (family == 0) {
+        float land = field + 0.23 * ridge;
+        float cloud = sin(15.0 * p.y + 2.1 * sin(3.0 * p.x + seed) + 2.2 * p.z + 0.6 * ridge);
+        crest = smoothstep(0.76, 1.0, cloud) * smoothstep(-0.72, 0.58, sin(5.0 * q.x + seed) + q.z + 0.62 * ridge);
+        cover = max(smoothstep(-0.53, 0.07, land), crest);
+        tone = 0.22 + 0.74 * smoothstep(-0.32, 1.35, land);
+    } else if (family == 1) {
+        float wave = sin(12.0 * p.y + 1.45 * field + seed + 0.32 * ridge);
+        cover = smoothstep(-0.62, 0.27, wave);
+        crest = smoothstep(0.84, 1.18, wave + 0.24 * ridge);
+        tone = 0.31 + 0.54 * wave;
+    } else {
+        float fault = abs(field + 0.43 * ridge);
+        float lake = smoothstep(0.38, 1.32, field + 0.26 * ridge);
+        crest = 1.0 - smoothstep(0.0, 0.42, fault);
+        cover = max(lake, crest);
+        tone = 0.32 + 0.61 * lake;
+        day = 0.36 + 0.64 * day;
+    }
+    int i = 3 * family;
+    vec3 lo = light ? HUE_LIGHT[i] : HUE_TONES[i];
+    vec3 mid = light ? HUE_LIGHT[i+1] : HUE_TONES[i+1];
+    vec3 hi = light ? HUE_LIGHT[i+2] : HUE_TONES[i+2];
+    if (world.x > 3.5) {
+        lo = light ? GOLD_LIGHT[0] : vec3(0.64, 0.25, 0.025);
+        mid = light ? GOLD_LIGHT[1] : vec3(1.0, 0.66, 0.13);
+        hi = light ? GOLD_LIGHT[2] : vec3(1.0, 0.92, 0.62);
+    }
+    vec3 color = mix(mix(lo, mid, clamp(tone, 0.0, 1.0)), hi, crest);
+    float density = (0.055 + 0.945 * cover) * (0.22 + 0.92 * dust) + 0.29 * crest;
+    power *= smoothstep(0.12, 0.48, z);
+    if (light) {
+        float alpha = min(0.96, power * density * 1.4);
+        return vec4(color * (0.64 + 0.46 * day) * alpha, alpha);
+    }
+    return vec4(color * density * (0.15 + 0.85 * day) * power, 0.0);
+}
+"""
+
+
 def _build_soft_shaders(look):
     """Build live GLSL soft-grain, Kawase bloom, and warm-gold tonemap shaders directly from devs_pack.LOOK."""
     dk = look["dark"]
@@ -9885,6 +10010,28 @@ def _build_soft_shaders(look):
     bt = look.get("bloom_tint", (1.0, 0.78, 0.30))
     ht = look.get("highlight_target", (1.0, 0.89, 0.54))
     sp_cut = int(round(float(look.get("sparkle_fraction", 0.12)) * 100))
+    # The agent families' tints (familiars.HUES): grain tone 4 * k + t + w blends tone t of the gold into hues[k - 1]'s
+    # tone t by the weight w, its fractional part. tint() melts it evenly and bows its middle through the
+    # hue's bridge, so gold into a far hue stays clear and luminous there instead of passing through grey.
+    hues = look.get("hues") or []
+
+    def table(name, rows, empty=1):
+        rows = rows or [(0.0, 0.0, 0.0)] * empty
+        return (f"const vec3 {name}[{len(rows)}] = vec3[]("
+                + ", ".join(f"vec3({r:.4f}, {g:.4f}, {b:.4f})" for r, g, b in rows) + ");")
+    hue_glsl = "\n".join((table("HUE_TONES", [t for h in hues for t in h["tones_lin"]], 3),
+                          table("HUE_SPARK", [h["spark_lin"] for h in hues]),
+                          table("HUE_LIGHT", [t for h in hues for t in h["light"]], 3),
+                          table("HUE_LIGHT_SPARK", [h["light_spark"] for h in hues]),
+                          table("HUE_BRIDGE", [h.get("bridge_lin", (0.0, 0.0, 0.0)) for h in hues]),
+                          table("HUE_LIGHT_BRIDGE", [h.get("light_bridge", (0.0, 0.0, 0.0)) for h in hues]),
+                          # Dark: mixed in square-root light, so the change spreads evenly across the weight.
+                          "vec3 tint(vec3 g, vec3 h, float w, vec3 br) {",
+                          "    vec3 m = mix(sqrt(max(g, 0.0)), sqrt(max(h, 0.0)), w);",
+                          "    return m * m + w * (1.0 - w) * br;",
+                          "}",
+                          # Light: the theme's colours are already display values.
+                          "vec3 tint_light(vec3 g, vec3 h, float w, vec3 br) { return mix(g, h, w) + w * (1.0 - w) * br; }"))
     soft_vert = f"""#version 430 core
 layout(location = 0) in vec4 a0;  // x, y, depth_bright, z_norm
 layout(location = 1) in vec4 a1;  // vx, vy, rad_override, base
@@ -9895,12 +10042,19 @@ uniform vec2 origin, size_px;
 out vec2 v_uv;
 flat out vec3 v_col;
 flat out float v_alpha;
+flat out vec4 v_world;
+{hue_glsl}
 void main() {{
     float b = a1.w;
     float d_val = a0.z;
     uint gid = uint(gl_InstanceID);
+    int hue = min(int(a2.y) >> 2, {len(hues)});  // 0 for Rook's own gold, else an agent family's tint,
+    float hk = hue > 0 ? fract(a2.y) : 0.0;  // blended in by this weight.
+    int hi = max(hue, 1) - 1;
     bool is_spark = ((gid * 2654435761u) % 100u) < {sp_cut}u;
-    if (d_val <= 0.002 || (spark == 1 && (!is_spark || light_mode > 0))) {{
+    v_world = vec4(0.0);
+    if (d_val <= 0.002 || (spark == 1 && (!is_spark || light_mode > 0 || a2.z < 0.0))
+            || (a2.z < 0.0 && light_mode == 2)) {{
         gl_Position = vec4(-2.0, -2.0, 0.0, 1.0);
         v_uv = vec2(0.0);
         v_col = vec3(0.0);
@@ -9914,10 +10068,15 @@ void main() {{
     float alpha = 1.0;
     vec2 l_off = vec2(0.0);
     vec3 ember = vec3({emb[0]:.4f}, {emb[1]:.4f}, {emb[2]:.4f});
-    vec3 sp_col = color_set == 1 ? vec3(0.96, 0.90, 1.00) : mix(vec3({spk[0]:.4f}, {spk[1]:.4f}, {spk[2]:.4f}), ember, err);
+    vec3 sp_col = color_set == 1 ? vec3(0.96, 0.90, 1.00)
+        : mix(tint(vec3({spk[0]:.4f}, {spk[1]:.4f}, {spk[2]:.4f}), HUE_SPARK[hi], hk, HUE_BRIDGE[hi]), ember, err);
     float stretch = 0.0;
     vec2 vdir = vec2(1.0, 0.0);
-    if (spark == 1) {{
+    if (a2.z < 0.0) {{
+        v_world = vec4(-a2.z, a1.y, a1.x, a0.w);
+        rad = a1.z * scale;
+        col = vec3(d_val * intensity);
+    }} else if (spark == 1) {{
         rad = {float(look.get("spark_radius_px", 3.5)):.4f} * scale * min(1.0, size_k);
         col = sp_col * (0.28 * tw * d_val * intensity);
     }} else {{
@@ -9926,13 +10085,13 @@ void main() {{
         rad = a1.z > 0.0 ? a1.z * scale : 0.5 * max(d_floor, d_nom * (1.0 + {float(look.get("depth_size_gain", 0.28)):.4f} * zi)) * scale;
         float norm_b = clamp((b - 0.18) / 0.82, 0.0, 1.0);
         float blue_cut = light_mode > 0 ? 0.0 : min(share, {float(look.get("blue_max_share", 0.02)):.4f});
-        int t = a2.z < blue_cut ? 3 : int(a2.y);
+        int t = a2.z < blue_cut ? 3 : int(a2.y) & 3;
         if (light_mode == 2 && color_set == 0) {{
             // Warm chestnut drop shadow pass for light theme (matches _raster_soft_light).
             rad *= {l_gain * lsh_sc:.4f};
             float d_cl = clamp(d_val, 0.25, 1.35) * intensity;
             alpha = min(0.28, {lsh_al:.4f} * (0.55 + 0.45 * norm_b) * min(1.15, d_cl));
-            col = vec3({lsh_rgb[0]:.4f}, {lsh_rgb[1]:.4f}, {lsh_rgb[2]:.4f});
+            col = mix(vec3({lsh_rgb[0]:.4f}, {lsh_rgb[1]:.4f}, {lsh_rgb[2]:.4f}), 0.75 * HUE_LIGHT[3 * hi], hk);
             l_off = vec2({float(lsh_off[0]):.4f}, {float(lsh_off[1]):.4f}) * scale;
         }} else if (light_mode == 1 && color_set == 0) {{
             rad *= {l_gain * 1.02:.4f};
@@ -9941,14 +10100,22 @@ void main() {{
             if (t == 3) {{
                 col = vec3({lac[0]:.4f}, {lac[1]:.4f}, {lac[2]:.4f});
             }} else if (is_spark) {{
-                col = vec3({lsc[0]:.4f}, {lsc[1]:.4f}, {lsc[2]:.4f});
+                col = tint_light(vec3({lsc[0]:.4f}, {lsc[1]:.4f}, {lsc[2]:.4f}), HUE_LIGHT_SPARK[hi], hk, HUE_LIGHT_BRIDGE[hi]);
             }} else {{
                 float u_z = clamp(0.5 + 0.45 * zi + 0.12 * (float(t) - 1.0), 0.0, 1.0);
+                if (hk > 0.0) u_z = mix(u_z, float(t) * 0.5, hk);
                 vec3 c_far = vec3({laf[0]:.4f}, {laf[1]:.4f}, {laf[2]:.4f});
                 vec3 c_mid = vec3({lam[0]:.4f}, {lam[1]:.4f}, {lam[2]:.4f});
                 vec3 c_near = vec3({lan[0]:.4f}, {lan[1]:.4f}, {lan[2]:.4f});
+                if (hk > 0.0) {{
+                    c_far = tint_light(c_far, HUE_LIGHT[3 * hi], hk, HUE_LIGHT_BRIDGE[hi]);
+                    c_mid = tint_light(c_mid, HUE_LIGHT[3 * hi + 1], hk, HUE_LIGHT_BRIDGE[hi]);
+                    c_near = tint_light(c_near, HUE_LIGHT[3 * hi + 2], hk, HUE_LIGHT_BRIDGE[hi]);
+                }}
                 col = u_z < 0.5 ? mix(c_far, c_mid, u_z * 2.0) : mix(c_mid, c_near, (u_z - 0.5) * 2.0);
             }}
+            // Silver shadows between the white grains keep the shell legible on paper.
+            if (hue == 1 && t == 2 && hk > 0.99) col = mix(vec3(0.19, 0.32, 0.39), col, smoothstep(0.42, 0.83, b));
             col = mix(col, vec3(0.70, 0.18, 0.10), err);
         }} else if (color_set == 1) {{
             // Nova plasma stand-in (violet, pink, white-lavender core, cyan) until forge dispatch flipbook lands.
@@ -9968,10 +10135,11 @@ void main() {{
                     : t == 1 ? vec3({t1[0]:.4f}, {t1[1]:.4f}, {t1[2]:.4f})
                     : vec3({t2[0]:.4f}, {t2[1]:.4f}, {t2[2]:.4f});
                 col = mix(col, ember, err);
-                if (t < 3 && zi != 0.0) {{
+                if (t < 3 && zi != 0.0) {{  // The gold's warmth by depth; a tint keeps its own.
                     col.g = clamp(col.g * (1.0 + 0.12 * zi), 0.34, 0.95);
                     col.b = clamp(col.b * (1.0 + 0.28 * zi), 0.03, 0.60);
                 }}
+                if (t < 3 && hk > 0.0) col = tint(col, mix(HUE_TONES[3 * hi + t], ember, err), hk, HUE_BRIDGE[hi]);
                 col *= (0.38 + 0.50 * norm_b) * d_val * intensity * en_gain;
             }}
             if (glint_k > 0.0 && (is_spark || t < 3)) {{
@@ -9981,7 +10149,7 @@ void main() {{
                                           max(0.05, 0.65 + 0.55 * zi) + 0.25 * sin(u_time * 0.9 + float(gid) * 0.73)));
                 float ndh = dot(nrm, vec3(-0.30, -0.42, 0.856));
                 if (ndh > 0.55) {{
-                    vec3 glint_col = mix(vec3(1.0, 0.84, 0.44), ember, err);
+                    vec3 glint_col = mix(tint(vec3(1.0, 0.84, 0.44), HUE_SPARK[hi], hk, HUE_BRIDGE[hi]), ember, err);
                     col += glint_col * (pow(ndh, 20.0) * 1.45 * glint_k * d_val * intensity * en_gain);
                 }}
             }}
@@ -10008,11 +10176,19 @@ void main() {{
 in vec2 v_uv;
 flat in vec3 v_col;
 flat in float v_alpha;
+flat in vec4 v_world;
+{hue_glsl}
+{table("GOLD_LIGHT", [laf, lam, lsc])}
+{WORLD_GLSL}
 uniform int spark, light_mode;
 out vec4 result;
 void main() {{
     float u2 = dot(v_uv, v_uv);
     if (u2 >= 1.0) discard;
+    if (v_world.x > 0.0) {{
+        result = globe(v_uv, v_world, v_col.x, light_mode == 1);
+        return;
+    }}
     if (light_mode == 2) {{
         float w = (1.0 - u2) * (1.0 - u2);
         float a = clamp(v_alpha * w, 0.0, 1.0);
@@ -10064,8 +10240,12 @@ void main() {{
     ivec2 ip = ivec2(gl_FragCoord.xy);
     vec2 uv = gl_FragCoord.xy / vec2(textureSize(hdr_tex, 0));
     vec3 rgb = texelFetch(hdr_tex, ip, 0).rgb;
-    vec3 btint = nova_tm == 1 ? vec3(0.75, 0.52, 1.00) : vec3({bt[0]:.4f}, {bt[1]:.4f}, {bt[2]:.4f});
-    if (has_bloom == 1) rgb += bloom_strength * btint * texture(bloom_tex, uv).rgb;
+    // The glow and the highlight lean gold, but a cool pixel (a Codex or Antigravity tint) keeps its own hue: gold's
+    // blue stays under 0.3 of its red, so the gold's glow is unchanged.
+    vec3 bl = has_bloom == 1 ? texture(bloom_tex, uv).rgb : vec3(0.0);
+    float bl_cool = nova_tm == 1 ? 0.0 : smoothstep(0.45, 0.85, bl.b / max(bl.r, 1e-4));
+    vec3 btint = nova_tm == 1 ? vec3(0.75, 0.52, 1.00) : mix(vec3({bt[0]:.4f}, {bt[1]:.4f}, {bt[2]:.4f}), vec3(0.86), bl_cool);
+    rgb += bloom_strength * btint * bl;
     vec4 s = vec4(0.0);
     if (has_under == 1) {{
         vec2 p = gl_FragCoord.xy - under_at - 0.5, f = fract(p);
@@ -10082,7 +10262,9 @@ void main() {{
         float y_tm = 1.0 - exp(-{float(look.get("tonemap_exposure", 1.52)):.4f} * y);
         float t_hot = y / (y + {float(look.get("highlight_knee", 1.55)):.4f});
         float hot = min({float(look.get("highlight_cap", 0.48)):.4f}, t_hot * t_hot * 0.88);
-        vec3 htarg = nova_tm == 1 ? vec3(1.00, 0.94, 1.00) : vec3({ht[0]:.4f}, {ht[1]:.4f}, {ht[2]:.4f});
+        float cool = nova_tm == 1 ? 0.0 : smoothstep(0.45, 0.85, rgb.b / max(rgb.r, 1e-4));
+        vec3 htarg = nova_tm == 1 ? vec3(1.00, 0.94, 1.00)
+            : mix(vec3({ht[0]:.4f}, {ht[1]:.4f}, {ht[2]:.4f}), vec3(0.93, 0.95, 1.00), cool);
         vec3 lin = rgb * (y_tm / y) * (1.0 - hot) + htarg * (y_tm * hot);
         vec3 sr = vec3(lin2srgb(lin.r), lin2srgb(lin.g), lin2srgb(lin.b));
         if (dither_k > 0.0) {{
@@ -13179,12 +13361,12 @@ class Overlay(Gtk.Application):
         """The flights' names about the loop's centre (cx, cy), from cached textures: each revealed in the Filament
         lettering's dust as the fan's names are, then faded with its body and the view."""
         flights = self.scene.flights
-        for text, x, top, alpha, t_r, anchor, grow, kind, cut in flights.spots if flights is not None else ():
-            key = ("flight", text, scale, grow, kind, _flight_font(), id(PALETTE))  # Whole: the mask makes the cut.
+        for text, x, top, alpha, t_r, anchor, grow, kind, cut, tint in flights.spots if flights is not None else ():
+            key = ("flight", text, scale, grow, kind, _flight_font(), id(PALETTE), tint)  # Whole: the mask cuts.
             if key not in self._name_textures:
                 while len(self._name_textures) > max(64, 2 * len(flights.spots)):  # The oldest goes; on screen stays.
                     del self._name_textures[next(iter(self._name_textures))]
-                sprite = _flight_sprite(self._probe_cr, text, scale, grow, kind)
+                sprite = _flight_sprite(self._probe_cr, text, scale, grow, kind, tint)
                 self._name_textures[key] = (DispatchState._surface_to_texture(sprite),
                                             sprite.get_width() / scale, sprite.get_height() / scale)
             texture, tw, th = self._name_textures[key]

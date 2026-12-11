@@ -1029,11 +1029,13 @@ def bloom_input(rows, x0, y0, w, h):
                 if u2 < 1.0:
                     hdr[py * w + px] += v * math.exp(-k * u2) * (1.0 - u2)
     for i in range(0, len(rows), 11):
-        x, y, d, _, _, _, rad, base, _, tone, _ = rows[i:i + 11]
+        x, y, d, _, _, _, rad, base, _, tone, rank = rows[i:i + 11]
         if d <= 0.002:
             continue
         nb = min(1.0, max(0.0, (base - 0.18) / 0.82))
-        if fm._spark(i // 11) and sum(1 for px, py, pd in lit if (px - x) ** 2 + (py - y) ** 2 < 2.25
+        if rank < 0:  # The surface never sparkles. Assume a bright crest across the entire face.
+            splat(x, y, rad, 0.0, d)
+        elif fm._spark(i // 11) and sum(1 for px, py, pd in lit if (px - x) ** 2 + (py - y) ** 2 < 2.25
                                       and pd >= 0.1 * d) > 1:
             splat(x, y, rad, 3.95, spark_lum * (0.72 + 0.28 * nb) * 2.25 * 1.24 * d * 1.22)  # Twinkle at its peak.
             splat(x, y, 3.5, 3.4, spark_lum * 0.28 * 1.24 * d)
@@ -1680,6 +1682,7 @@ def condense_check(stage, n):
         settled = fm._planet_shape(b.grains, b.mats(), x, y, size, light, b.breath(now), 1.0)
         for o, k in flock._sparks(b):  # Its sparkle slots, evened out as _body_rows draws them.
             settled[o] *= k
+        flock._surface(settled, b, x, y, size, light * b.breath(now) ** fm.SCREEN_GAMMA, b.spec.phase)
         for part, idx in parts.items():
             if part != "of" and part not in done and idx and all(math.hypot(pts[i * 11] - settled[i * 11], pts[i * 11 + 1] - settled[
                     i * 11 + 1]) < 0.5 and abs(pts[i * 11 + 2] - settled[i * 11 + 2]) < 0.002 for i in idx):
