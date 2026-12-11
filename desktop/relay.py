@@ -634,6 +634,8 @@ def settings_command(argv):
         values["thread_milestones"] = dict(zip(("value", "source"), settings.thread_milestones_in_force(saved_file)))
         values["debug_replay"] = dict(zip(("value", "source"), settings.debug_replay_in_force(saved_file)))
         values["flights_view"] = dict(zip(("value", "source"), settings.flights_view_in_force(saved_file)))
+        for key in settings.FLIGHT_COLORS:
+            values[key] = dict(zip(("value", "source"), settings.flight_colors_in_force(saved_file, key)))
         values["nightly_reflection"] = dict(zip(("value", "source"), settings.nightly_reflection_in_force(saved_file)))
         values["memory"] = dict(zip(("value", "source"), settings.memory_in_force(saved_file)))
         # Rook reads side_chat at each side question. The side keys are those the running Rook armed, else the file's.
@@ -864,6 +866,29 @@ def settings_command(argv):
                 "hover": "The threads in flight show when the pointer rests on Rook's loop.",
                 "always": "The threads in flight show around Rook's loop all the time.",
                 "off": "The threads in flight no longer show."}[value])
+        return
+    if key in settings.FLIGHT_COLORS:  # Only the overlay draws them: no voice reload.
+        value = value.strip().lower()
+        old = settings.flight_colors_in_force(saved, key)[0]
+        if value == "previous":
+            if key not in previous:
+                leave(f"There is no previous {key} to go back to.")
+            value = previous[key]
+        if value not in settings.FLIGHT_COLOR_MODES:
+            leave(f"{key} must be on or off. {value} is not one of them.")
+        save_checked({**saved, key: value}, {**previous, key: old}, updated={key})
+        answer = ask_rook("overlay")
+        what = "planets" if key == "planet_colors" else "moons"
+        if answer is None:
+            utter(f"Saved {key} = {value}. Rook is not running, so it takes effect at Rook's next start.")
+        elif not answer.get("ok"):
+            utter(f"Saved {key} = {value}. The running Rook did not take it ({answer.get('error')}), so it takes effect "
+                  "at Rook's next start.")
+        elif value == "on":
+            utter(f"Saved {key} = on. The {what} in flight take their agent's colour: Codex silver, Antigravity blue "
+                  "and Claude terracotta.")
+        else:
+            utter(f"Saved {key} = off. The {what} in flight are Rook's gold.")
         return
     if key == "update_check":  # The daily check reads the file at each look, so nothing is applied now.
         value = value.strip().lower()

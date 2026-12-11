@@ -105,14 +105,32 @@ const RookFlights = (() => {
 
   const lit = (face, floor) => LIT_PEAK * (floor + (1 - floor) * smooth((face + 0.2) / 1.1));
 
+  // familiars.family_of and HUES: an agent family's tint, by its model first (Antigravity can run a Claude model),
+  // then its agent. 3 is Claude terracotta, 2 Antigravity blue, 1 Codex silver (the Devs look's hues[k - 1]), and 0
+  // Rook's own gold, for Herdr, Pi or anything unknown.
+  const HUE_WORDS = [[3, ["claude", "opus", "sonnet", "haiku", "fable"]], [2, ["gemini", "antigravity", "neon"]],
+                     [1, ["codex", "gpt", "sol", "o1", "o3", "o4"]]];
+  function hueOf(model, agent) {
+    for (const name of [model, agent]) {
+      const words = new Set(String(name || "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/));
+      for (const [hue, list] of HUE_WORDS) if (list.some((w) => words.has(w))) return hue;
+      if (words.has("herdr") || words.has("pi")) return 0;
+    }
+    return 0;
+  }
+  // A subagent's own tint, or null when it names neither agent nor model: its moon takes its planet's.
+  const moonHue = (c) => (c.agent || c.model ? hueOf(c.model, c.agent) : null);
+
   function create() {
     const rows = new Float32Array(POOL * 6);
-    const frame = { rows, count: 0, offsetY: 0 };
+    const hues = new Float32Array(POOL);  // Each grain's tint (see hueOf), drawn by RookPresence's DustGL.
+    const frame = { rows, hues, count: 0, offsetY: 0 };
     const p3 = [0, 0, 0];
     const bodies = new Map();  // id: body, in arrival order.
     const labels = [];  // This frame's names and the pointed planet's detail line (see names).
     const fl = {
       view: "hover", stage: CRESCENT, known: new Map(), last: null,
+      planetColors: true, moonColors: false,  // The planet_colors and moon_colors settings.
       hoverOn: false, hoverUntil: -Infinity, hovered: null, hoverK: 0, hoverA: 0,
       outP: 0, giveP: 0, out: 0, give: 0, fanK: 0, drop: 0, dropVel: 0,
       phase: 0, traceA: 0, spread: 1, quiet: 0,
@@ -248,12 +266,15 @@ const RookFlights = (() => {
       }
       const b = {
         id: f.id, name: f.name, model: f.model || f.agent || "", doing: f.doing !== f.name ? f.doing : null,
+        hue: hueOf(f.model, f.agent),
         look: look(f.id), seat, seatFrom: seat, seatAt: -Infinity, theta: seat, born: now, origin: false,
         bangAt: null, finishAt: null, askingAt: null, answeredAt: null, phase: 0, moonT: 0, rate: 1, ask: 0, liftK: 0,
         // On the line as drawn now, at the others' size.
         shrink: live.length ? live[0].shrink : 1, spread: fl.spread, nameA: 0, behind: 0, last: null, low: 0, moons: [],
       };
-      for (const c of f.children) b.moons.push({ id: c.id, born: now - MOON_CONDENSE, gone: null, place: b.moons.length });
+      for (const c of f.children) {
+        b.moons.push({ id: c.id, hue: moonHue(c), born: now - MOON_CONDENSE, gone: null, place: b.moons.length });
+      }
       if (f.state === "asking") b.askingAt = now;
       bodies.set(f.id, b);
       return b;
@@ -312,7 +333,10 @@ const RookFlights = (() => {
         const kids = [], kidIds = new Set();
         for (const c of Array.isArray(f.children) ? f.children : []) {
           const cid = c && typeof c === "object" ? text(c.id) : "";
-          if (cid && !kidIds.has(cid)) { kidIds.add(cid); kids.push({ id: cid }); }
+          if (cid && !kidIds.has(cid)) {
+            kidIds.add(cid);
+            kids.push({ id: cid, agent: text(c.agent, 60), model: text(c.model, 60) });
+          }
         }
         out.push({ id, name: text(f.name) || "A thread", agent: text(f.agent, 60), model: text(f.model, 60),
                    state: f.state, doing: text(f.doing), children: kids });
@@ -341,9 +365,13 @@ const RookFlights = (() => {
         b.doing = f.doing !== f.name ? f.doing : null;
         if (f.state === "asking" && (b.askingAt === null || b.answeredAt !== null)) [b.askingAt, b.answeredAt] = [now, null];
         else if (f.state === "working" && b.askingAt !== null && b.answeredAt === null) b.answeredAt = shown ? now : -Infinity;
-        const kids = new Set(f.children.map((c) => c.id));
+        const kids = new Map(f.children.map((c) => [c.id, c]));
         const live = new Set(b.moons.filter((m) => m.gone === null).map((m) => m.id));
-        for (const cid of kids) if (!live.has(cid)) b.moons.push({ id: cid, born: shown ? now : now - MOON_CONDENSE, gone: null, place: b.moons.length });
+        for (const [cid, c] of kids) {
+          if (!live.has(cid)) {
+            b.moons.push({ id: cid, hue: moonHue(c), born: shown ? now : now - MOON_CONDENSE, gone: null, place: b.moons.length });
+          }
+        }
         for (const m of b.moons) if (m.gone === null && !kids.has(m.id)) m.gone = shown ? now : -Infinity;
       }
       const ids = new Set(flights.map((f) => f.id));
@@ -393,8 +421,10 @@ const RookFlights = (() => {
 
     // ---- rows ----
     let n = 0;
+    let hue = 0;  // The tint the next grains take: set for each planet, moon and comet, else Rook's gold.
     function put(x, y, v, z, vx, vy) {
       if (n >= POOL) return;
+      hues[n] = hue;
       const k = n * 6;
       rows[k] = x;
       rows[k + 1] = y + LOOP_Y;
@@ -499,6 +529,7 @@ const RookFlights = (() => {
       const lk = b.look, ph = b.phase, ct = cos(lk.tilt), st = sin(lk.tilt);
       const cr = cos(lk.roll), sr = sin(lk.roll), co = cos(lk.open), so = sin(lk.open);
       const depth = 0.45 * z;
+      hue = fl.planetColors ? b.hue : 0;
       for (let j = 0; j < lk.n; j++) {
         let gx, gy, gz = 0, v;
         const kind = lk.kind[j], a = lk.pa[j], w = lk.pb[j];
@@ -531,6 +562,7 @@ const RookFlights = (() => {
       let k = 0;
       for (const m of b.moons) {
         const from = n;
+        hue = fl.moonColors ? m.hue ?? b.hue : 0;
         const grow = smooth((now - m.born) / MOON_CONDENSE) * (m.gone === null ? 1 : 1 - smooth((now - m.gone) / MOON_THIN));
         const ang = TAU * (MOON_PHASES[k % 4] + b.moonT / MOON_LAP) + 0.15 * (k >> 2);
         if (m.gone === null) k += 1;
@@ -758,6 +790,7 @@ const RookFlights = (() => {
         }
         if (b.finishAt !== null) thin(from, orders, x, y, size, now - b.finishAt, THIN);
         fold(b, from, x, y, size, now);
+        hue = 0;
       }
       for (const [id, t0] of fl.throws) {  // Thrown from the loop's lobe on the planet's side, swinging round into it.
         const b = bodies.get(id), t = now - t0;
@@ -775,7 +808,9 @@ const RookFlights = (() => {
         const d = hypot(lx - x, ly - y) || 1, ux = (lx - x) / d, uy = (ly - y) / d;
         const bow = BEAM_BOW * (d - size) * (x * uy - y * ux > 0 ? 1 : -1);
         const x0 = x + ux * size, y0 = y + uy * size;
+        hue = fl.planetColors ? b.hue : 0;  // A thread's news comes in its planet's colour.
         comet(x0, y0, (x0 + lx) / 2 - uy * bow, (y0 + ly) / 2 + ux * bow, lx, ly, t, flight);
+        hue = 0;
       }
       waves(now);
       if (fl.give < 1) for (let j = 0; j < n; j++) rows[j * 6 + 2] *= fl.give;
@@ -889,6 +924,11 @@ const RookFlights = (() => {
         if (["hover", "always", "off"].includes(v)) fl.view = v;
         if (v === "off") { bodies.clear(); fl.fan = null; }
       },
+      // The planet_colors and moon_colors settings, each true or false: every frame's rows read them.
+      setColors(planets, moons) {
+        if (typeof planets === "boolean") fl.planetColors = planets;
+        if (typeof moons === "boolean") fl.moonColors = moons;
+      },
       // Whether a hover on the resting loop may open the crescent: flights in flight, and room to draw them.
       hoverable: () => fl.view !== "off" && fl.drawable && [...bodies.values()].some((b) => b.finishAt === null),
       info: () => ({
@@ -901,5 +941,5 @@ const RookFlights = (() => {
     };
   }
 
-  return { create, BANG, NEWBORN_NAME, THROW_TIME, DROP };
+  return { create, hueOf, BANG, NEWBORN_NAME, THROW_TIME, DROP };
 })();

@@ -609,6 +609,9 @@ def check():
     assert fm.family_of("herdr", None) == fm.family_of(None, None) == fm.family_of("pi", "x") == "pod"
     assert [fm.family_of(agent, None) for agent in ("claudeAgent", "codex", "antigravity", "pi")] == [
         "bell", "star", "whorl", "pod"], "an agent kind with no model"
+    assert fm.family_of("codex", "o3-mini") == fm.family_of(None, "o4") == "star", "OpenAI's o models are Codex's"
+    assert ov._moon_family({"agent": "codex", "model": None}) == "star" and ov._moon_family(
+        {"agent": "", "model": ""}) is None, "a subagent with no agent or model takes its planet's colour"
     _, sc = main_scene()
     t = [0.0]
 
@@ -654,6 +657,18 @@ def check():
     assert "oak/t2" in fl.flock.bodies and fl.flock.bodies["oak/t2"].origin is not None, "born on screen"
     assert len([y for y in b0.young if y.gone is None]) == 2 and b1.asking_at == t[0] and b1.answered_at is None
     run_for(1.0)
+
+    def hues(b, moons=False):  # The tints a body's grains (or its moons') draw with: tone // HUE_STEP (familiars.HUES).
+        rows = fl.flock.rows(t[0])
+        sets = [(y.slot, y.grains) for y in b.young if y.slot is not None] if moons else [(b.slot, len(b.grains))]
+        return {int(rows[i * 11 + 9] // fm.HUE_STEP) for slot, n in sets for i in fm.slot_range(slot, n)}
+    assert hues(b0) == {fm.HUES["bell"]} and hues(b0, True) == {0}, "a Claude planet in terracotta, its moons gold"
+    assert hues(fl.flock.bodies["oak/t2"]) == {fm.HUES["star"]}, "a Codex planet in silver"
+    feed(sc, {"moon_colors": True}, t[0])
+    assert hues(b0, True) == {fm.HUES["bell"]}, "moon_colors on: at once, each moon in its own agent's colour"
+    feed(sc, {"planet_colors": False, "moon_colors": False}, t[0])
+    assert hues(b0) == hues(b0, True) == {0}, "both off: all Rook's gold"
+    feed(sc, {"planet_colors": True}, t[0])
     feed(sc, {"flights": roster([0, 1, 2], young={0: 1})}, t[0])
     assert len([y for y in b0.young if y.gone is None]) == 1 and b1.answered_at == t[0], "a young home, an answer"
     feed(sc, {"flights": roster([0, 1, 2], asking=(1,), young={0: 1})}, t[0])

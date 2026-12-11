@@ -5231,6 +5231,7 @@ def _parse_flights(items):
             if isinstance(c, dict) and (cid := _clean_dispatch_text(c.get("id"))) and cid not in kid_ids:
                 kid_ids.add(cid)
                 kids.append({"id": cid, "name": _clean_dispatch_text(c.get("name")),
+                             "agent": _clean_dispatch_text(c.get("agent"), 60),
                              "model": _clean_dispatch_text(c.get("model"), 60), "since": _flight_seconds(c.get("since")),
                              "doing": _clean_dispatch_text(c.get("doing"))})
         out.append({"id": fid, "name": _clean_dispatch_text(f.get("name")) or "A thread",
@@ -5239,6 +5240,11 @@ def _parse_flights(items):
                     "since": _flight_seconds(f.get("since")), "finished": _flight_seconds(f.get("finished")),
                     "doing": _clean_dispatch_text(f.get("doing")), "children": kids})
     return out
+
+
+def _moon_family(child):
+    """A subagent's own family, or None when its flight names neither agent nor model: its moon takes its parent's."""
+    return familiars.family_of(child["agent"], child["model"]) if child["agent"] or child["model"] else None
 
 
 def _flight_font():
@@ -5338,7 +5344,7 @@ class FlightsState:
         b = flock.add(f["id"], f["name"], familiars.family_of(f["agent"], f["model"]), now, origin=origin, later=later)
         self._detail(f, now)
         for c in f["children"]:
-            flock.spawn(f["id"], c["id"], now)
+            flock.spawn(f["id"], c["id"], now, _moon_family(c))
         if f["state"] == "asking" and later:
             b.asking_at = now  # Seated afresh, it keeps asking: no new question, so no pulse (and no seat yet).
         elif f["state"] == "asking":
@@ -5388,11 +5394,11 @@ class FlightsState:
                 flock.answered(fid, now)
             elif f["state"] == "working" and b.asking_at is not None and b.answered_at is None:
                 familiars.answered_now(flock, fid, now)  # Unseen, the pose ends at once.
-            kids = dict.fromkeys(c["id"] for c in f["children"])  # In order, each once.
+            kids = {c["id"]: c for c in f["children"]}  # In order, each once.
             live = dict.fromkeys(y.cid for y in b.young if y.gone is None)
-            for cid in kids:
+            for cid, c in kids.items():
                 if cid not in live:
-                    flock.spawn(fid, cid, now)
+                    flock.spawn(fid, cid, now, _moon_family(c))
             for cid in live:
                 if cid not in kids:
                     if shown:
@@ -6578,6 +6584,9 @@ class Scene:
                                 r["id"] for r in ds._tracked_rows() if r.get("held") and r["id"] is not None))
                             for k in list(self.held_sends)[:-64]:  # Ids are per call: the last 64 cover a turn.
                                 del self.held_sends[k]
+        for key, setting in (("planet_colors", "PLANET_HUES"), ("moon_colors", "MOON_HUES")):
+            if isinstance(msg.get(key), bool):  # Read by every frame's rows: the flights change colour at once.
+                setattr(familiars, setting, msg[key])
         if msg.get("flights_view") in FLIGHT_VIEWS:
             self.flights_view = msg["flights_view"]
             if self.flights_view == "off":
@@ -9888,6 +9897,17 @@ def _build_soft_shaders(look):
     bt = look.get("bloom_tint", (1.0, 0.78, 0.30))
     ht = look.get("highlight_target", (1.0, 0.89, 0.54))
     sp_cut = int(round(float(look.get("sparkle_fraction", 0.12)) * 100))
+    # The agent families' tints (familiars.HUES): grain tone 4 * k + t draws hues[k - 1]'s tone t in place of the gold.
+    hues = look.get("hues") or []
+
+    def table(name, rows):
+        rows = rows or [(0.0, 0.0, 0.0)]
+        return (f"const vec3 {name}[{len(rows)}] = vec3[]("
+                + ", ".join(f"vec3({r:.4f}, {g:.4f}, {b:.4f})" for r, g, b in rows) + ");")
+    hue_glsl = "\n".join((table("HUE_TONES", [t for h in hues for t in h["tones_lin"]]),
+                          table("HUE_SPARK", [h["spark_lin"] for h in hues]),
+                          table("HUE_LIGHT", [t for h in hues for t in h["light"]]),
+                          table("HUE_LIGHT_SPARK", [h["light_spark"] for h in hues])))
     soft_vert = f"""#version 430 core
 layout(location = 0) in vec4 a0;  // x, y, depth_bright, z_norm
 layout(location = 1) in vec4 a1;  // vx, vy, rad_override, base
@@ -9898,10 +9918,12 @@ uniform vec2 origin, size_px;
 out vec2 v_uv;
 flat out vec3 v_col;
 flat out float v_alpha;
+{hue_glsl}
 void main() {{
     float b = a1.w;
     float d_val = a0.z;
     uint gid = uint(gl_InstanceID);
+    int hue = min(int(a2.y) >> 2, {len(hues)});  // 0 for Rook's own gold, else an agent family's tint.
     bool is_spark = ((gid * 2654435761u) % 100u) < {sp_cut}u;
     if (d_val <= 0.002 || (spark == 1 && (!is_spark || light_mode > 0))) {{
         gl_Position = vec4(-2.0, -2.0, 0.0, 1.0);
@@ -9917,7 +9939,8 @@ void main() {{
     float alpha = 1.0;
     vec2 l_off = vec2(0.0);
     vec3 ember = vec3({emb[0]:.4f}, {emb[1]:.4f}, {emb[2]:.4f});
-    vec3 sp_col = color_set == 1 ? vec3(0.96, 0.90, 1.00) : mix(vec3({spk[0]:.4f}, {spk[1]:.4f}, {spk[2]:.4f}), ember, err);
+    vec3 sp_col = color_set == 1 ? vec3(0.96, 0.90, 1.00)
+        : mix(hue > 0 ? HUE_SPARK[hue - 1] : vec3({spk[0]:.4f}, {spk[1]:.4f}, {spk[2]:.4f}), ember, err);
     float stretch = 0.0;
     vec2 vdir = vec2(1.0, 0.0);
     if (spark == 1) {{
@@ -9929,13 +9952,13 @@ void main() {{
         rad = a1.z > 0.0 ? a1.z * scale : 0.5 * max(d_floor, d_nom * (1.0 + {float(look.get("depth_size_gain", 0.28)):.4f} * zi)) * scale;
         float norm_b = clamp((b - 0.18) / 0.82, 0.0, 1.0);
         float blue_cut = light_mode > 0 ? 0.0 : min(share, {float(look.get("blue_max_share", 0.02)):.4f});
-        int t = a2.z < blue_cut ? 3 : int(a2.y);
+        int t = a2.z < blue_cut ? 3 : int(a2.y) & 3;
         if (light_mode == 2 && color_set == 0) {{
             // Warm chestnut drop shadow pass for light theme (matches _raster_soft_light).
             rad *= {l_gain * lsh_sc:.4f};
             float d_cl = clamp(d_val, 0.25, 1.35) * intensity;
             alpha = min(0.28, {lsh_al:.4f} * (0.55 + 0.45 * norm_b) * min(1.15, d_cl));
-            col = vec3({lsh_rgb[0]:.4f}, {lsh_rgb[1]:.4f}, {lsh_rgb[2]:.4f});
+            col = hue > 0 ? 0.75 * HUE_LIGHT[3 * hue - 3] : vec3({lsh_rgb[0]:.4f}, {lsh_rgb[1]:.4f}, {lsh_rgb[2]:.4f});
             l_off = vec2({float(lsh_off[0]):.4f}, {float(lsh_off[1]):.4f}) * scale;
         }} else if (light_mode == 1 && color_set == 0) {{
             rad *= {l_gain * 1.02:.4f};
@@ -9944,12 +9967,12 @@ void main() {{
             if (t == 3) {{
                 col = vec3({lac[0]:.4f}, {lac[1]:.4f}, {lac[2]:.4f});
             }} else if (is_spark) {{
-                col = vec3({lsc[0]:.4f}, {lsc[1]:.4f}, {lsc[2]:.4f});
+                col = hue > 0 ? HUE_LIGHT_SPARK[hue - 1] : vec3({lsc[0]:.4f}, {lsc[1]:.4f}, {lsc[2]:.4f});
             }} else {{
                 float u_z = clamp(0.5 + 0.45 * zi + 0.12 * (float(t) - 1.0), 0.0, 1.0);
-                vec3 c_far = vec3({laf[0]:.4f}, {laf[1]:.4f}, {laf[2]:.4f});
-                vec3 c_mid = vec3({lam[0]:.4f}, {lam[1]:.4f}, {lam[2]:.4f});
-                vec3 c_near = vec3({lan[0]:.4f}, {lan[1]:.4f}, {lan[2]:.4f});
+                vec3 c_far = hue > 0 ? HUE_LIGHT[3 * hue - 3] : vec3({laf[0]:.4f}, {laf[1]:.4f}, {laf[2]:.4f});
+                vec3 c_mid = hue > 0 ? HUE_LIGHT[3 * hue - 2] : vec3({lam[0]:.4f}, {lam[1]:.4f}, {lam[2]:.4f});
+                vec3 c_near = hue > 0 ? HUE_LIGHT[3 * hue - 1] : vec3({lan[0]:.4f}, {lan[1]:.4f}, {lan[2]:.4f});
                 col = u_z < 0.5 ? mix(c_far, c_mid, u_z * 2.0) : mix(c_mid, c_near, (u_z - 0.5) * 2.0);
             }}
             col = mix(col, vec3(0.70, 0.18, 0.10), err);
@@ -9967,11 +9990,12 @@ void main() {{
                 col = sp_col * ((0.72 + 0.28 * norm_b) * {float(look.get("sparkle_boost", 2.25)):.4f} * tw * d_val * intensity * en_gain);
             }} else {{
                 col = t == 3 ? vec3({acc[0]:.4f}, {acc[1]:.4f}, {acc[2]:.4f})
+                    : hue > 0 ? HUE_TONES[3 * hue - 3 + t]
                     : t == 0 ? vec3({t0[0]:.4f}, {t0[1]:.4f}, {t0[2]:.4f})
                     : t == 1 ? vec3({t1[0]:.4f}, {t1[1]:.4f}, {t1[2]:.4f})
                     : vec3({t2[0]:.4f}, {t2[1]:.4f}, {t2[2]:.4f});
                 col = mix(col, ember, err);
-                if (t < 3 && zi != 0.0) {{
+                if (t < 3 && hue == 0 && zi != 0.0) {{  // The gold's warmth by depth; a tint keeps its own.
                     col.g = clamp(col.g * (1.0 + 0.12 * zi), 0.34, 0.95);
                     col.b = clamp(col.b * (1.0 + 0.28 * zi), 0.03, 0.60);
                 }}
@@ -9984,7 +10008,7 @@ void main() {{
                                           max(0.05, 0.65 + 0.55 * zi) + 0.25 * sin(u_time * 0.9 + float(gid) * 0.73)));
                 float ndh = dot(nrm, vec3(-0.30, -0.42, 0.856));
                 if (ndh > 0.55) {{
-                    vec3 glint_col = mix(vec3(1.0, 0.84, 0.44), ember, err);
+                    vec3 glint_col = mix(hue > 0 ? HUE_SPARK[hue - 1] : vec3(1.0, 0.84, 0.44), ember, err);
                     col += glint_col * (pow(ndh, 20.0) * 1.45 * glint_k * d_val * intensity * en_gain);
                 }}
             }}
@@ -10067,8 +10091,12 @@ void main() {{
     ivec2 ip = ivec2(gl_FragCoord.xy);
     vec2 uv = gl_FragCoord.xy / vec2(textureSize(hdr_tex, 0));
     vec3 rgb = texelFetch(hdr_tex, ip, 0).rgb;
-    vec3 btint = nova_tm == 1 ? vec3(0.75, 0.52, 1.00) : vec3({bt[0]:.4f}, {bt[1]:.4f}, {bt[2]:.4f});
-    if (has_bloom == 1) rgb += bloom_strength * btint * texture(bloom_tex, uv).rgb;
+    // The glow and the highlight lean gold, but a cool pixel (a Codex or Antigravity tint) keeps its own hue: gold's
+    // blue stays under 0.3 of its red, so the gold's glow is unchanged.
+    vec3 bl = has_bloom == 1 ? texture(bloom_tex, uv).rgb : vec3(0.0);
+    float bl_cool = nova_tm == 1 ? 0.0 : smoothstep(0.45, 0.85, bl.b / max(bl.r, 1e-4));
+    vec3 btint = nova_tm == 1 ? vec3(0.75, 0.52, 1.00) : mix(vec3({bt[0]:.4f}, {bt[1]:.4f}, {bt[2]:.4f}), vec3(0.86), bl_cool);
+    rgb += bloom_strength * btint * bl;
     vec4 s = vec4(0.0);
     if (has_under == 1) {{
         vec2 p = gl_FragCoord.xy - under_at - 0.5, f = fract(p);
@@ -10085,7 +10113,9 @@ void main() {{
         float y_tm = 1.0 - exp(-{float(look.get("tonemap_exposure", 1.52)):.4f} * y);
         float t_hot = y / (y + {float(look.get("highlight_knee", 1.55)):.4f});
         float hot = min({float(look.get("highlight_cap", 0.48)):.4f}, t_hot * t_hot * 0.88);
-        vec3 htarg = nova_tm == 1 ? vec3(1.00, 0.94, 1.00) : vec3({ht[0]:.4f}, {ht[1]:.4f}, {ht[2]:.4f});
+        float cool = nova_tm == 1 ? 0.0 : smoothstep(0.45, 0.85, rgb.b / max(rgb.r, 1e-4));
+        vec3 htarg = nova_tm == 1 ? vec3(1.00, 0.94, 1.00)
+            : mix(vec3({ht[0]:.4f}, {ht[1]:.4f}, {ht[2]:.4f}), vec3(0.93, 0.95, 1.00), cool);
         vec3 lin = rgb * (y_tm / y) * (1.0 - hot) + htarg * (y_tm * hot);
         vec3 sr = vec3(lin2srgb(lin.r), lin2srgb(lin.g), lin2srgb(lin.b));
         if (dither_k > 0.0) {{

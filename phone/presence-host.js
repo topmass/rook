@@ -851,6 +851,7 @@
       if (flights) {  // The flights' news, in the Linux overlay's order: a send comes before this message's flights.
         const now = performance.now() / 1000;
         if (typeof o.flights_view === "string") flights.setView(o.flights_view);
+        flights.setColors(o.planet_colors, o.moon_colors);
         if (Array.isArray(o.send)) flights.send(o.send, now, sendFormAt === null ? 0 : sendFormAt + SEND_SETTLE - now);
         if (Array.isArray(o.flights)) flights.apply(o.flights, now);
         if (o.flight_pulse && typeof o.flight_pulse === "object") flights.pulse(o.flight_pulse.id, o.flight_pulse.way, now);
