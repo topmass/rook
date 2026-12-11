@@ -1257,9 +1257,11 @@ def check_orrery_spiral():
     run(0.2)
     assert len(fl.flock.shocks) == 1, ("no spurious second wave on fast-ending retry", fl.flock.shocks)
     # Abrupt interrupt clears dispatch and drops give promptly without holding for INFOLD s.
+    before = fl.give
     feed(sc, {"state": "listening"}, clock.t)
     run(0.2)
-    assert sc.dispatch is None and fl.give < 0.9, ("abrupt listening drops give promptly", sc.dispatch, fl.give)
+    assert sc.dispatch is None and fl.give == 0.0 and fl.give < before, (
+        "abrupt listening drops give promptly", sc.dispatch, before, fl.give)
 
 
 def check_landed_lines():
