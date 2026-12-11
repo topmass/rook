@@ -658,16 +658,24 @@ def check():
     assert len([y for y in b0.young if y.gone is None]) == 2 and b1.asking_at == t[0] and b1.answered_at is None
     run_for(1.0)
 
-    def hues(b, moons=False):  # The tints a body's grains (or its moons') draw with: tone // HUE_STEP (familiars.HUES).
+    def hues(b, moons=False):  # Each body's tints by share of its lit grains: tone // HUE_STEP (familiars.HUES).
         rows = fl.flock.rows(t[0])
         sets = [(y.slot, y.grains) for y in b.young if y.slot is not None] if moons else [(b.slot, len(b.grains))]
-        return {int(rows[i * 11 + 9] // fm.HUE_STEP) for slot, n in sets for i in fm.slot_range(slot, n)}
-    assert hues(b0) == {fm.HUES["bell"]} and hues(b0, True) == {0}, "a Claude planet in terracotta, its moons gold"
-    assert hues(fl.flock.bodies["oak/t2"]) == {fm.HUES["star"]}, "a Codex planet in silver"
+        out = []
+        for slot, n in sets:
+            lit = [int(rows[i * 11 + 9] // fm.HUE_STEP) for i in fm.slot_range(slot, n) if rows[i * 11 + 2] > 0.0]
+            out.append({h: lit.count(h) / len(lit) for h in set(lit)} if lit else {0: 1.0})
+        return out
+
+    def flecked(b, hue, moons=False):  # Rook's gold dust, with close to FLECK_SHARE of it in the family's colour.
+        return all(set(s) == {0, hue} and abs(s[hue] - fm.FLECK_SHARE) < 0.12 for s in hues(b, moons))
+    gold = [{0: 1.0}]
+    assert flecked(b0, fm.HUES["bell"]) and hues(b0, True) == gold * 2, "a Claude planet flecked terracotta, moons gold"
+    assert flecked(fl.flock.bodies["oak/t2"], fm.HUES["star"]), "a Codex planet flecked silver"
     feed(sc, {"moon_colors": True}, t[0])
-    assert hues(b0, True) == {fm.HUES["bell"]}, "moon_colors on: at once, each moon in its own agent's colour"
+    assert flecked(b0, fm.HUES["bell"], True), "moon_colors on: at once, each small moon flecked in its agent's colour"
     feed(sc, {"planet_colors": False, "moon_colors": False}, t[0])
-    assert hues(b0) == hues(b0, True) == {0}, "both off: all Rook's gold"
+    assert hues(b0) == gold and hues(b0, True) == gold * 2, "both off: all Rook's gold"
     feed(sc, {"planet_colors": True}, t[0])
     feed(sc, {"flights": roster([0, 1, 2], young={0: 1})}, t[0])
     assert len([y for y in b0.young if y.gone is None]) == 1 and b1.answered_at == t[0], "a young home, an answer"

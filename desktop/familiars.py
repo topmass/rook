@@ -52,6 +52,12 @@ FAMILIES = (
 HUE_STEP = 4.0
 HUES = {"star": 1, "whorl": 2, "bell": 3}
 PLANET_HUES, MOON_HUES = True, False
+# A tinted body stays Rook's gold dust, flecked with its family's colour: grain i of a planet, moon or pulse is a fleck
+# when (i * FLECK_STRIDE) % 1 < FLECK_SHARE. The golden-ratio stride spreads the flecks evenly with no pattern, so any
+# run of grains, even a small moon's eight, holds close to FLECK_SHARE of them. phone/flights.js draws the same.
+FLECK_SHARE = 0.4
+FLECK_STRIDE = 0.6180339887
+FLECKS = tuple(float(i * FLECK_STRIDE % 1.0 < FLECK_SHARE) for i in range(POOL))
 
 
 def _words(text):
@@ -574,12 +580,13 @@ def _planet_shape(grains, mats, bx, by, s, light, breath, rad, flare=None, hue=0
     scales it all, and breath every grain again (an asking planet breathes). The key light shades it (see _lit); its
     far side is hidden; a ring dims behind the planet and vanishes where the disc hides it. flare (angle, k): the limb
     on that side rises to 1.3 times as a pulse leaves. Each grain's light is worked out as it shows on screen, then
-    raised to SCREEN_GAMMA once for the overlay's linear values. hue is its family's tone offset (see HUES)."""
+    raised to SCREEN_GAMMA once for the overlay's linear values. hue is its family's tone offset (see HUES), taken by
+    its flecks (see FLECKS)."""
     m0, m1, mt, flow = mats
     out = []
     ext = out.extend
-    for (gx, gy, gz, glow, part, _, base, _), (held, tone, size) in zip(grains, _still(grains, mats)):
-        tone += hue
+    for (gx, gy, gz, glow, part, _, base, _), (held, tone, size), fleck in zip(grains, _still(grains, mats), FLECKS):
+        tone += hue * fleck
         if held.__class__ is tuple:  # The limb and the rings: still.
             xv, yv, zv, b = held
             b *= breath
@@ -649,16 +656,16 @@ def _moon_grains(ms, s, n, limb):
 
 def _moon_shape(ms, cx, cy, s, light, rad, n, limb, hue=0.0):
     """A moon at (cx, cy), s px its radius, in n slots (see _moon_grains). The slots past its grains are unlit. hue is
-    its family's tone offset (see HUES)."""
+    its family's tone offset (see HUES), taken by its flecks (see FLECKS)."""
     out = []
     pts = _moon_grains(ms, s, n, limb)
     for i in range(n):
         if i >= len(pts):
-            out.extend((cx, cy, 0.0, 0.0, 0.0, 0.0, rad, 0.5, 1.0, 1.0 + hue, 1.0))
+            out.extend((cx, cy, 0.0, 0.0, 0.0, 0.0, rad, 0.5, 1.0, 1.0, 1.0))
             continue
         px, py, b = pts[i]
         out.extend((cx + px * s, cy + py * s, b ** SCREEN_GAMMA * light, 0.0, 0.0, 0.0, rad * 0.9, 0.5, 1.0,
-                    min(2, ms.tone + TONE_LIFT) + hue, 1.0))
+                    min(2, ms.tone + TONE_LIFT) + hue * FLECKS[i], 1.0))
     return out
 
 
@@ -3261,15 +3268,16 @@ def fold(flock, rows, now, k):
     return rows
 
 
-def _comet(out, x0, y0, mx, my, x1, y1, t, flight, rad, head, tone=2.0):
+def _comet(out, x0, y0, mx, my, x1, y1, t, flight, rad, head, hue=0.0):
     """A pulse's BEAM_GRAINS rows into out, t s after it left a planet's limb (x0, y0) for the loop (x1, y1) on the
     curve through the control point (mx, my): its head at head (against the loop's rest grain) and its tail the head's
     recent past, fading and shedding a little sideways. It eases out of the limb and reaches the loop at most of its
-    speed, and fades as the loop takes it in: nothing passes the end, nothing is left. tone carries its planet's
-    tint."""
+    speed, and fades as the loop takes it in: nothing passes the end, nothing is left. hue is its planet's tint, taken
+    by its flecks (see FLECKS)."""
     d = math.hypot(x1 - x0, y1 - y0) or 1.0
     ux, uy = (x1 - x0) / d, (y1 - y0) / d
     for j in range(BEAM_GRAINS):  # Always BEAM_GRAINS rows, so the rows after keep their instance numbers.
+        tone = 2.0 + hue * FLECKS[j]
         # The first BEAM_KNOT grains ride close together as the comet's bright head; the rest trail it.
         lag = BEAM_LAG * (0.25 * j if j < BEAM_KNOT else 0.25 * BEAM_KNOT + 0.65 * (j - BEAM_KNOT))
         p = (t - lag) / flight
@@ -3398,7 +3406,7 @@ def pulse_rows(flock, pulses, now, seconds=None, start=POOL):
         bow = BEAM_BOW * (d - size) * (1.0 if x * uy - y * ux > 0.0 else -1.0)  # It bows with the orbit's turn.
         x0, y0 = x + ux * size, y + uy * size  # It leaves the limb.
         _comet(out, x0, y0, (x0 + lx) / 2.0 - uy * bow, (y0 + ly) / 2.0 + ux * bow, lx, ly, t, flight, rad,
-               BEAM_HEAD, 2.0 + flock.hue(b.family))
+               BEAM_HEAD, flock.hue(b.family))
     for tid, at in flock.throws:  # Rook's sends to planets in flight: thrown from the loop into the planet.
         b = flock.bodies.get(tid)
         t = now - at

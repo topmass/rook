@@ -120,6 +120,7 @@ const RookFlights = (() => {
   }
   // A subagent's own tint, or null when it names neither agent nor model: its moon takes its planet's.
   const moonHue = (c) => (c.agent || c.model ? hueOf(c.model, c.agent) : null);
+  const FLECK_SHARE = 0.4, FLECK_STRIDE = 0.6180339887;  // familiars.FLECK_SHARE and FLECK_STRIDE.
 
   function create() {
     const rows = new Float32Array(POOL * 6);
@@ -421,10 +422,14 @@ const RookFlights = (() => {
 
     // ---- rows ----
     let n = 0;
-    let hue = 0;  // The tint the next grains take: set for each planet, moon and comet, else Rook's gold.
+    // The tint the next grains' flecks take: set for each planet, moon and comet, else Rook's gold. As
+    // familiars.FLECKS, grain i from where it was set is a fleck when (i * FLECK_STRIDE) % 1 < FLECK_SHARE, so a body
+    // stays gold dust flecked with its family's colour, evenly, even on a moon's twelve grains.
+    let hue = 0, hueFrom = 0;
+    const tint = (h) => { hue = h; hueFrom = n; };
     function put(x, y, v, z, vx, vy) {
       if (n >= POOL) return;
-      hues[n] = hue;
+      hues[n] = hue && ((n - hueFrom) * FLECK_STRIDE) % 1 < FLECK_SHARE ? hue : 0;
       const k = n * 6;
       rows[k] = x;
       rows[k + 1] = y + LOOP_Y;
@@ -529,7 +534,7 @@ const RookFlights = (() => {
       const lk = b.look, ph = b.phase, ct = cos(lk.tilt), st = sin(lk.tilt);
       const cr = cos(lk.roll), sr = sin(lk.roll), co = cos(lk.open), so = sin(lk.open);
       const depth = 0.45 * z;
-      hue = fl.planetColors ? b.hue : 0;
+      tint(fl.planetColors ? b.hue : 0);
       for (let j = 0; j < lk.n; j++) {
         let gx, gy, gz = 0, v;
         const kind = lk.kind[j], a = lk.pa[j], w = lk.pb[j];
@@ -562,7 +567,7 @@ const RookFlights = (() => {
       let k = 0;
       for (const m of b.moons) {
         const from = n;
-        hue = fl.moonColors ? m.hue ?? b.hue : 0;
+        tint(fl.moonColors ? m.hue ?? b.hue : 0);
         const grow = smooth((now - m.born) / MOON_CONDENSE) * (m.gone === null ? 1 : 1 - smooth((now - m.gone) / MOON_THIN));
         const ang = TAU * (MOON_PHASES[k % 4] + b.moonT / MOON_LAP) + 0.15 * (k >> 2);
         if (m.gone === null) k += 1;
@@ -790,7 +795,7 @@ const RookFlights = (() => {
         }
         if (b.finishAt !== null) thin(from, orders, x, y, size, now - b.finishAt, THIN);
         fold(b, from, x, y, size, now);
-        hue = 0;
+        tint(0);
       }
       for (const [id, t0] of fl.throws) {  // Thrown from the loop's lobe on the planet's side, swinging round into it.
         const b = bodies.get(id), t = now - t0;
@@ -808,9 +813,9 @@ const RookFlights = (() => {
         const d = hypot(lx - x, ly - y) || 1, ux = (lx - x) / d, uy = (ly - y) / d;
         const bow = BEAM_BOW * (d - size) * (x * uy - y * ux > 0 ? 1 : -1);
         const x0 = x + ux * size, y0 = y + uy * size;
-        hue = fl.planetColors ? b.hue : 0;  // A thread's news comes in its planet's colour.
+        tint(fl.planetColors ? b.hue : 0);  // A thread's news comes in its planet's colour.
         comet(x0, y0, (x0 + lx) / 2 - uy * bow, (y0 + ly) / 2 + ux * bow, lx, ly, t, flight);
-        hue = 0;
+        tint(0);
       }
       waves(now);
       if (fl.give < 1) for (let j = 0; j < n; j++) rows[j * 6 + 2] *= fl.give;
