@@ -14,9 +14,9 @@
   },
   "text": {
     "family": "Noto Sans",
-    "label":   {"size": 12, "weight": 600, "case": "as written", "tracking": 0.10, "color": "#F5F8FF", "rim": false},
-    "name":    {"size": 15, "weight": 600, "case": "as written", "tracking": 0.01, "color": "#F5F8FF", "rim": false},
-    "caption": {"size": 21, "weight": 600, "tracking": 0.0, "color": "#F5F8FF", "rim": false},
+    "label":   {"size": 12, "weight": 600, "case": "as written", "tracking": 0.10, "color": "#FFE9B4", "rim": false},
+    "name":    {"size": 15, "weight": 600, "case": "as written", "tracking": 0.01, "color": "#FFE9B4", "rim": false},
+    "caption": {"size": 21, "weight": 600, "tracking": 0.0, "color": "#FFE9B4", "rim": false},
     "rim": {"color": "gold", "width": 0.26, "alpha": 0.9},
     "outline": {"color": "ink", "width": 1.25, "alpha": 0.94},
     "reveal": "spread"

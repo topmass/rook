@@ -345,6 +345,7 @@ SECONDS_PER_CHAR = 0.053
 INK = (0.035, 0.047, 0.10)
 IVORY = (1.0, 0.95, 0.84)
 FROST = (245 / 255, 248 / 255, 1.0)
+CHAMPAGNE = (1.0, 233 / 255, 180 / 255)
 AMBER = (0.95, 0.70, 0.28)
 PALE_GOLD = (1.0, 0.92, 0.70)
 DUST_BLUE = (0.40, 0.76, 1.0)
@@ -363,7 +364,7 @@ DUST_TONES = [tuple(a + (b - a) * k / 2 for a, b in zip(AMBER, PALE_GOLD)) for k
 # Text: the dark theme sets the captions in an ink outline, on a soft ellipse behind the caption line (text_backing:
 # strength, horizontal and vertical margin). The light theme sets them on crisp plates instead (caption_plate per line,
 # see _plate), with no halo and every edge and glyph on whole pixels (snap). text_halos and label_halos are the halo
-# passes. The dark theme sets the labels in cool white with an ink outline around each letter (label_outline:
+# passes. The dark theme sets the labels in champagne with an ink outline around each letter (label_outline:
 # width outside the letter and alpha, in label_halo's colour) and no shadow, so no backing shows behind them. The light
 # theme sets them in plain ink, like its dust, with a paper-coloured hairline that cannot be seen on a white page and
 # keeps the letters readable over a dark window.
@@ -422,12 +423,12 @@ LIGHT_LOOK = "ink_gold"
 THEMES = {
     "dark": {"tones": DUST_TONES, "blue": DUST_BLUE, "ember": EMBER, "spark": PALE_GOLD, "spark_alpha": 0.12,
              "operator": cairo.OPERATOR_ADD, "alpha_floor": 0.0, "alpha_gain": 1.0, "size": 1.0,
-             "scrim": INK, "scrim_gain": 1.0, "text": FROST, "text_halo": INK, "label": FROST,
+             "scrim": INK, "scrim_gain": 1.0, "text": CHAMPAGNE, "text_halo": INK, "label": CHAMPAGNE,
              "label_halo": INK, "label_outline": (1.4, 0.92), "note": ((1, 1, 1), (0, 0, 0)),
              "text_backing": (1.0, 56, CAPTION_TOP), "depth_floor": 0.9, "round": False, "rim": None,
              "text_halos": (), "text_outline": (1.25, 0.94), "label_halos": (),
              "caption_plate": None, "label_plate": None, "snap": False, "sphere_gain": 1.0},
-    # The light theme's grains are one of LIGHT_LOOKS, below. Captions are the dark theme's white, set crisp on
+    # The light theme's grains are one of LIGHT_LOOKS, below. Captions are cool white, set crisp on
     # charcoal plates. Labels are plain ink letters with a paper-coloured hairline.
     "light": {**LIGHT_LOOKS[LIGHT_LOOK],
               "scrim": (0.17, 0.10, 0.03), "scrim_gain": 0.0, "text": FROST, "text_halo": INK,

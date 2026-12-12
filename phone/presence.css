@@ -59,7 +59,7 @@ body.pack-mode #dust {
 }
 
 #flights > div, #label, #read-more, #caption {
-  color: #f5f8ff;
+  color: #ffe9b4;
   -webkit-text-stroke: 2.8px rgb(9 12 26 / 0.92);
   paint-order: stroke fill;
 }
@@ -160,6 +160,7 @@ body.pack-mode #dust {
 
 @media (prefers-color-scheme: light) {
   #caption {
+    color: #f5f8ff;
     -webkit-text-stroke: 0;
   }
 
