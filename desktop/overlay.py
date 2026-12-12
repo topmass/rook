@@ -344,6 +344,8 @@ SECONDS_PER_CHAR = 0.053
 
 INK = (0.035, 0.047, 0.10)
 IVORY = (1.0, 0.95, 0.84)
+FROST = (245 / 255, 248 / 255, 1.0)
+CHAMPAGNE = (1.0, 233 / 255, 180 / 255)
 AMBER = (0.95, 0.70, 0.28)
 PALE_GOLD = (1.0, 0.92, 0.70)
 DUST_BLUE = (0.40, 0.76, 1.0)
@@ -359,10 +361,10 @@ DUST_TONES = [tuple(a + (b - a) * k / 2 for a, b in zip(AMBER, PALE_GOLD)) for k
 # Grain alpha is alpha_floor + alpha_gain * level / 7, and size scales every grain; spark_alpha is the additive sparks.
 # depth_floor is the least depth brightness a grain of a turning form keeps on its far side; below about 0.9 the
 # dimmest grains round to nothing and the turning forms thin out. scrim_gain scales the soft wash behind the forms.
-# Text: the dark theme sets the captions in a soft ink halo, on a soft ellipse behind the caption line (text_backing:
+# Text: the dark theme sets the captions in an ink outline, on a soft ellipse behind the caption line (text_backing:
 # strength, horizontal and vertical margin). The light theme sets them on crisp plates instead (caption_plate per line,
 # see _plate), with no halo and every edge and glyph on whole pixels (snap). text_halos and label_halos are the halo
-# passes. The dark theme sets the labels in the dust's bright gold with an ink outline around each letter (label_outline:
+# passes. The dark theme sets the labels in champagne with an ink outline around each letter (label_outline:
 # width outside the letter and alpha, in label_halo's colour) and no shadow, so no backing shows behind them. The light
 # theme sets them in plain ink, like its dust, with a paper-coloured hairline that cannot be seen on a white page and
 # keeps the letters readable over a dark window.
@@ -421,18 +423,18 @@ LIGHT_LOOK = "ink_gold"
 THEMES = {
     "dark": {"tones": DUST_TONES, "blue": DUST_BLUE, "ember": EMBER, "spark": PALE_GOLD, "spark_alpha": 0.12,
              "operator": cairo.OPERATOR_ADD, "alpha_floor": 0.0, "alpha_gain": 1.0, "size": 1.0,
-             "scrim": INK, "scrim_gain": 1.0, "text": IVORY, "text_halo": INK, "label": DUST_TONES[1],
+             "scrim": INK, "scrim_gain": 1.0, "text": CHAMPAGNE, "text_halo": INK, "label": CHAMPAGNE,
              "label_halo": INK, "label_outline": (1.4, 0.92), "note": ((1, 1, 1), (0, 0, 0)),
              "text_backing": (1.0, 56, CAPTION_TOP), "depth_floor": 0.9, "round": False, "rim": None,
-             "text_halos": ((10, (0.9, 0.9)), (4, (0.95, 0.8))), "label_halos": (),
+             "text_halos": (), "text_outline": (1.25, 0.94), "label_halos": (),
              "caption_plate": None, "label_plate": None, "snap": False, "sphere_gain": 1.0},
-    # The light theme's grains are one of LIGHT_LOOKS, below. Captions are the dark theme's cream, set crisp on
+    # The light theme's grains are one of LIGHT_LOOKS, below. Captions are cool white, set crisp on
     # charcoal plates. Labels are plain ink letters with a paper-coloured hairline.
     "light": {**LIGHT_LOOKS[LIGHT_LOOK],
-              "scrim": (0.17, 0.10, 0.03), "scrim_gain": 0.0, "text": IVORY, "text_halo": INK,
-              "label": (0.17, 0.10, 0.03), "label_halo": (0.97, 0.96, 0.93), "label_outline": (0.6, 0.8),
+              "scrim": (0.17, 0.10, 0.03), "scrim_gain": 0.0, "text": FROST, "text_halo": INK,
+              "label": (23 / 255, 32 / 255, 51 / 255), "label_halo": FROST, "label_outline": (0.9, 0.92),
               "text_backing": None, "depth_floor": 0.9, "lit_accent": True,
-              "text_halos": (), "label_halos": (), "snap": True,
+              "text_halos": (), "text_outline": None, "label_halos": (), "snap": True,
               # The plates are a neutral charcoal: softer than near-black on a white page, still plainly dark.
               "caption_plate": {"fill": (0.21, 0.21, 0.21), "fill_alpha": 0.94, "radius": 8, "pad_x": 11, "pad_y": 6},
               "label_plate": None, "sphere_gain": 0.7,
@@ -567,9 +569,9 @@ def _font(family, px, weight=Pango.Weight.NORMAL):
     return desc
 
 
-CAPTION_FONT = _font("Noto Serif", 21, Pango.Weight.BOLD)
-LABEL_FONT = _font("Noto Serif", 10, Pango.Weight.HEAVY)
-LABEL_SPACING = 2.4
+CAPTION_FONT = _font("Noto Sans", 21, Pango.Weight.SEMIBOLD)
+LABEL_FONT = _font("Noto Sans", 12, Pango.Weight.SEMIBOLD)
+LABEL_SPACING = 1.2
 CAPTION_LINE_SPACING = 1.35
 # Font options for the captions and labels, which the owner switches by voice: Rook sends {"font": name} on stdin,
 # and --font sets one at start. fonts.json lists them, and its first entry is the look above, the default.
@@ -1828,7 +1830,8 @@ class Sentence:
             else:
                 sprite, sprite_baseline, pad = _word_sprite(cr, self.text[start:end], scale, CAPTION_FONT,
                                                             PALETTE["text"], halos=PALETTE["text_halos"],
-                                                            halo_color=PALETTE["text_halo"])
+                                                            halo_color=PALETTE["text_halo"],
+                                                            outline=PALETTE["text_outline"])
             self.sprites.append((sprite, shift + pos.x / Pango.SCALE - pad, lines[k][1] - sprite_baseline, at))
         self.lines = [(firsts.get(k, math.inf), top, bottom) for k, (_, _, top, bottom) in enumerate(lines)]
         self.scale, self.left = scale, left
@@ -5206,13 +5209,23 @@ def _flight_seconds(value):
         value) else None
 
 
+def _flight_type(kind):
+    """Use the same letter metrics for fitting, reveal grains and the final text."""
+    if LETTERING:
+        return LETTERING[kind]["font"], LETTERING[kind]["spacing"]
+    if kind == "name" and _FONT_ENTRY is None:
+        return _font("Noto Sans", 15, Pango.Weight.SEMIBOLD), 0.15
+    return LABEL_FONT, LABEL_SPACING
+
+
 def _flight_sprite(cr, text, scale, grow, kind="name", color=None):
     """A flight's name ("name") or one of its small lines ("label"): the pack's lettering for that kind, or, where it
     does not apply (the light theme, a chosen font), the label style of the theme, ink with its hairline in the light
     theme. color, if given, replaces its colour (see _name_tint)."""
     if LETTERING:
         return _lettering_sprite(cr, text, scale, kind, color, grow)[0]
-    return _word_sprite(cr, text, scale, _grown(LABEL_FONT, grow), color or PALETTE["label"], LABEL_SPACING * grow,
+    font, spacing = _flight_type(kind)
+    return _word_sprite(cr, text, scale, _grown(font, grow), color or PALETTE["label"], spacing * grow,
                         PALETTE["label_halos"], PALETTE["label_halo"], PALETTE["label_outline"])[0]
 
 
@@ -5677,8 +5690,7 @@ class FlightsState:
         if key not in self._geometry:
             while len(self._geometry) > max(256, 2 * len(self.spots)):  # The oldest goes; what is on screen stays.
                 del self._geometry[next(iter(self._geometry))]
-            font, spacing = (LETTERING[kind]["font"], LETTERING[kind]["spacing"]) if LETTERING else (
-                LABEL_FONT, LABEL_SPACING)
+            font, spacing = _flight_type(kind)
             self._geometry[key] = _type_geometry(text, _grown(font, grow), spacing * grow)
         return self._geometry[key]
 
@@ -5689,8 +5701,7 @@ class FlightsState:
         if key not in self._widths:
             while len(self._widths) > 2048:  # The oldest goes: a width is measured again if it is asked for again.
                 del self._widths[next(iter(self._widths))]
-            font, spacing = (LETTERING[kind]["font"], LETTERING[kind]["spacing"]) if LETTERING else (
-                LABEL_FONT, LABEL_SPACING)
+            font, spacing = _flight_type(kind)
             self._widths[key] = _type_layout(text, _grown(font, grow), spacing * grow).get_pixel_extents()[0].width
         return self._widths[key]
 
@@ -8357,7 +8368,7 @@ class Scene:
                                           outline[2], edge, rim=rim)[0]
                 else:
                     sprite = _word_sprite(cr, line, scale, font, PALETTE["text"], spacing, PALETTE["text_halos"],
-                                          PALETTE["text_halo"])[0]
+                                          PALETTE["text_halo"], PALETTE["text_outline"])[0]
                 lines.append((sprite, _type_geometry(line, font, spacing), 1.0))
             self.label_sprites[key] = lines
         plate = PALETTE["caption_plate"]
@@ -19473,7 +19484,7 @@ def _check_send_motion():
 
 
 def _check_lettering():
-    """A pack's lettering: Devs sets its serif, a pack's own font file loads, a bad one falls back to today's
+    """A pack's lettering: Devs sets its sans serif, a pack's own font file loads, a bad one falls back to today's
     lettering, Nova keeps today's lettering, the reveal leaves no grains, and long thread names follow the length
     rule."""
     import tempfile
@@ -19481,10 +19492,13 @@ def _check_lettering():
     _use_theme("dark")
     try:
         devs = Scene(0.0)
-        assert LETTERING is not None and LABEL_FONT.get_family() == "Noto Serif", "the Devs lettering did not load"
+        assert LETTERING is not None and LABEL_FONT.get_family() == "Noto Sans", "the Devs lettering did not load"
         fonts = PangoCairo.FontMap.get_default()
         loaded = fonts.load_font(fonts.create_context(), LABEL_FONT).describe()
-        assert loaded.get_family() == "Noto Serif" and loaded.get_weight() == Pango.Weight.HEAVY, loaded.to_string()
+        assert LABEL_FONT.get_weight() == Pango.Weight.SEMIBOLD
+        # Some static Noto packages supply Medium and Bold without a Semibold face.
+        assert loaded.get_family() == "Noto Sans" and loaded.get_weight() in (
+            Pango.Weight.SEMIBOLD, Pango.Weight.BOLD), loaded.to_string()
         _use_theme("light")
         assert LETTERING is None and LABEL_FONT.to_string() == _DEFAULT_FONTS[2].to_string()
         _use_theme("dark")
@@ -19580,7 +19594,7 @@ def _check_lettering():
         assert sd.dispatch.reveal_rows(t0 + REVEAL_SECONDS, 0.0) == []
         # A long name has one ellipsis: the 22-character cut, or on a narrow screen the middle cut alone.
         long_name = "Harbor lights on the north pier and the old ferry slip"
-        assert _lettered_text(long_name, False, 380.0) == "HARBOR LIGHTS ON THE…"
+        assert _lettered_text(long_name, False, 380.0) == "Harbor lights on the…"
         assert _lettered_text(long_name, False, 120.0).count("…") == 1
 
         # The long-name rule: the words before a colon, else whole words up to 22 characters and an ellipsis.
@@ -19641,7 +19655,7 @@ def _check_card():
         # The queue mark shows with two cards, in its own gap of the top edge; with one card the edge runs on.
         bash = json.dumps({"command": "git push", "description": "Push the finished branch"})
         one, two = _CardFace("Bash", "Claude", bash, 1), _CardFace("Bash", "Claude", bash, 2)
-        assert one.tag == "CLAUDE · BASH" and one.queue is None and two.queue == "CARD 1 OF 2"
+        assert one.tag == "Claude · Bash" and one.queue is None and two.queue == "Card 1 of 2"
         h = CARD_FALL + 22 + CARD_LINE + 2 + 8 + two.req_h + 18 + 25 + 16
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, int(CARD_W * 1.6), int(h * 1.6))
         surf.set_device_scale(1.6, 1.6)

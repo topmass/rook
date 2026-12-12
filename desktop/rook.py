@@ -10806,10 +10806,20 @@ class Companion:
                              if e.get("thread") and e.get("state") in work.OPEN and work.is_open(e)})
         return found, problem, names, here
 
+    async def keep_remote_flights(self):
+        """Poll remote T3 state separately so SSH never delays this machine's planets."""
+        while True:
+            if self.flights_view == "off" or self.flights_surface() is None:
+                await asyncio.sleep(FLIGHT_SECONDS)
+                continue
+            due = time.monotonic() + watch.REMOTE_FLIGHT_SECONDS
+            await watch.refresh_remote_flights(self.roster, self.log)
+            await asyncio.sleep(max(1.0, due - time.monotonic()))
+
     async def keep_flights(self):
         """Keep the overlay's flights list: each FLIGHT_SECONDS one read on a worker thread, never on the event loop,
         while flights_view is not off and the overlay runs. The list goes to the overlay only when it changed, and once
-        after each overlay start. Another machine's flights come with the roster's refresh there."""
+        after each overlay start. Remote flights come from keep_remote_flights."""
         self.flights_wake = asyncio.Event()
         flights, names, problem = {}, (None, {}), None
         while True:
@@ -10823,7 +10833,7 @@ class Companion:
                 if why != problem and why:
                     self.log("flights_unknown", machine=here, why=why)
                 problem, fresh, now = why, watch.ROSTER_SECONDS + watch.LIST_SECONDS, time.time()
-                t3 = {machine: data if time.monotonic() - at < fresh else None
+                t3 = {machine: data if begun - at < 3 * watch.REMOTE_FLIGHT_SECONDS else None
                       for machine, (at, data) in self.roster.flights.items()}
                 t3[here] = found
                 # Herdr rows only from a machine whose Herdr answered lately, or that Rook's own send just touched:
@@ -10833,8 +10843,8 @@ class Companion:
                     key[1] in known or now - self.roster.touched.get(key, 0) < fresh)]
                 flights = flight_list(flights, t3, rows, known, names[1], here, now)
                 for fid, (at, flight) in list((self.launched or {}).items()):
-                    # A launch's planet is born with its send's burst, though another machine's threads are read only
-                    # each ROSTER_SECONDS. It holds until a read that began after the launch says whether it still runs.
+                    # A launch's planet appears with the burst. Keep it until a read that began after launch
+                    # says whether it still runs.
                     read = begun if flight["machine"] == here else self.roster.flights_begun.get(flight["machine"], -math.inf)
                     if (flights.get(fid, {}).get("state") in ("working", "asking") or read > at
                             or time.monotonic() - at > fresh):
@@ -12581,6 +12591,7 @@ class Companion:
         self.keep("thread watcher", self.watcher.run, optional=True)  # Says when delegated threads finish.
         self.keep("thread roster", lambda: watch.keep_roster(self.roster, self.log, self.roster_busy), optional=True)
         self.keep("blocked-thread scan", lambda: self.watcher.scan_forever(self.wow_focused), optional=True)
+        self.keep("remote flights", self.keep_remote_flights, optional=True)
         self.keep("flights", self.keep_flights, optional=True)  # The threads in flight, for the overlay.
         self.keep("attention", self.nudge_loop, optional=True)  # The one nudge about what waits on the owner.
         self.keep("timers", self.run_timers, optional=True)

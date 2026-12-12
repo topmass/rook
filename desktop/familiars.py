@@ -1187,7 +1187,7 @@ HINT_CLEAR, LOOP_CLEAR, EDGE_CLEAR = 16.0, 20.0, 20.0  # The least gap from a se
 NAME_FLOOR = 120.0  # The least room a name has, in px, wherever it sits.
 NAME_FADE = 32.0  # A lone word wider than its room is cut there and fades out over its last this many px.
 NAME_SIZE = 0.85  # API: names letter at this share of the stage's name_scale, so the bodies lead (labels as before).
-NAME_LIGHT = 0.75  # Names show at this share of their brightness, except the hovered body's.
+NAME_LIGHT = 0.90  # Names show at this share of their brightness, except the hovered body's.
 SMALL_WORDS = {"of", "the", "a", "an", "and", "for", "to", "on", "in", "from", "with", "its", "their", "this", "that",
                "at", "by", "or", "is", "as", "into", "through"}  # Never the last word shown.
 NAME_SPACE = 24.0  # The least gap between two names on one row, in px at name scale 1: more than a word space.
@@ -1901,7 +1901,8 @@ class Familiars:
             for _ in range(2):
                 self.spin_v += (w * w * (want - self.spin) - 2.0 * w * self.spin_v) * dt / 2
                 self.spin += self.spin_v * dt / 2
-            orbit = ORRERY_SPIN * self.spin * pace * (1.0 + 5.0 * smooth((1.0 - infold_scale(self)) / 0.5))
+            closing = 1.0 - self.open_k if self.closing else 0.0
+            orbit = ORRERY_SPIN * self.spin * pace * (1.0 + 9.0 * smooth(closing / 0.14))
         self.trace_phase = getattr(self, "trace_phase", 0.0) + orbit * dt
         live = any(b.finish_at is None for b in self.bodies.values())
         self.trace_a = min(1.0, max(0.0, getattr(self, "trace_a", 0.0) + (dt if live else -dt) / 0.8))
@@ -2670,7 +2671,7 @@ class Familiars:
     def landed_parts(self, now):
         """API: (text, x, centre y, alpha, reveal seconds, anchor, cut) per part of the companion stage's landed lines
         (see _landed_layout), in the stage's small caps at LANDED_SCALE, quiet. Each line gives two parts: its name,
-        its ink starting at x ("l"), and then its age ("\u00b7 4 min"), its ink starting at x ("l", in a left stack)
+        its ink starting at x ("l"), and then its age ("\u00b7 4m"), its ink starting at x ("l", in a left stack)
         or ending at x ("r", in a right one), LANDED_SEP after the name. cut: the px of a name's ink that show, the
         last NAME_FADE of them fading out as a cut name's do, or None. An age has its own alpha and is never cut. The
         fold is one part, flush with its stack, never cut."""
@@ -2704,9 +2705,9 @@ class Familiars:
 
     def _fit(self, line):
         """A landed line's measures: its name's width (nw) and its cut, so the name and the widest age a line lives
-        to ("30 min") fit LANDED_WIDE (the age stays whole); and its whole line's width (w), which a new lettering
+        to ("30m") fit LANDED_WIDE (the age stays whole); and its whole line's width (w), which a new lettering
         clears."""
-        age = LANDED_SCALE * max(self.measure_label(_landed_age(60.0 * m)) for m in (20, 28, 30))
+        age = LANDED_SCALE * max(self.measure_label(_landed_age(60.0 * m)) for m in (0, 20, 28, 30))
         line.nw = LANDED_SCALE * self.measure_label(line.name)
         room = LANDED_WIDE - age - LANDED_SEP
         line.cut = room if line.nw > room else None
@@ -2765,7 +2766,7 @@ class Familiars:
         cut = b.shown != b.name or b.cut is not None or b.fit is not None
         top = y + b.low + NAME_GAP + (0.0 if cut else 16.0 * ns)  # A cut name's detail takes its place, whole.
         young = sum(1 for yg in b.young if yg.gone is None)
-        meta = [w for w in (model_label(b.model), _ago(now - b.since, short=True),  # The model line.
+        meta = [w for w in (model_label(b.model), _duration(now - b.since),  # The model line.
                             f"{young} subagent{'' if young == 1 else 's'}" if young else None) if w]
         lx, ly = LOOP_BOX
         others = [(-lx - 16.0, self.loop_y - ly - 16.0, lx + 16.0, self.loop_y + ly + 16.0)]  # The loop, and 16 px.
@@ -3082,17 +3083,17 @@ def model_label(model):
 
 
 def _landed_age(seconds):
-    """A landed line's age: "\u00b7 now" under a minute, else "\u00b7 28 min" (a line lives 30 minutes)."""
-    return "\u00b7 " + (_ago(seconds, short=True) if seconds >= 60 else "now")
+    return "\u00b7 " + _duration(seconds)
 
 
-def _ago(seconds, short=False):
-    """How long ago (or how long), in words: "just now", "4 min ago", "2 h ago"; short drops "ago"."""
-    m = int(seconds // 60)
-    if m < 1:
-        return "under a min" if short else "just now"
-    text = f"{m} min" if m < 90 else f"{int(round(m / 60))} h"
-    return text if short else text + " ago"
+def _duration(seconds):
+    """Elapsed time to the last complete minute."""
+    if seconds < 60:
+        return "<1m"
+    hours, minutes = divmod(int(seconds // 60), 60)
+    if not hours:
+        return f"{minutes}m"
+    return f"{hours}h {minutes:02d}m" if minutes else f"{hours}h"
 
 
 def _holds(room, pitch, ink):
@@ -3268,9 +3269,14 @@ def _rows_at(rows, slot, n):
     return [i * 11 for i in slot_range(slot, n) if i * 11 + 11 <= len(rows)]
 
 
+def _peel(progress, lag=0.0):
+    """Spin at full radius first. Each following grain leaves the rim a little later."""
+    return progress * smooth((progress - 0.10 - 0.34 * lag) / 0.44)
+
+
 def infold_scale(flock):
     """The radius of the leading grains and their names, as a fraction of the open orbit."""
-    return flock.open_k if flock.stage is ORRERY and flock.closing else 1.0
+    return 1.0 - _peel(1.0 - flock.open_k) if flock.stage is ORRERY and flock.closing else 1.0
 
 
 def fold(flock, rows, now, k):
@@ -3283,12 +3289,22 @@ def fold(flock, rows, now, k):
         return rows
     st = flock.stage
     if st is ORRERY and flock.closing:
-        p, ly = 1.0 - k, flock.loop_y
-        # The line yields to the streams. Each grain keeps its place in the stream even on a reversal.
-        for i in _rows_at(rows, flock.trace_slot, st.trace):
-            rows[i] *= k
-            rows[i + 1] = ly + (rows[i + 1] - ly) * k
-            rows[i + 2] *= smooth((k - 0.35) / 0.65)
+        progress, ly = 1.0 - k, flock.loop_y
+        # Five arcs feed their leading grains. Gather along the orbit so the tails still ride the rim.
+        gather = smooth((progress - 0.06) / 0.50)
+        phase = getattr(flock, "trace_phase", 0.0)
+        glow = 0.42 * gather * getattr(flock, "trace_a", 0.0)
+        for j, i in enumerate(_rows_at(rows, flock.trace_slot, st.trace)):
+            lag = (-5 * j % st.trace) / st.trace
+            u = _peel(progress, lag)
+            t = u - 1.65 * u * u * (1.0 - u) * lag
+            th = phase + TAU * (j / st.trace + lag * gather / 5)
+            x, y, _ = st.at(th + 5.8 * max(0.0, t - 0.14) ** 2, flock.trace_spread)
+            rows[i] = x * (1.0 - t)
+            rows[i + 1] = ly + (y - ly) * (1.0 - t)
+            rows[i + 2] = (rows[i + 2] + glow) * smooth((1.0 - t) / 0.59)
+        p = _peel(progress)
+        k = 1.0 - p
         release = smooth(p / 0.6)
         width = k * (1.0 - 0.78 * release)
         cy = ly + (st.cy - ly) * k

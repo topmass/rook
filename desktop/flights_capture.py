@@ -1252,12 +1252,25 @@ def check_orrery_spiral():
     _, spread = fm.count_scale(12)
     rx, ry = st.rx * spread, st.ry * (0.6 + 0.4 * spread ** 2)
     body = types.SimpleNamespace(last=(rx, st.cy), spread=spread, slot=0, grains=range(32), old=None, young=[])
-    probe = types.SimpleNamespace(stage=st, closing=True, loop_y=0, trace_slot=[], bodies={0: body})
+    probe = types.SimpleNamespace(stage=st, closing=True, loop_y=0, trace_slot=len(body.grains),
+                                  trace_spread=spread, trace_phase=0.0, trace_a=1.0, bodies={0: body})
+    trace = [v for j in range(st.trace) for v in (*st.at(fm.TAU * j / st.trace, spread)[:2], 1.0, *([0.0] * 8))]
     radii = [1.0] * len(body.grains)
     for step in range(1, 101):
         k = 1.0 - step / 100
-        rows = fm.fold(probe, [rx, st.cy, 1.0, *([0.0] * 8)] * len(body.grains), 0.0, k)
-        points = [(x / rx, (y - k * st.cy) / ry) for x, y in zip(rows[::11], rows[1::11])]
+        probe.open_k = k
+        rows = fm.fold(probe, [rx, st.cy, 1.0, *([0.0] * 8)] * len(body.grains) + trace, 0.0, k)
+        rim = rows[probe.trace_slot * 11:]
+        radii_now = [math.hypot(x / rx, (y - st.cy) / ry) for x, y in zip(rim[::11], rim[1::11])]
+        if step <= 10:
+            assert all(abs(r - 1) < 1e-6 for r in radii_now), "the ring spins at full radius"
+        if step == 35:
+            assert min(radii_now) < 0.85 and max(radii_now) > 0.999 and min(rim[2::11]) > 0, "lit tails feed the beams"
+        if step == 100:
+            assert not any(rim[::11] + rim[1::11] + rim[2::11]), "the ring ends at the loop"
+        rows = rows[:probe.trace_slot * 11]
+        cy = fm.infold_scale(probe) * st.cy
+        points = [(x / rx, (y - cy) / ry) for x, y in zip(rows[::11], rows[1::11])]
         for j, (x, y) in enumerate(points):
             radius = math.hypot(x, y)
             assert radii[j] - 0.03 < radius <= radii[j], (step, j, "each grain draws in smoothly")
@@ -1344,6 +1357,7 @@ def check_orrery_spiral():
 def check_landed_lines():
     """On the stage six landed flights give six lines; one leaving the feed takes exactly its line; a renamed one
     keeps one line, with its new name."""
+    assert [fm._duration(t) for t in (59, 60, 3599, 3600, 3900)] == ["<1m", "1m", "59m", "1h", "1h 05m"]
     six = tuple(range(10, 16))
     sc, clock, run = live((0, 1), staged=True)
     feed(sc, {"flights": roster([0, 1], landed=six)}, clock.t)
@@ -1867,8 +1881,8 @@ def check_hover_survey():
 
 
 def check_theme_wraps():
-    """A body named "PR 42 API" with a mixed-case doing text, hovered in the dark theme (which letters labels in
-    capitals), then turned light through Overlay._set_theme: on both surfaces its detail is a fresh wrap in the new
+    """A body named "PR 42 API" with a mixed-case doing text, hovered with a pack that uses capitals,
+    then turned light through Overlay._set_theme: on both surfaces its detail is a fresh wrap in the new
     lettering, never the old one's kept wraps."""
     area = types.SimpleNamespace(queue_draw=lambda: None)
     stub = types.SimpleNamespace(_caption_key=None, area=area, caption_area=area, _theme_shown="dark",
@@ -1876,7 +1890,9 @@ def check_theme_wraps():
     words = "Installer suites from a tagless clone and the parity gate against main pass".split()
     for staged in (False, True):
         sc, clock, run = live(ids=(), staged=staged)
-        assert ov._cased("a", "label") == "A", "the dark theme letters labels in capitals"
+        assert ov._cased("Astra · <1m", "label") == "Astra · <1m"
+        ov._use_pack_text({"text": {"label": {"case": "upper"}}})
+        assert ov._cased("a", "label") == "A", "the pack letters labels in capitals"
         stub.scene, differ = sc, 0
         for k in range(4, len(words) + 1):  # Some of these take two lines in capitals and one as written.
             fs = [dict(flight(0), name="PR 42 API", doing=" ".join(words[:k])), flight(1), flight(2)]
@@ -1900,6 +1916,7 @@ def check_theme_wraps():
                 differ += [d[0] for d in got] != [d[0] for d in dark]
             finally:
                 ov.Overlay._set_theme(stub, "dark")
+        ov._use_pack_text(sc.pack)
         assert differ, ("some doing text wraps otherwise in the new lettering", staged)
 
 

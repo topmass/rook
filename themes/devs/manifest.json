@@ -13,12 +13,12 @@
     "ink": "#0B0B12"
   },
   "text": {
-    "family": "Noto Serif",
-    "label":   {"size": 10, "weight": 900, "case": "upper", "tracking": 0.24, "color": "core", "rim": true},
-    "name":    {"size": 11, "weight": 900, "case": "upper", "tracking": 0.22, "color": "core", "rim": true},
-    "caption": {"size": 21, "weight": 700, "tracking": 0.0, "color": "core", "rim": false},
+    "family": "Noto Sans",
+    "label":   {"size": 12, "weight": 600, "case": "as written", "tracking": 0.10, "color": "#FFE9B4", "rim": false},
+    "name":    {"size": 15, "weight": 600, "case": "as written", "tracking": 0.01, "color": "#FFE9B4", "rim": false},
+    "caption": {"size": 21, "weight": 600, "tracking": 0.0, "color": "#FFE9B4", "rim": false},
     "rim": {"color": "gold", "width": 0.26, "alpha": 0.9},
-    "outline": {"color": "ink", "width": 0.7, "alpha": 0.85},
+    "outline": {"color": "ink", "width": 1.25, "alpha": 0.94},
     "reveal": "spread"
   },
   "icons": {
