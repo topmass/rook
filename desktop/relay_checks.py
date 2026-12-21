@@ -523,7 +523,7 @@ def check_settings():
         assert json.loads(settings_path.read_text())["agent"] == "codex"
         cx_mod = run_cli("set", "agent_model", "gpt-6.2-sol")
         assert cx_mod.returncode == 0 and "Saved agent_model = gpt-6.2-sol" in cx_mod.stdout, (cx_mod.stdout, cx_mod.stderr)
-        cx_bad = run_cli("set", "agent_model", "claude-opus-5-5")
+        cx_bad = run_cli("set", "agent_model", "claude-opus-5-6")
         assert cx_bad.returncode != 0 and "gpt-" in cx_bad.stderr, (cx_bad.stdout, cx_bad.stderr)
         bad_agent = run_cli("set", "agent", "unknown")
         assert bad_agent.returncode != 0 and "codex" in bad_agent.stderr, (bad_agent.stdout, bad_agent.stderr)
@@ -1011,7 +1011,7 @@ def check_settings():
             assert "--effort takes" in run_cli("onboard", "--effort", "huge").stderr
             assert "not a name Rook can take" in run_cli("onboard", "--assistant-name", "R2D2!").stderr
             real = run_cli("onboard", "--name", "Test Owner", "--pronouns", "She", "--voice", "late night architect",
-                           "--permissions", "careful", "--assistant-name", "Nova", "--model", "claude-opus-5-5",
+                           "--permissions", "careful", "--assistant-name", "Nova", "--model", "claude-opus-5-6",
                            "--effort", "medium")
             assert real.returncode == 0 and real.stdout.startswith("Set ") and "next start" in real.stdout, \
                 (real.stdout, real.stderr)
@@ -1020,7 +1020,7 @@ def check_settings():
                                              "voice_medium": "late-night-architect", "voice_engine": "medium"} and \
                 record["at_next_start"] == {"permission_mode": "careful", "orchestrator": "t3", "owner_name": "Test Owner",
                                              "owner_pronouns": "she", "assistant_name": "Nova",
-                                             "agent_model": "claude-opus-5-5", "agent_effort": "medium"}, record
+                                             "agent_model": "claude-opus-5-6", "agent_effort": "medium"}, record
             assert json.loads(settings_path.read_text())["assistant_name"] == "Nova"
 
             # Getting situated: the scan's rehearsal stand-ins, the coding tool and projects folder, the build thread,
@@ -1036,7 +1036,7 @@ def check_settings():
             bare = run_cli("onboard", "--scan", PATH=str(base / "no-tools"), HOME=str(base / "no-tools"))
             assert bare.returncode == 0 and "T3 Code: not installed.\nHerdr: not installed." in bare.stdout \
                 and "Background work: neither" in bare.stdout and "relay.py herdr install" in bare.stdout, bare.stdout
-            assert "Hello. Say: \"Hi, I'm Rook." in bare.stdout and "Model: already Opus 5.5 at medium" in bare.stdout, \
+            assert "Hello. Say: \"Hi, I'm Rook." in bare.stdout and "Model: already Opus 5.6 at medium" in bare.stdout, \
                 bare.stdout
             assert "Build thread: no Claude Code, Antigravity or Codex" in bare.stdout, bare.stdout
             prefs = cfg_home / "rook/model-preferences.md"
@@ -1056,15 +1056,15 @@ def check_settings():
             assert "Usage" in run_cli("onboard", "--scan", "--as", "vim").stderr
             assert "only with --dry-run" in run_cli("onboard", "--name", "Test Owner", "--as", "herdr").stderr
             before = files()
-            t3_dry = run_cli("onboard", "--name", "Test Owner", "--orchestrator", "t3", "--builder", "claudeAgent:claude-opus-5-5:high",
-                             "--subagents", "claude-sonnet-5-5", "--dry-run")
+            t3_dry = run_cli("onboard", "--name", "Test Owner", "--orchestrator", "t3", "--builder", "claudeAgent:claude-opus-5-6:high",
+                             "--subagents", "claude-sonnet-5-6", "--dry-run")
             assert t3_dry.returncode == 0 and "t3 thread start" in t3_dry.stdout and "--option effort=high" in t3_dry.stdout \
                 and "orchestrator t3" in t3_dry.stdout, t3_dry.stdout
             codex_dry = run_cli("onboard", "--name", "Test Owner", "--orchestrator", "t3", "--builder", "codex:gpt-6.2-sol:high",
                                 "--dry-run")
             assert "--option reasoningEffort=high" in codex_dry.stdout, codex_dry.stdout
             assert "a provider of claudeAgent or codex" in run_cli("onboard", "--builder", "agy:gemini:high").stderr
-            herdr_dry = run_cli("onboard", "--name", "Test Owner", "--as", "herdr", "--builder", "claudeAgent:claude-opus-5-5:high",
+            herdr_dry = run_cli("onboard", "--name", "Test Owner", "--as", "herdr", "--builder", "claudeAgent:claude-opus-5-6:high",
                                 "--dry-run")
             assert "orchestrator herdr" in herdr_dry.stdout and "herdr cannot start one with a chosen model yet" in \
                 herdr_dry.stdout and "t3 thread start" not in herdr_dry.stdout, herdr_dry.stdout
@@ -1160,7 +1160,7 @@ esac
                 assert bad.returncode != 0 and words in bad.stderr, (args, bad.stdout, bad.stderr)
             scan = run_cli("onboard", "--scan", "--as", "t3")
             assert "Starter threads: only with T3 Code or Herdr" in scan.stdout and "the Architect on Neon at high effort, " \
-                "the Tech Builder on Opus 5.5 at high effort, the Designer on Opus 5.5 at high effort" in scan.stdout \
+                "the Tech Builder on Opus 5.6 at high effort, the Designer on Opus 5.6 at high effort" in scan.stdout \
                 and "For planning, Fable 5.2 writes the plan and Astra 6.3 reviews it." in scan.stdout \
                 and "--starters architect,lead[,designer]" in scan.stdout, scan.stdout
             # Single-model provider (Antigravity/Neon only): planning falls back to a fresh-context review pass.
@@ -1179,10 +1179,10 @@ esac
             assert "I notice most of your projects live in your Code folder." in scan.stdout \
                 and "Make no new project for them" in scan.stdout and "--first-project" not in scan.stdout, scan.stdout
             apply = ("onboard", "--voice", "none", "--orchestrator", "t3", "--projects-folder", str(projects),
-                     "--builder", "claudeAgent:claude-opus-5-5:high", "--starters", "lead,architect",
+                     "--builder", "claudeAgent:claude-opus-5-6:high", "--starters", "lead,architect",
                      "--main-project", str(demo), "--research-project")
             dry = run_cli(*apply, "--dry-run", **fake_path)
-            assert dry.returncode == 0 and "start the lead starter \"demo\" on Opus 5.5 high, the architect starter " \
+            assert dry.returncode == 0 and "start the lead starter \"demo\" on Opus 5.6 high, the architect starter " \
                 "\"Architect: demo\" on Neon high with t3 thread start" in dry.stdout and "project new research" in \
                 dry.stdout and not t3_calls(), (dry.stdout, dry.stderr)
             missing = run_cli("t3-pair", "--check", **fake_path)
@@ -1218,7 +1218,7 @@ esac
             began = starts()
             # One batch: the build thread and both starters ran side by side, each on its own role's model.
             assert max(s["begin"] for s in began.values()) < min(s["end"] for s in began.values()), began
-            assert began["thread-demo"]["args"][-6:] == ["--provider", "claudeAgent", "--model", "claude-opus-5-5",
+            assert began["thread-demo"]["args"][-6:] == ["--provider", "claudeAgent", "--model", "claude-opus-5-6",
                                                          "--option", "effort=high"], began["thread-demo"]["args"]
             assert began["thread-architect-demo"]["args"][-6:] == ["--provider", "antigravity", "--model", "gemini-4-neon",
                                                                    "--option", "thought_level=high"]
@@ -1261,7 +1261,7 @@ esac
                 twice = run_cli("starter", "new", sid, "--project", str(demo), "--orchestrator", "t3", **fake_path)
                 assert twice.returncode == 0 and "already exists, so I started no other" in twice.stdout, twice.stdout
             assert starts()["thread-reviewer-demo"]["brief"].startswith(f"Review demo in {demo}. Keep {{this}} as it is.")
-            assert "--model claude-opus-5-5" in " ".join(starts()["thread-reviewer-demo"]["args"])  # The build role.
+            assert "--model claude-opus-5-6" in " ".join(starts()["thread-reviewer-demo"]["args"])  # The build role.
             assert list(json.loads(settings_path.read_text())["build_threads"]) == ["builder"]
 
             # T3 Code's projects, as t3_project_list gives their folders. With projects, the lines notice where they
@@ -2386,7 +2386,7 @@ def check_herdr():
         code, out = starter("lead")
         started = [json.loads(line) for line in calls.read_text().splitlines() if json.loads(line)[:2] == ["agent", "start"]]
         assert code == 0 and "Started lead-proj-h (claude)" in out and prompts("lead-proj-h") == 1, out
-        assert started[-1][2:] == ["lead-proj-h", "--kind", "claude", "--pane", "w9:p1", "--", "--model", "claude-opus-5-5",
+        assert started[-1][2:] == ["lead-proj-h", "--kind", "claude", "--pane", "w9:p1", "--", "--model", "claude-opus-5-6",
                                    "--effort", "high"], started[-1]
         assert starter("lead") == (0, "The Herdr agent lead-proj-h already exists, so I started no other.\n")
         assert prompts("lead-proj-h") == 1

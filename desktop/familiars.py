@@ -72,7 +72,7 @@ def _words(text):
 
 
 def plan_for(model):
-    """The body plan for a thread's model or agent name, as FAMILIES maps it: "claude-opus-5-5" is the Bell, a
+    """The body plan for a thread's model or agent name, as FAMILIES maps it: "claude-opus-5-6" is the Bell, a
     Gemini or Antigravity model the Whorl, a Codex or GPT model the Star, and Herdr, Pi or anything unknown the Pod."""
     words = _words(model)
     for plan, names in FAMILIES:
@@ -3094,7 +3094,7 @@ def _wrap(words, room, measure, most=2):
 
 
 def model_label(model):
-    """A model id as the detail line shows it: "claude-opus-5-5" as "Opus 5.5", "gpt-6.2-sol" as "GPT 6.2 Sol"."""
+    """A model id as the detail line shows it: "claude-opus-5-6" as "Opus 5.6", "gpt-6.2-sol" as "GPT 6.2 Sol"."""
     if not model:
         return None
     out = []

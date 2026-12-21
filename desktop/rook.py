@@ -4705,9 +4705,6 @@ class Companion:
                   "brief me\", use timer every with a duration, or timer daily with a clock time and --days mon,tue,"
                   "wed,thu,fri when only some days count, with the same label and --task. "
                   "A line in a request says which timers went off since your last turn."
-                  f" When {OWNER} asks to prepare, show, adjust, clear, or check a live replay, "
-                  f"run {_desk.python_exe()} {ROOT}/desktop/relay.py replay."
-                  " Add prep, show, set <step> live|show|off, clear, or status."
                   + (self.game.UNSPOKEN_EVENTS if self.game else "")
                   + _slot("unspoken_events") + "\n\n"  # Additive inline sentence slot: fragment must start with " ".
                   + (self.game.PROMPT if self.game else "")  # --wow
@@ -4716,6 +4713,9 @@ class Companion:
                   + _slot("modes") +  # Additive paragraph slot: fragment must end with "\n\n".
                   f"To show {OWNER} a picture or a video on {pn('his')} screen, use the rook:show skill.\n\n"
                   "To check, pause, play, or toggle media in Chromium, Spotify, VLC, or mpv, use the rook:media skill or relay.py media.\n\n"
+                  f"When {OWNER} asks to prepare, show, adjust, clear, or check a live replay, "
+                  f"run {_desk.python_exe()} {ROOT}/desktop/relay.py replay. "
+                  "Add prep, show, set <step> live|show|off, clear, or status.\n\n"
                   f"When {OWNER} asks how you work inside or where something of yours is kept, read the rook:rook "
                   "skill before you search your code. A request to change you goes to a build thread without it.\n\n"
                   "A note in a later request may say that a skill, your personality notes, your own instructions, "

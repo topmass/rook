@@ -270,7 +270,7 @@ def _family_version(slug, family, prefix):
     m = re.fullmatch(rf"{pre}-(\d+)(?:[.-](\d+))?-{fam}", low)
     if m:
         return (int(m.group(1)), int(m.group(2) or 0))
-    # Style B: claude-opus-5-5, claude-fable-5-2, claude-opus-5
+    # Style B: claude-opus-5-6, claude-fable-5-2, claude-opus-5
     m = re.fullmatch(rf"{pre}-{fam}-(\d+)(?:[.-](\d+))?", low)
     if m:
         return (int(m.group(1)), int(m.group(2) or 0))
@@ -689,7 +689,7 @@ def lookup(data, text, have):
 
 
 def said(chosen):
-    """A pick as a person says it, such as "Opus 5.5 high"."""
+    """A pick as a person says it, such as "Opus 5.6 high"."""
     return f"{chosen['spoken']} {chosen['effort']}"
 
 
@@ -1027,7 +1027,7 @@ def check():
                      "t3: --provider codex --model gpt-6.1-terra --option reasoningEffort=high",
                      "herdr: --kind codex --model gpt-6.1-terra --effort high"], lines
     lines = pick_lines(lookup(data, "build", every), "herdr")
-    assert lines == ["Model: Opus 5.5 high.", "herdr: --kind claude --model claude-opus-5-5 --effort high",
+    assert lines == ["Model: Opus 5.6 high.", "herdr: --kind claude --model claude-opus-5-6 --effort high",
                      "Next if it fails: Neon high."], lines
     assert "Note: Fable 5.2 is expensive" in pick_lines(lookup(data, "plan_lead", every))[0]
     assert "fresh context" in pick_lines(lookup(data, "checker", {"claudeAgent"}))[0]
@@ -1035,19 +1035,19 @@ def check():
     # The brief block: single picks, ordered candidates for the differs roles, the planning line, and the mixed line
     # only when Opus and Neon are both here.
     block = render_brief_block(data, every)
-    for words in ("## Model routing", "Build and UI design: Opus 5.5 high.", "3D design: Opus 5.5 high.",
+    for words in ("## Model routing", "Build and UI design: Opus 5.6 high.", "3D design: Opus 5.6 high.",
                   "Backend with no AI in it: Sol 6.2 high.", "Writing and machine learning: Neon high.",
                   "Bulk fixes and research: Terra 6.1 high.", "Research swarms: Luna 6 max.",
-                  "Post-work checker: first of Neon high, Sol 6.2 high, Terra 6.1 high, Opus 5.5 high that did not do "
-                  "the work.", "Pre-PR review: first of Opus 5.5 high, Neon high, Astra 6.3 high, Sol 6.2 high that did "
+                  "Post-work checker: first of Neon high, Sol 6.2 high, Terra 6.1 high, Opus 5.6 high that did not do "
+                  "the work.", "Pre-PR review: first of Opus 5.6 high, Neon high, Astra 6.3 high, Sol 6.2 high that did "
                   "not do the work.", "Planning: Fable 5.2 high writes the plan, Astra 6.3 high reviews and adds notes, "
-                  "Fable 5.2 settles consensus and finalizes, Opus 5.5 high orchestrates implementation.",
+                  "Fable 5.2 settles consensus and finalizes, Opus 5.6 high orchestrates implementation.",
                   "Work that mixes Opus and Neon: Fable 5.2 high may coordinate both", "models brief` anytime"):
         assert words in block, (words, block)
     assert len(block.splitlines()) <= 10 and "⟦" not in block, block
     alone = render_brief_block(data, {"claudeAgent"})
-    assert "Post-work checker: Opus 5.5 high, in a fresh context that did not see the work." in alone, alone
-    assert "Planning: Fable 5.2 high writes the plan, Opus 5.5 high reviews" in alone and "mixes" not in alone, alone
+    assert "Post-work checker: Opus 5.6 high, in a fresh context that did not see the work." in alone, alone
+    assert "Planning: Fable 5.2 high writes the plan, Opus 5.6 high reviews" in alone and "mixes" not in alone, alone
     gemini = render_brief_block(data, {"antigravity"})
     assert "a fresh-context Neon high reviews" in gemini and "Bulk fixes and research: Neon medium." in gemini, gemini
     assert "Work that mixes" not in render_brief_block(data, {"claudeAgent", "codex"})
@@ -1068,7 +1068,7 @@ def check():
         # set: comments and other keys stay, the line is replaced in place or added, and the file parses back.
         own.write_text("# The owner's routes.\n[roles]\n# Reviews.\npr_review = [\"sol:high\"]  # since Monday\n\n"
                        "[providers.codex]\navailable = false\n")
-        assert "Saved checker: Sol 6.2 high, Opus 5.5 xhigh" in set_role("checker", "sol, opus:xhigh", own)
+        assert "Saved checker: Sol 6.2 high, Opus 5.6 xhigh" in set_role("checker", "sol, opus:xhigh", own)
         text = own.read_text()
         assert text == ("# The owner's routes.\n[roles]\n# Reviews.\npr_review = [\"sol:high\"]  # since Monday\n"
                         "checker = [\"sol:high\", \"opus:xhigh\"]\n\n[providers.codex]\navailable = false\n"), text
@@ -1109,7 +1109,7 @@ def check():
         # Graceful offline fallback when T3 userdata and cache are absent.
         off_snap, off_block = render_prompt_table(
             own=own, live_by_machine={}, which=lambda cli: f"/bin/{cli}", acp=base / "none")
-        assert not off_snap["t3_live"] and "T3 unreachable" in off_block and "claude-opus-5-5" in off_block, off_block
+        assert not off_snap["t3_live"] and "T3 unreachable" in off_block and "claude-opus-5-6" in off_block, off_block
         assert len(off_block) < 3500, len(off_block)
         # On-disk T3 userdata reader (runtime + manifest + settings).
         (t3_dir / "server-runtime.json").write_text(json.dumps({"serverVersion": "0.1.18", "startedAt": "2026-12-14T10:00:00Z"}))
@@ -1122,7 +1122,7 @@ def check():
                 "updatedAt": "2026-12-14T09:00:00Z",
                 "currentModels": {
                     "codex": ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
-                    "claudeAgent": ["claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"],
+                    "claudeAgent": ["claude-opus-5-7", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5"],
                     "antigravity": ["gemini-4-carbon", "gemini-4-hydrogen"],
                 },
             }
@@ -1137,7 +1137,7 @@ def check():
                  "models": [{"id": "gpt-6.4-astra", "options": [{"id": "reasoningEffort", "values": ["low", "high", "ultra"]}]},
                             {"id": "gpt-6.2-sol"}, {"id": "gpt-6.1-terra"}, {"id": "gpt-6-luna"}]},
                 {"providerInstanceId": "claudeAgent", "canRunChildTask": True, "constraints": [],
-                 "models": [{"id": "claude-opus-5-6"}, {"id": "claude-fable-5-2"}, {"id": "claude-sonnet-5-5"}]},
+                 "models": [{"id": "claude-opus-5-7"}, {"id": "claude-fable-5-2"}, {"id": "claude-sonnet-5-6"}]},
                 {"providerInstanceId": "antigravity", "canRunChildTask": True, "constraints": [],
                  "models": [{"id": "gemini-4-neon"}, {"id": "gemini-pro-orchestrator-neon"}, {"id": "gemini-4-hydrogen"}]},
                 {"providerInstanceId": "cursor", "canRunChildTask": False, "models": [],
@@ -1151,11 +1151,11 @@ def check():
         snap1, block1 = render_prompt_table(
             own=own, live_by_machine=live, which=lambda _: None, acp=base / "none")
         assert snap1["t3_live"] and snap1["versions"] == {"host-a": "0.1.18"}
-        # Auto-upgrades astra -> gpt-6.4-astra and opus -> claude-opus-5-6, while ignoring gemini-pro-orchestrator-neon!
+        # Auto-upgrades astra -> gpt-6.4-astra and opus -> claude-opus-5-7, while ignoring gemini-pro-orchestrator-neon!
         assert snap1["families"]["astra"][1] == "gpt-6.4-astra", snap1["families"]["astra"]
-        assert snap1["families"]["opus"][1] == "claude-opus-5-6", snap1["families"]["opus"]
+        assert snap1["families"]["opus"][1] == "claude-opus-5-7", snap1["families"]["opus"]
         assert snap1["families"]["neon"][1] == "gemini-4-neon", snap1["families"]["neon"]
-        assert '"model":"claude-opus-5-6"' in block1 and "gemini-4-hydrogen" in block1
+        assert '"model":"claude-opus-5-7"' in block1 and "gemini-4-hydrogen" in block1
         assert len(block1) < 3500, len(block1)
         # Every embedded modelSelection JSON in the table parses cleanly with options as an object (t3_thread_launch schema).
         embedded = re.findall(r'-> (\{[^\n]+\})', block1)
@@ -1168,15 +1168,15 @@ def check():
             opt_key, opt_val = next(iter(opts.items()))
             assert opt_key in EFFORT_OPTIONS and isinstance(opt_val, str) and opt_val, parsed
         # Owner explicit family pin and provider disable are respected over live T3.
-        own.write_text('[families.opus]\nid = "claude-opus-5-5"\n[providers.codex]\navailable = false\n')
+        own.write_text('[families.opus]\nid = "claude-opus-5-6"\n[providers.codex]\navailable = false\n')
         snap_pin, block_pin = render_prompt_table(
             own=own, live_by_machine=live, which=lambda _: None, acp=base / "none")
-        assert snap_pin["families"]["opus"][1] == "claude-opus-5-5" and snap_pin["roles"]["backend"][0] != "codex"
+        assert snap_pin["families"]["opus"][1] == "claude-opus-5-6" and snap_pin["roles"]["backend"][0] != "codex"
         own.unlink()
         # Delta detection: identical snapshot emits "", added/upgraded model emits a concise change-note.
         assert render_table_delta(snap1, snap1, block1) == ""
         delta = render_table_delta(off_snap, snap1, block1)
-        assert "upgraded opus claude-opus-5-5 -> claude-opus-5-6" in delta and "--- Live model table ---" in delta, delta
+        assert "upgraded opus claude-opus-5-6 -> claude-opus-5-7" in delta and "--- Live model table ---" in delta, delta
         # stat_stamp changes when a watched file changes.
         st1 = stat_stamp(own=own, userdata=t3_dir, cache=cache_file)
         (t3_dir / "server-runtime.json").write_text(json.dumps({"serverVersion": "0.1.19"}))
@@ -1194,7 +1194,7 @@ def check():
                                    server_version="0.1.18", cache_path=cache_file, partial=True)
         cached_a = load_live_cache(cache_file)["machines"]["host-a"]["providers"]
         assert cached_a["codex"]["enabled"] is True and "gpt-6.4-astra" in cached_a["codex"]["models"], cached_a["codex"]
-        assert "claude-opus-5-6" in cached_a["claudeAgent"]["models"], cached_a["claudeAgent"]
+        assert "claude-opus-5-7" in cached_a["claudeAgent"]["models"], cached_a["claudeAgent"]
         assert "gemini-4-neon" in cached_a["antigravity"]["models"] and "gemini-4.5-neon" in cached_a["antigravity"]["models"]
         # merge_probed_machines reloads the latest cache and preserves concurrent MCP captures.
         changed_machines = merge_probed_machines({"host-a": (disk, "env-a")}, cache_path=cache_file)

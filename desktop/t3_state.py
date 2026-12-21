@@ -172,7 +172,7 @@ def check():
             conn.execute("INSERT INTO orchestration_v2_projection_threads (thread_id, title, payload_json) VALUES "
                          "(?, CAST(? AS TEXT), ?)", (tid, title, json.dumps({"lineage": {}, **shell})))
 
-        def run(tid, ordinal, status, model="claude-opus-5-5", provider="claudeAgent"):
+        def run(tid, ordinal, status, model="claude-opus-5-6", provider="claudeAgent"):
             rid = f"run:{tid}:ordinal:{ordinal}"
             conn.execute("INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, status, "
                          "requested_at, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -190,7 +190,7 @@ def check():
         thread("t-main", "Build the feed")
         main = run("t-main", 2, "running", model="claude-fable-5-2")
         run("t-main", 1, "completed")
-        child("c1", "t-main", main, "running", title="Design A", model="claude-opus-5-5")
+        child("c1", "t-main", main, "running", title="Design A", model="claude-opus-5-6")
         child("c2", "t-main", main, "pending", title="Design B")
         child("c3", "t-main", main, "running", "provider_native", title="Fetch notes", model="claude-haiku-5-5",
               progress="Reading\tthe\nnotes")
@@ -250,7 +250,7 @@ def check():
         assert got is not None, problem
         by = {f["thread"]: f for f in got}
         assert set(by) == {"t-main", "t-ask", "t-hostile", "t-wait"}, sorted(by)
-        assert [c["id"] for c in by["t-wait"]["children"]] == ["c10", "c7"] and by["t-wait"]["model"] == "claude-opus-5-5"
+        assert [c["id"] for c in by["t-wait"]["children"]] == ["c10", "c7"] and by["t-wait"]["model"] == "claude-opus-5-6"
         main_flight = by["t-main"]
         assert main_flight["title"] == "Build the feed" and main_flight["model"] == "claude-fable-5-2"
         assert [c["title"] for c in main_flight["children"]] == ["Design A", "Design B", "Fetch notes"]
