@@ -154,9 +154,8 @@ SIDE_CHAT = "off"
 # How much of an agent's words Rook reads back, from a T3 thread, a Herdr pane or a Pi session: one limit for all,
 # about 1,000 words, so a fix to one is a fix to all.
 READBACK_LIMIT = 6000
-# The video-recording debug replay (Shift+right-click on the resting loop). A private developer tool: off for everyone,
-# turned on only by the owner, and named in no shipped skill.
-DEBUG_REPLAY_MODES = ("off", "on")
+# The owner can replay the visuals with Shift or prepare live actions with Alt.
+DEBUG_REPLAY_MODES = ("off", "on", "live")
 DEBUG_REPLAY = "off"
 # How the overlay shows the threads and subagents in flight around Rook: on hover over the loop, always in Peek Mode,
 # always everywhere, or never. The first is the default. Off also stops the daemon's reads of them.

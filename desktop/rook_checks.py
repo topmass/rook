@@ -295,6 +295,8 @@ def check_replay():
     async def run():
         global REPLAY_THINK_SECONDS, REPLAY_GAP_SECONDS, REPLAY_FORM_SECONDS, WAKE_REPLAY_SECONDS
         agent_bytes, sent, rows, shown, voice = [0], [], [], [], asyncio.StreamReader()
+        callback_errors = []
+        asyncio.get_running_loop().set_exception_handler(lambda loop, error: callback_errors.append(error))
         c = Companion.__new__(Companion)
         agent = SimpleNamespace(returncode=None, stdout=None, stdin=SimpleNamespace(
             write=lambda data: agent_bytes.__setitem__(0, agent_bytes[0] + len(data))))
@@ -307,7 +309,7 @@ def check_replay():
             delegating={}, tasks={}, probes={}, auditions={}, exit=asyncio.Event(), loop=asyncio.get_running_loop(),
             staged=None, staged_item=None, capture_finished=asyncio.Event(), save_presence=lambda: None,
             stream_text=None, stream_prefix=None, stream_ended=None, render_count=0, overlay_last={}, state_at=0.0,
-            talking=lambda: False, recording=False,
+            talking=lambda: False, recording=False, speech_level_at=0.0,
             overlay=SimpleNamespace(returncode=None, stdin=SimpleNamespace(write=lambda line: shown.append(
                 json.loads(line)))),
             voice=SimpleNamespace(returncode=None, stdout=voice, stdin=SimpleNamespace(
@@ -751,6 +753,197 @@ def check_replay():
         assert json.dumps(await drawn(plain)) == json.dumps(plain)
         c.replay_rec = None
 
+        # Live replay keeps each call in order even when the results arrive in reverse.
+        from unittest.mock import AsyncMock, Mock, patch
+        assert "calls" not in tape and "calls" not in saved_tape
+        assert await overlay_hears("live") == [{"debug_replay": True}] and c.debug_replay_mode == "live"
+        c.exit.clear()
+        c.staged = c.staged_item = None
+        c.harness.workspace = str(ROOT)
+        c.replay_rook_servers = {"cart": {"url": "https://example.invalid", "headers": {"X-Key": "private-key"}},
+                                 "t3": {}, "login": {"oauth": {}}}
+        left = {"event": "loop_click", "alt": True}
+        right = {"event": "debug_replay", "alt": True}
+        c.panel_event({"event": "debug_replay", "shift": True})
+        await click(True)
+        assert not c.replay_armed and not c.wake_wait and not c.replay_compile_task and not c.alt_held()
+        c.panel_event(right)
+        assert not c.live_replay_armed and "Prepare" in rows[-1][1]["why"]
+        await play([])
+
+        async def replay(action, **fields):
+            return await c.request("replay", json.dumps({"action": action, **fields}))
+
+        large = "all the results " * 10000
+        original = "Done.\n\nFirst answer."
+        inputs = [("Bash", {"command": "printf ok"}), ("mcp__cart__add", {"item": "private-key"}),
+                  ("Read", {"file_path": "notes"}), ("mcp__login__read", {})]
+
+        async def recorded(tools, answer):
+            await c.submit("Record this.", source="spoken")
+
+            async def stream(_):
+                blocks = [{"type": "tool_use", "id": str(i), "name": name, "input": args}
+                          for i, (name, args) in enumerate(tools, 1)]
+                yield {"type": "assistant", "message": {"content": blocks}}
+                yield {"type": "assistant", "parent_tool_use_id": "1", "message": {"content": [blocks[0]]}}
+                yield {"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": b["id"], "is_error": b["id"] == "3",
+                     "content": large + "private-key" if b["id"] == "2" else b["id"]} for b in reversed(blocks)]}}
+                yield {"type": "result", "user_message_uuids": sorted(c.pending_turns), "result": answer,
+                       "terminal_reason": "completed"}
+            c.harness.read = stream
+            await c.read_stream()
+            await play([])
+
+        await recorded(inputs, original)
+        source = c.replay_tape
+        calls = source["calls"]
+        assert [call["call_seq"] for call in calls] == [1, 2, 3, 4]
+        assert all(call["done"] >= call["at"] and call["cwd"] == str(ROOT) for call in calls)
+        assert calls[1]["input"] == {"item": "[redacted]"} and calls[1]["result"] == large + "[redacted]"
+        assert calls[0]["status"] == "ok" and calls[2]["status"] == "error"
+        for command in ("replay status", "set debug_replay live"):
+            await recorded([("Bash", {"command": f"python3 desktop/relay.py {command}"})], "Ready.")
+            assert c.replay_tape is c.wake_tape is c.wake_tapes[-1] is source
+        await turn("spoken", "Done.\n\nSecond answer.")
+        await play([])
+        c.pin_answer(original, False)
+        assert c.wake_pick() is source and c.wake_tape["id"] > source["id"]
+
+        c.harness.fork_ready = lambda: False
+        assert "Claude session" in (await replay("prep"))["error"]
+        c.harness.fork_ready = lambda: True
+
+        async def waiting(*args, **kwargs):
+            await asyncio.Event().wait()
+        c.harness.fork_once = waiting
+        for stop in (lambda: c.panel_event(left), c.silence_or_stop, c.stop_voice, c.cancel_live_replay):
+            assert c.panel_event(left)
+            task = c.replay_compile_task
+            await asyncio.sleep(0)
+            stop()
+            await asyncio.gather(task, return_exceptions=True)
+            assert task.cancelled() and c.replay_compile_task is None and not c.live_replay
+
+        send_args = {"threadId": "thread", "message": "Brief.", "clientRequestId": "old"}
+        calls.append({"call_seq": 5, "name": "mcp__t3__t3_thread_send", "input": send_args, "status": "ok"})
+        script = {"ready": "Ready for a take.", "steps": [
+            {"call": 1, "mode": "live"}, {"call": 2, "mode": "live"}, {"call": 5, "mode": "live"},
+            {"say": 1, "after_success": [1, 2, 5]}, {"call": 3, "mode": "show"}, {"call": 4, "mode": "show"}]}
+        c.harness.fork_once = AsyncMock(return_value=json.dumps(script))
+        assert c.panel_event(left)
+        assert (await c.replay_compile_task)["ok"]
+        prompt, cwd, env = c.harness.fork_once.call_args.args
+        assert prompt.startswith((ROOT / "prompts/replay-compile.md").read_text()) and large in prompt
+        assert "private-key" not in prompt and cwd == str(ROOT) and env is c.agent_env
+        assert c.harness.fork_once.call_args.kwargs == {"timeout": 60.0}
+        ready = []
+        await play(ready)
+        assert ready == [script["ready"]] and c.live_replay["tape_id"] == source["id"]
+        assert (await replay("clear"))["ok"] and not c.live_replay
+        c.pending_turns.add("control")
+        assert await replay("prep") == {"ok": True, "said": script["ready"]} and not speaks()
+        c.pending_turns.clear()
+        assert "2. mcp__cart__add" in (await replay("show"))["said"]
+        for step in (0, True, 4, 5, 6, 7):
+            assert not (await replay("set", step=step, mode="live"))["ok"]
+        for mode in ("off", "show", "live"):
+            assert (await replay("set", step=2, mode=mode))["ok"]
+            assert c.live_replay["script"]["steps"][1]["mode"] == mode
+        for stop in (lambda: c.panel_event(right), c.cancel_live_replay, c.stop_voice, c.silence_or_stop):
+            c.panel_event(right)
+            assert c.live_replay_armed and "armed" in (await replay("status"))["said"]
+            stop()
+            assert not c.live_replay_armed
+
+        bridge = Mock()
+        bridge.call_tool.return_value = {"threadId": "thread", "messageId": "message", "delivery": "started"}
+        c._t3_mcp_bridge = lambda: bridge
+        c.roster, c.watcher = watch.Roster(), Mock(entries={})
+        work_data = {"entries": [{"id": 1, "state": "waiting"}], "next_id": 2}
+        c.watcher.keep_work.side_effect = lambda change: change(work_data, time.time())
+        c.close_named = Mock()
+        before = agent_bytes[0]
+        shown.clear()
+        with (patch.object(replay_run, "run_bash", new_callable=AsyncMock) as bash,
+              patch.object(replay_run.McpTakeSession, "call_tool", new_callable=AsyncMock) as mcp,
+              patch.object(c, "pulse_send", wraps=c.pulse_send) as pulse,
+              patch.object(mailbox, "close_wishes_for_work") as close_wish):
+            for index in range(2):
+                c.panel_event(right)
+                assert await c.submit("Ignore this.", source="typed" if index else "spoken") == "replayed"
+                assert c.busy_with() == ["turn"] and not c.live_replay_armed
+                await c.replay_task
+                spoken = []
+                await play(spoken)
+                assert spoken == ["Done."], (spoken, rows[-3:])
+            assert agent_bytes[0] == before and c.harness.fork_once.await_count == 2
+            assert bash.await_count == mcp.await_count == pulse.call_count == c.watcher.add.call_count == 2
+            ids = {call.args[1]["clientRequestId"] for call in bridge.call_tool.call_args_list}
+            assert len(ids) == 2 and "old" not in ids and send_args["clientRequestId"] == "old"
+            assert any(m.get("activity") == "tool" for m in shown)
+            assert {r["id"] for m in shown for r in m.get("send", []) if r["outcome"] == "landed"} == ids
+            assert {e["send"] for e in work_data["entries"][1:]} == ids
+            assert work_data["entries"][0] == {"id": 1, "state": "waiting"}
+            assert not c.close_named.called and not close_wish.called
+            mcp.side_effect = RuntimeError("private-key")
+            c.panel_event(right)
+            assert await c.submit("Ignore this.", source="spoken") == "replayed"
+            await c.replay_task
+            spoken = []
+            await play(spoken)
+            assert spoken == ["Live replay stopped at step 2."] and bridge.call_tool.call_count == 2
+            assert "[redacted]" in (await replay("status"))["said"]
+
+        # A live relay call and its recorded visual open a video only once. Stop drops the deferred open.
+        video = {"source": "rook", "path": "/demo.mp4", "title": "Demo"}
+
+        async def show_video(*args, **kwargs):
+            assert (await c.show_request(json.dumps(video)))["ok"]
+
+        c.viewing = None
+        with (patch.dict(source, events=[*source["events"], (1, "media", (video["path"], video["title"]))]),
+              patch.dict(c.live_replay["script"], steps=[{"say": 1}, {"call": 1, "mode": "live"}, {"visual": 1}]),
+              patch.object(replay_run, "run_bash", side_effect=show_video),
+              patch.dict(globals(), _probe_media_kind=lambda path: ("video", None)),
+              patch.object(c, "present", wraps=c.present) as present,
+              patch.object(_desk, "open_video") as opened):
+            c.panel_event(right)
+            assert await c.submit("Ignore this.", source="spoken") == "replayed"
+            await c.replay_task
+            assert present.await_count == 1 and c.pending_video["source"] == "debug_replay"
+            c.silence_or_stop()
+            await play([])
+            assert not opened.called and c.pending_video is None
+
+        # Stop must leave the take busy until the session has closed, even after another Stop.
+        async def closing(session):
+            cleaning.set()
+            await closed.wait()
+
+        with patch.object(replay_run.McpTakeSession, "close", closing):
+            for stop in (c.cancel_live_replay, c.stop_voice, c.silence_or_stop, c.interrupt,
+                         lambda: c.start_talk(asyncio.Event()), None):
+                cleaning, closed = asyncio.Event(), asyncio.Event()
+                c.panel_event(right)
+                assert await c.submit("Ignore this.", source="spoken") == "replayed"
+                task = c.replay_task
+                await asyncio.sleep(0)
+                c.pending_video = {"source": "debug_replay"}
+                if stop:
+                    stop()
+                else:
+                    await overlay_hears("off")
+                await asyncio.wait_for(cleaning.wait(), 1)
+                c.stop_voice()
+                assert c.pending_video is None and c.replay_task is task and c.busy_with() == ["turn"]
+                closed.set()
+                await task
+                assert c.busy_with() == [] and not c.replay_task
+        assert not c.live_replay and not c.debug_replay_on
+        await overlay_hears("on")
+
         # 9. The speech worker ends while a wake replay waits between events: the replay stops, so it never shows
         # speaking again over the result. Last, as the worker's reader ends here.
         c.exit.clear()  # A live Rook again, so the replay arms.
@@ -777,6 +970,7 @@ def check_replay():
         overlay_reader.cancel()
         voice.feed_eof()
         await reader
+        assert not callback_errors, callback_errors
 
     saved = REPLAY_THINK_SECONDS, REPLAY_GAP_SECONDS, REPLAY_FORM_SECONDS, WAKE_REPLAY_SECONDS
     saved_gate = relay.settings.debug_replay_in_force

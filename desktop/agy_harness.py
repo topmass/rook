@@ -154,7 +154,7 @@ RELAY_SKILLS = ("peek ", "quick-type", "panel ", "get", "voices", "fonts", "dust
                 "starter ", "t3-pair", "mac-access",
                 "herdr agents", "herdr read ", "pi ", "update --install", "pronounce ")
 RELAY_CARD = ()
-RELAY_PROMPT = ("timer ", "remember ")
+RELAY_PROMPT = ("timer ", "remember ", "replay ")
 # Phone pairing passes with no card, though no shipped skill offers it: the owner's own workspace skill does.
 RELAY_OWNER = ("device pair", "device list")
 # relay.py's guarded sends to Herdr agents pass with no card here, like a thread send (SENDS below). They stay out

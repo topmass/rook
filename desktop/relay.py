@@ -37,6 +37,12 @@ relay.py why THREAD|WORK|--turn ID|--text WORDS
                             request: when it came in, what held it and why, the turn that told it, and whether the
                             answer was heard. It only reads.
 relay.py get [KEY]          Print Rook's settings and where each value comes from.
+relay.py replay prep        Prepare the selected turn for live replay.
+relay.py replay show        List the steps in the prepared replay.
+relay.py replay set <step> live|show|off
+                            Run a step live, show its icon only, or skip it.
+relay.py replay clear       Discard the prepared replay.
+relay.py replay status      Report the current replay state and any error.
 relay.py peek [open|close|toggle|status|reset]
                             Change Peek Mode, check the saved mode or reset the current monitor's position.
 relay.py quick-type [toggle|open|close]
@@ -54,6 +60,7 @@ relay.py set KEY VALUE [--say TEXT]
                             call_hold on holds messages during calls. voice_muted on silences Rook's voice.
                             media_key off stops Rook pressing play/pause for browsers and video players on macOS.
                             All three take on, off or previous.
+                            debug_replay takes off, on for visual replay, or live for real actions.
                             presence_mode takes overlay or peek. quick_key takes a chord such as Alt+Space or off.
                             With --say, Rook speaks TEXT as part of the change: a new voice says it, and a
                             new font shows it as a caption. agent, agent_model, and agent_effort only save:
@@ -969,7 +976,7 @@ def settings_command(argv):
               + f". It takes effect at Rook's next start, not now. Rook never restarts itself. {OWNER_START} or the build "
               f"thread restarts it with relay.py restart, or the daily restart at 04:30 does.{note}")
         return
-    if key == "debug_replay":  # Rook reads the file at each Shift+right-click; Shift+left-click needs the overlay told.
+    if key == "debug_replay":
         value = value.strip().lower()
         old = settings.debug_replay_in_force(saved)[0]
         if value == "previous":
@@ -982,6 +989,12 @@ def settings_command(argv):
         answer = ask_rook("overlay")  # Only the overlay hears it: no voice reload.
         if answer is None:
             utter(f"Saved debug_replay = {value}. Rook is not running, so it takes effect at Rook's next start.")
+        elif value == "live":
+            if answer.get("ok"):
+                utter("Saved debug_replay = live. Alt+left-click prepares a take. Alt+right-click arms or disarms it. "
+                      "The talk key runs real actions. Escape or Stop cancels the take.")
+            else:
+                utter(f"Saved debug_replay = live. Rook could not apply it ({answer.get('error')}). Restart Rook.")
         elif not answer.get("ok"):
             utter(f"Saved debug_replay = {value}. Shift and a right-click on the resting loop use it now. The running "
                   f"Rook did not take it for Shift and a left-click ({answer.get('error')}), so that waits for Rook's "
@@ -4903,6 +4916,22 @@ def reload_overlay_command(argv):
         restore_stop_signals(prior_signals)
 
 
+def replay_command(argv):
+    if len(argv) == 1 and argv[0] in ("prep", "show", "clear", "status"):
+        request = {"action": argv[0]}
+    elif (len(argv) == 3 and argv[0] == "set" and argv[1].isdecimal() and int(argv[1]) > 0
+          and argv[2] in ("live", "show", "off")):
+        request = {"action": "set", "step": int(argv[1]), "mode": argv[2]}
+    else:
+        leave("Usage: relay.py replay prep|show|clear|status or relay.py replay set <step> live|show|off")
+    reply = ask_rook("replay", json.dumps(request))
+    if reply is None:
+        leave("Rook is not running.")
+    if not reply.get("ok"):
+        leave(reply["error"])
+    utter(reply["said"])
+
+
 def peek_command(argv):
     action = argv[0] if argv else "status"
     if len(argv) > 1 or action not in ("open", "close", "toggle", "status", "reset"):
@@ -5418,6 +5447,8 @@ def main():
         return
     if sys.argv[1:] == ["refresh"]:
         return refresh_command()
+    if len(sys.argv) >= 2 and sys.argv[1] == "replay":
+        return replay_command(sys.argv[2:])
     if len(sys.argv) >= 2 and sys.argv[1] == "peek":
         return peek_command(sys.argv[2:])
     if len(sys.argv) >= 2 and sys.argv[1] == "quick-type":

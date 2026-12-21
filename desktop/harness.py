@@ -633,7 +633,7 @@ class Harness(ABC):
         """B4: whether fork_once can run now, beside the live session. An agent that cannot fork says no."""
         return False
 
-    async def fork_once(self, text, cwd=None, env=None):
+    async def fork_once(self, text, cwd=None, env=None, timeout=60.0):
         """B4: answer text from a short second process on a copy of the live session, with no tools, and delete the
         copy. Return the answer, or None when this agent cannot fork or the fork failed. cwd and env are the live
         agent's. A cancel kills the process and still deletes the copy."""
@@ -842,7 +842,7 @@ class Claude(Harness):
         """B4: a kept session in RAM that Claude Code can resume. A Mac keeps none, so it never forks."""
         return bool(self.can_fork and not desk.IS_MAC and self.resume_id and self.resumable(self.resume_id))
 
-    async def fork_once(self, text, cwd=None, env=None):
+    async def fork_once(self, text, cwd=None, env=None, timeout=60.0):
         """B4: claude -p --resume --fork-session on the live session, as probe P2 ran it. The fork gets a fresh session
         id and no tools at all: no built-in tool, no MCP server and no skill, so it can send nothing and the send
         bookkeeping in read_stream never misses a send. Its copy of the session goes the moment it ends, or is
@@ -861,7 +861,7 @@ class Claude(Harness):
             process = await asyncio.create_subprocess_exec(
                 *native_argv(argv, env), cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL, **desk.subprocess_kwargs())
-            out, _ = await process.communicate(text.encode())
+            out, _ = await asyncio.wait_for(process.communicate(text.encode()), timeout=timeout)
             try:
                 data = json.loads(out)
             except ValueError:

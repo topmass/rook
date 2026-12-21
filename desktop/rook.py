@@ -6,6 +6,7 @@ import base64
 import collections
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from copy import deepcopy
 import functools
 import hashlib
 import json
@@ -143,6 +144,7 @@ import launch_resolver
 import models  # Live T3 model table reconciliation and role/family selection.
 import plugin_loader  # Which plugins are active, published once per agent launch for relay.py and the harnesses.
 import realtime_front
+import replay_run
 import t3_bridge
 import vision_glance
 import session  # The session for clients that attach over HTTP, such as the owner's phone.
@@ -3458,19 +3460,15 @@ class Companion:
     media_watch_task = None  # On-demand sink-input watcher while duck.json holds pending_apps.
     media_watch_proc = None  # Live pactl subscribe subprocess owned by media_watch_task.
     media_watch_settle_seconds = 0.15  # Let WirePlumber apply saved stream volume before inspecting.
-    # A video-recording debug replay: Shift+right-click on the resting loop arms a one-shot replay of the owner's last
-    # spoken answer, so a good answer can be filmed again. The tape lives in memory only, as it may hold private words,
-    # and the replay never reaches the agent: it runs no tool, and the next real turn knows nothing of it.
+    # Tapes stay in memory. Shift replays the visuals. Alt prepares or arms real actions in live mode.
     replay_tape = None  # {"events": [(seconds, kind, value)], "reply": last_reply} of the last owner turn that spoke.
-    # The tape of the last turn of any source that spoke, a wake-up too, for Shift+left-click, kept only while the
-    # debug_replay setting is on. Shift+right-click keeps replay_tape: it answers the owner's words, so it must replay
-    # an answer to the owner, never a news update.
+    # Wake replay and live preparation can use any spoken turn, including news.
     wake_tape = None
     wake_tapes = ()  # The last spoken turns' tapes, as many as the answer panel keeps answers, oldest first.
     wake_pin = None  # The tape of the older answer the owner closed the answer panel on: Shift+left-click plays it.
     wake_wait = None  # The timer of a Shift+left-click replay, until it plays.
     wake_task = None  # The Shift+left-click replay that plays now, also in replay_task.
-    replay_items = frozenset()  # The speech ids a Shift+left-click replay queued: no turn owns them.
+    replay_items = frozenset()  # No turn owns the speech from a wake or live replay.
     # Item 6. side_task is the side question that runs now, one at a time. side_items are the speech ids of its answer,
     # which no turn owns. side_codes and side_key_names are the side keys arm_talk_keys armed. agent_env is the live
     # agent's environment, which its fork shares.
@@ -3479,7 +3477,16 @@ class Companion:
     side_codes = frozenset()
     side_key_names = ()
     agent_env = None
-    debug_replay_on = False  # The debug_replay setting as the overlay last heard it.
+    debug_replay_mode = "off"
+    debug_replay_on = False  # The overlay and helper receive only a boolean.
+    replay_seq = 0
+    replay_rook_servers = None
+    replay_redaction_servers = None
+    replay_compile_task = None
+    replay_cancel_event = None
+    replay_media = None
+    live_replay = None
+    live_replay_armed = False
     flights_view = "off"  # The flights_view setting, from send_font. Until then the flights task reads nothing.
     flight_titles = "always"  # The flight_titles setting, from send_font: hover or always.
     flights_sent = None  # The flights list the overlay last heard. None sends the next list, as after an overlay start.
@@ -4698,6 +4705,9 @@ class Companion:
                   "brief me\", use timer every with a duration, or timer daily with a clock time and --days mon,tue,"
                   "wed,thu,fri when only some days count, with the same label and --task. "
                   "A line in a request says which timers went off since your last turn."
+                  f" When {OWNER} asks to prepare, show, adjust, clear, or check a live replay, "
+                  f"run {_desk.python_exe()} {ROOT}/desktop/relay.py replay."
+                  " Add prep, show, set <step> live|show|off, clear, or status."
                   + (self.game.UNSPOKEN_EVENTS if self.game else "")
                   + _slot("unspoken_events") + "\n\n"  # Additive inline sentence slot: fragment must start with " ".
                   + (self.game.PROMPT if self.game else "")  # --wow
@@ -4824,6 +4834,7 @@ class Companion:
                                                          *(["--slides"] if self.draw_browser else [])]}
         if t3 := t3_server():
             servers["t3"] = t3
+        self.replay_rook_servers = dict(servers)
         servers.update(plugin_loader.server_configs())  # Active plugins' tool servers, after Rook's own.
         self.t3_status = "not-running" if not t3 and shutil.which("t3") else None
         workspace = Path(self.args.workspace)
@@ -5705,6 +5716,10 @@ class Companion:
                 note = f"{heeded}\n{note}" if note else heeded
         if source != "show" and not exclusive:
             self.pending_video = None
+        if (self.live_replay_armed and source in ("spoken", "typed") and not client and turn is None
+                and not self.pending_turns):
+            self.fire_live_replay()
+            return "replayed"
         if (self.replay_armed and source in ("spoken", "typed") and not client and turn is None
                 and not self.pending_turns):  # The armed debug replay: the words are ignored and never sent.
             self.replay_armed, self.replay_task = False, self.loop.create_task(self.debug_replay(self.replay_tape))
@@ -5902,6 +5917,8 @@ class Companion:
             owner = source in ("spoken", "typed") and not client
             self.replay_rec = ({"at": time.monotonic(), "events": [], "owner": owner}
                                if owner or self.debug_replay_on else None)
+            if self.debug_replay_mode == "live":
+                self.replay_rec["calls"] = []
             self.turn_spoken, self.spoken_from, self.turn_reply = [], 0, None
             self.turn_thoughts = []
             self.reply_said = {}  # A new reply: a note holds the pieces of one reply only.
@@ -6541,8 +6558,10 @@ class Companion:
                                     speaking and not no_voice)
                 self.finish_turn_timing(completed)
                 rec, self.replay_rec = self.replay_rec, None
-                if rec and speaking and not failed and any(kind == "say" for _, kind, _ in rec["events"]):
-                    tape = {**rec, "reply": dict(self.last_reply)}
+                if (rec and speaking and not failed and any(kind == "say" for _, kind, _ in rec["events"])
+                        and not self.replay_control_turn(rec)):
+                    self.replay_seq += 1
+                    tape = {**rec, "id": self.replay_seq, "reply": dict(self.last_reply)}
                     if rec["owner"]:
                         self.replay_tape = tape
                     if self.debug_replay_on:
@@ -6686,6 +6705,8 @@ class Companion:
                     main_call = block.get("type") == "tool_use" and call_of[0] is None and not twin
                     if main_call:  # A harness may reuse its ids, so a call is known by Rook's own.
                         tool_name = block.get("name") if isinstance(block.get("name"), str) else ""
+                        if self.debug_replay_mode == "live" and self.replay_rec is not None:
+                            self.record_live_call(block, message.get("cwd"))
                         calls.append((str(uuid4()), tool_name,
                                       journal.call_target(agent_name, tool_name, block.get("input"))))
                     if (main_call and block.get("name") == "Bash"
@@ -6743,6 +6764,14 @@ class Companion:
                 self.flush_fan()  # Every send of this message shows at once.
             elif kind == "user" and isinstance((message.get("message") or {}).get("content"), list):
                 for block in message["message"]["content"]:
+                    if (self.debug_replay_mode == "live" and self.replay_rec is not None
+                            and message.get("parent_tool_use_id") is None and block.get("type") == "tool_result"):
+                        for recorded in self.replay_rec.get("calls", ()):
+                            if recorded["id"] == block.get("tool_use_id") and recorded["status"] == "pending":
+                                recorded.update(result=replay_run.redact(block.get("content"), self.replay_redaction_servers),
+                                                done=time.monotonic() - self.replay_rec["at"],
+                                                status="error" if block.get("is_error") else "ok")
+                                break
                     if block.get("type") == "tool_result" and (call := (self.turn_calls or {}).get(block.get("tool_use_id"))):
                         call[2] = True
                     if block.get("type") == "tool_result" and block.get("tool_use_id") in getattr(self, "closing_calls", ()):
@@ -7293,7 +7322,8 @@ class Companion:
         if self.owed_speech and not self.exit.is_set():  # The owner cut the answer themselves: it is not owed.
             self.journal_write("close", list(self.owed_speech), "closed", "stopped")
             self.owed_speech = frozenset()
-        if self.replay_task:  # Every cut (Stop, the stop word, a talk key) stops a replay here.
+        self.cancel_live_replay(stop_speech=False)
+        if self.replay_task and self.replay_cancel_event is None:  # Visual replay owns no processes.
             self.replay_task, task = None, self.replay_task
             task.cancel()
         if self.wake_wait:  # And a Shift+left-click replay that still waits.
@@ -7930,13 +7960,301 @@ class Companion:
         if self.replay_rec is not None:
             self.replay_rec["events"].append((time.monotonic() - self.replay_rec["at"], kind, value))
 
+    def replay_control_turn(self, rec):
+        if "calls" not in rec and self.debug_replay_mode != "live":
+            return False
+        calls = self.turn_calls
+        return bool(calls) and all(
+            name == "Bash" and re.search(r"\brelay\.py['\"]?\s+(?:replay|set\s+debug_replay)\b",
+                                         str((args or {}).get("command") or ""))
+            for name, args, _ in calls.values())
+
+    def live_servers(self, cwd):
+        return replay_run.resolve_mcp_servers(self.replay_rook_servers or {}, plugin_loader.server_configs(), cwd=cwd)
+
+    def record_live_call(self, block, cwd):
+        rec = self.replay_rec
+        calls = rec.setdefault("calls", [])
+        cwd = cwd or _desk.process_cwd(getattr(self.agent, "pid", None), getattr(self.harness, "workspace", None))
+        if not calls or self.replay_redaction_servers is None:
+            self.replay_redaction_servers = self.live_servers(cwd)
+        calls.append({"call_seq": len(calls) + 1, "id": block.get("id"), "name": block["name"],
+                      "input": replay_run.redact(block.get("input") or {}, self.replay_redaction_servers),
+                      "cwd": cwd, "at": time.monotonic() - rec["at"], "status": "pending", "markers": []})
+
+    def live_say(self, *value):
+        if self.overlay_last.get("state") != "speaking":
+            self.show("speaking", replay=True)
+        queued = set(self.voice_texts)
+        self.say(*value, answer=False)
+        self.replay_items = (self.replay_items & queued) | (set(self.voice_texts) - queued)
+
+    def cancel_live_replay(self, stop_speech=True):
+        if self.debug_replay_mode != "live" and self.replay_cancel_event is None:
+            return
+        if task := self.replay_compile_task:
+            if not task.cancelling():
+                task.cancel()
+        if self.live_replay_armed:
+            self.live_replay_armed = False
+            self.show(None, replay_armed=False)
+        if (event := self.replay_cancel_event) and not event.is_set():
+            # run_script's event watcher cancels the task once. A second cancel could interrupt child cleanup.
+            event.set()
+            if self.staged:
+                self.show(None, render={"reveal": self.staged, "drop": True})
+                self.staged = self.staged_item = None
+        if stop_speech and self.voice_id in self.replay_items:
+            self.end_wake_replay()
+            self.show_resting()
+        if (getattr(self, "pending_video", None) or {}).get("source") == "debug_replay":
+            self.pending_video = None
+
+    def live_replay_prep_click(self):
+        if self.replay_compile_task:
+            self.cancel_live_replay()
+        elif not self.replay_task and not self.pending_turns:
+            self.start_live_compile(speak=True)
+        return True
+
+    def start_live_compile(self, speak=False):
+        self.cancel_live_replay()
+        self.live_replay = None
+        task = self.replay_compile_task = self.loop.create_task(self.compile_live_replay(self.wake_pick(), speak))
+
+        def finished(done):
+            if self.replay_compile_task is done:
+                self.replay_compile_task = None
+
+        task.add_done_callback(finished)
+        return task
+
+    async def compile_live_replay(self, tape, speak):
+        try:
+            if not self.harness.fork_ready():
+                raise ValueError("Live replay needs a Claude session that can fork.")
+            if not tape or "calls" not in tape:
+                raise ValueError("Record a turn with live replay on first.")
+            cwd = tape["calls"][0]["cwd"] if tape["calls"] else getattr(self.harness, "workspace", None)
+            servers = self.live_servers(cwd)
+            trace = replay_run.format_trace(tape, mcp_status=servers)
+            prompt = (ROOT / "prompts/replay-compile.md").read_text() + "\n\n" + trace
+            raw = await self.harness.fork_once(prompt, cwd, self.agent_env, timeout=60.0)
+            if not raw:
+                raise ValueError("Claude could not prepare this replay.")
+            script = replay_run.parse_and_validate(raw, tape, resolver=servers)
+        except TimeoutError:
+            error = "Replay preparation timed out."
+            self.log("debug_replay_live_error", error=error)
+            if speak:
+                self.live_say(error)
+            return {"ok": False, "error": error}
+        except (OSError, ValueError, RuntimeError) as exc:
+            error = str(exc) if isinstance(exc, ValueError) else "Claude could not prepare this replay."
+            self.log("debug_replay_live_error", error=error)
+            if speak:
+                self.live_say(error)
+            return {"ok": False, "error": error}
+        self.live_replay = {"tape": tape, "tape_id": tape["id"], "script": script, "servers": servers, "last_error": None}
+        if speak:
+            self.show(None, replay_armed=True)
+            self.live_say(script["ready"])
+        return {"ok": True, "said": script["ready"]}
+
+    def toggle_live_arm(self):
+        if self.replay_task or self.replay_compile_task:
+            return
+        if not self.live_replay or (self.wake_pin and self.wake_pick() is self.wake_pin
+                                    and self.wake_pin["id"] != self.live_replay["tape_id"]):
+            why = "Prepare a live replay first."
+            self.log("debug_replay_unarmed", why=why)
+            self.live_say(why)
+            return
+        self.live_replay_armed = not self.live_replay_armed
+        self.show(None, replay_armed=self.live_replay_armed)
+
+    def fire_live_replay(self):
+        self.live_replay_armed = False
+        self.show(None, replay_armed=False)
+        if self.pending_turns or self.replay_task:
+            self.log("debug_replay_unarmed", why="Another turn is running.")
+            return
+        self.replay_cancel_event, self.replay_media = asyncio.Event(), set()
+        self.replay_task = self.loop.create_task(self.run_live_replay(self.live_replay))
+
+    async def replay_request(self, message):
+        action = message.get("action")
+        take = self.live_replay
+        if action == "status":
+            state = ("running" if self.replay_cancel_event else "preparing" if self.replay_compile_task else
+                     "armed" if self.live_replay_armed else "ready" if take else "unprepared")
+            error = take and take["last_error"]
+            return {"ok": True, "said": f"Live replay is {state}." + (f" {error}" if error else "")}
+        if self.debug_replay_mode != "live":
+            return {"ok": False, "error": "Set debug_replay to live first."}
+        if action == "clear":
+            self.cancel_live_replay()
+            self.live_replay = None
+            return {"ok": True, "said": "Cleared the live replay."}
+        if action == "prep":
+            if self.replay_compile_task or self.replay_task:
+                return {"ok": False, "error": "A replay is already in progress."}
+            try:
+                return await self.start_live_compile()
+            except asyncio.CancelledError:
+                return {"ok": False, "error": "Replay preparation stopped."}
+        if not take:
+            return {"ok": False, "error": "Prepare a live replay first."}
+        steps = take["script"]["steps"]
+        calls = {call["call_seq"]: call for call in take["tape"]["calls"]}
+        if action == "show":
+            lines = []
+            for number, step in enumerate(steps, 1):
+                label = "Speech" if "say" in step else "Visual"
+                if "call" in step:
+                    label = f"{calls[step['call']]['name']} ({step['mode']})"
+                lines.append(f"{number}. {label}")
+            return {"ok": True, "said": "\n".join(lines) or "The replay has no steps."}
+        if action != "set":
+            return {"ok": False, "error": "Choose prep, show, set, clear, or status."}
+        if self.replay_task or self.live_replay_armed:
+            return {"ok": False, "error": "Stop or disarm the replay before changing a step."}
+        number, mode = message.get("step"), message.get("mode")
+        if type(number) is not int or not 1 <= number <= len(steps) or "call" not in steps[number - 1]:
+            return {"ok": False, "error": "Choose a numbered tool step from replay show."}
+        if mode not in ("live", "show", "off"):
+            return {"ok": False, "error": "Choose live, show, or off."}
+        step = steps[number - 1]
+        if mode == "live":
+            try:
+                replay_run._check_live(calls[step["call"]], take["servers"])
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+        step["mode"] = mode
+        return {"ok": True, "said": f"Step {number} is now {mode}."}
+
+    async def live_replay_t3(self, tool, arguments):
+        bridge = self._t3_mcp_bridge()
+        if not bridge:
+            raise RuntimeError("Rook has no connection to T3.")
+        name, args = "mcp__t3__" + tool, deepcopy(arguments)
+        sending = name in SEND_TOOLS and (tool != "t3_pending_request" or args.get("action") == "respond")
+        if name in SEND_TOOLS:
+            key = args["clientRequestId"] = str(uuid4())
+        if sending:
+            self.fan_send(key, tool, args)
+            self.pulse_send(name, args)
+            self.flush_fan()
+        outcome = "unknown"
+        try:
+            # A sent request cannot be recalled. Keep its receipt and watch even if the owner cuts the take.
+            request = asyncio.create_task(asyncio.to_thread(bridge.call_tool, tool, args))
+            cut = False
+            try:
+                result = await asyncio.shield(request)
+            except asyncio.CancelledError:
+                cut = True
+                result = await request
+            if result.get("ok") is False or result.get("isError") or result.get("error"):
+                outcome = "failed"
+                raise RuntimeError(f"T3 rejected {tool}.")
+            content = json.dumps(result)
+            if sending:
+                receipt = send_outcome(name, content, False)
+                if not receipt:
+                    raise RuntimeError("T3 did not confirm delivery.")
+                outcome = receipt[0]
+            if roster := getattr(self, "roster", None):
+                watch.note_tool(roster, name, args, content, False)
+            if found := watch.delegation(name, args, content, False):
+                thread, machine, title, _, delivery = found
+                if tool == "t3_thread_launch":
+                    flight = flight_id(machine, thread)
+                    self.flight_pulse(flight, "out")
+                    self.fan_flight(key, flight)
+                self.watcher.add(*found, mark_work=False)
+                # A fresh entry cannot resolve earlier requests named in the recorded brief.
+                fields = {"machine": machine, "thread": thread, "title": title, "send": key,
+                          "name": title or "Live replay", "state": "running" if delivery in ("started", "steered") else "sent"}
+                self.work_job(self.keep_work, lambda data, now: work.add(data, fields, "rook", now))
+            if cut:
+                raise asyncio.CancelledError
+            return result
+        finally:
+            if sending:
+                self.settle_fan(key, outcome)
+
+    async def run_live_replay(self, take):
+        event = self.replay_cancel_event
+        take["last_error"] = None
+        self.scene_steps, self.diagram_names, self.diagram_seen = 0, (), frozenset()
+        self.slide_count, self.slide_steps, self.slide_said = 0, (), None
+        self.pending_slide_show, self.slide_drafts = None, {}
+
+        async def thinking():
+            self.show("thinking", quiet=False, activity="")
+            await asyncio.sleep(random.uniform(*REPLAY_THINK_SECONDS))
+
+        async def show(call):
+            name, args = call["name"], call["input"]
+            activity = name.split("__")[-1]
+            if name == "Bash":
+                activity = bash_activity(args.get("command"), args.get("run_in_background") is True)
+            elif name == "mcp__t3__t3_pending_request" and args.get("action") != "respond":
+                activity = "t3_thread_read"
+            elif name.startswith("mcp__") and not name.startswith(("mcp__t3__", "mcp__wow__")):
+                activity = "tool"
+            self.show("thinking", quiet=False, activity=activity, replay=True)
+
+        async def say(value):
+            self.live_say(*value)
+
+        async def visual(kind, value):
+            if kind == "diagram":
+                self.stage_diagram(value)
+            elif kind == "slide":
+                self.stage_slide(*value)
+            elif kind == "render":
+                response = await self.render_request(json.dumps(value))
+                if not response["ok"]:
+                    raise RuntimeError(response["error"])
+            elif kind == "media":
+                response = await self.present_replay_media(*value)
+                if not response["ok"]:
+                    raise RuntimeError(response["error"])
+
+        try:
+            result = await replay_run.run_script(
+                take["script"], take["tape"], servers=take["servers"], env=self.agent_env,
+                thinking=thinking, show=show, say=say, visual=visual, t3=self.live_replay_t3,
+                hold_seconds=REPLAY_FORM_SECONDS, cancel_event=event)
+            if not result["ok"] and not event.is_set():
+                if (getattr(self, "pending_video", None) or {}).get("source") == "debug_replay":
+                    self.pending_video = None
+                step = result["failed_step"]
+                error = f"Live replay stopped at step {step}." if step else "Live replay could not start."
+                take["last_error"] = f"{error} {result['error']}"
+                self.log("debug_replay_live_error", step=step, error=result["error"])
+                self.live_say(error)
+        finally:
+            self.replay_task = self.replay_cancel_event = self.replay_media = None
+            if self.voice_id is None:
+                self.show_resting()
+                self.maybe_restore_media_duck()
+
     def shift_held(self):
-        """Whether a Shift key is down on one of the keyboards Rook reads, from the kernel's key state. Each asks its own
+        return self.modifier_held("SHIFT")
+
+    def alt_held(self):
+        return self.modifier_held("ALT")
+
+    def modifier_held(self, key):
+        """Whether a modifier is down on one of the keyboards Rook reads, from the kernel's key state. Each asks its own
         fd: EVIOCGKEY drops the key events queued on the fd it asks, and Rook's reader needs those."""
         for path in list(getattr(self, "key_devices", {}) or {}):
             try:
                 with contextlib.closing(InputDevice(path)) as probe:
-                    if {ecodes.KEY_LEFTSHIFT, ecodes.KEY_RIGHTSHIFT} & set(probe.active_keys()):
+                    if {getattr(ecodes, "KEY_LEFT" + key), getattr(ecodes, "KEY_RIGHT" + key)} & set(probe.active_keys()):
                         return True
             except (OSError, AttributeError, NameError):
                 continue
@@ -7962,7 +8280,7 @@ class Companion:
         """A left click on the resting loop. With Shift held and the debug_replay setting on, the last spoken turn of
         any source plays again as a wake-up WAKE_REPLAY_SECONDS later, so the owner can start a recording first; a
         second Shift+left-click in the wait cancels it. Return False for any other click: its answer panel toggles."""
-        if not self.debug_replay_on or not (shift or self.shift_held()):
+        if self.debug_replay_mode != "on" or not (shift or self.shift_held()):
             return False
         if self.wake_wait:
             self.wake_wait.cancel()
@@ -7986,10 +8304,19 @@ class Companion:
     def pin_answer(self, text, newest):
         """The answer panel closed on text. Closed on an older answer, Shift+left-click replays that answer's turn, as
         new turns come, until the panel next closes. Closed on the newest, it follows the newest turn again."""
-        def head(answer):  # As the panel tells answers apart: by the first paragraph, as shown, never sense-spelt.
-            return speech.shown(str(answer or "")).strip().split("\n\n")[0]
-        self.wake_pin = None if newest or not head(text) else next(
-            (tape for tape in reversed(self.wake_tapes) if head(tape["reply"].get("details")) == head(text)), None)
+        self.wake_pin = None
+        if not newest and (answer := speech.shown(str(text or "")).strip()):
+            matches = []
+            for tape in reversed(self.wake_tapes):
+                details = speech.shown(tape["reply"].get("details") or "").strip()
+                if details == answer:
+                    self.wake_pin = tape
+                    break
+                if details.partition("\n\n")[0] == answer.partition("\n\n")[0]:
+                    matches.append(tape)
+            else:
+                if len(matches) == 1:
+                    self.wake_pin = matches[0]
         self.log("debug_replay_pin", pinned=self.wake_pin is not None, newest=bool(newest))
 
     def wake_replay_busy(self):
@@ -8035,10 +8362,7 @@ class Companion:
         return True
 
     async def debug_replay(self, tape, wake=False):
-        """Play the recorded turn again for a video: a short thinking phase, its tool forms in order with time
-        compressed, its exact speech, and its diagram or media. It sends nothing to the agent and runs no tool or
-        send: it only drives the overlay and the voice, so the agent's conversation never learns of it. wake skips
-        the thinking phase and every form, so Rook wakes up into speech as an unprompted turn does."""
+        """Play a visual replay without running tools. A wake replay skips thinking and tool forms."""
         started, cut, think = time.monotonic(), True, 0.0
         try:  # All of it: an error anywhere still clears replay_task, so Rook never stays busy.
             reply = dict(tape["reply"])
@@ -8309,8 +8633,10 @@ class Companion:
 
     def finish_speech(self, message, heard=True):
         """Mark heard speech, end steps, log completion, and restore the overlay after the final item."""
-        if message.get("id") in self.replay_items:  # A Shift+left-click replay's: it settles and opens nothing.
+        if message.get("id") in self.replay_items:  # Replay speech never settles a real turn.
             self.end_steps()
+            if (getattr(self, "pending_video", None) or {}).get("source") == "debug_replay":
+                self.flush_pending_video()
             if self.replay_task is None:
                 self.show("result", details=self.last_reply.get("details"))
             return
@@ -8663,6 +8989,8 @@ class Companion:
                 del self.renders[rid]
                 if not done.done():
                     done.set_result({"error": "The speech worker stopped during a render."})
+        if voice is self.voice:
+            self.cancel_live_replay()
         if voice is self.voice and self.staged_item is not None:  # The closed worker never starts that speech.
             self.reveal_scene(self.staged, fallback=True)
         if voice is self.voice and getattr(self, "pending_video", None) is not None:
@@ -8675,7 +9003,7 @@ class Companion:
             self.playing.clear()
             self.spoke_at = time.time()
             self.restore_media_duck()
-        if voice is self.voice and self.replay_task:  # A replay never plays on past its voice.
+        if voice is self.voice and self.replay_task and self.replay_cancel_event is None:
             self.replay_task, task = None, self.replay_task
             task.cancel()
         if voice is self.voice and (self.voice_id is not None or self.stream_ended is not None):
@@ -8783,10 +9111,17 @@ class Companion:
         self.companion_screen_on = companion_screen != "off"  # The companion stage's panel shows what a running tool works on.
         if not _desk.uses_helper() and (was_pinned or self.companion_screen_on):
             self.companion_changed(self.companion_connected(saved))
-        was, self.debug_replay_on = self.debug_replay_on, relay.settings.debug_replay_in_force(saved)[0] == "on"
+        was, previous = self.debug_replay_on, self.debug_replay_mode
+        mode = relay.settings.debug_replay_in_force(saved)[0]
+        if previous == "live" and mode != "live":
+            self.cancel_live_replay()
+            self.live_replay = self.replay_redaction_servers = None
+        self.debug_replay_mode, self.debug_replay_on = mode, mode != "off"
         if not self.debug_replay_on:
             self.wake_tape, self.wake_tapes, self.wake_pin = None, (), None
-            if was and self.end_wake_replay():  # Ended mid-play, with no turn to take over: the answer rests.
+        if previous == "on" and self.debug_replay_mode != "on":
+            self.replay_armed = False
+            if self.end_wake_replay():  # Ended mid-play, with no turn to take over: the answer rests.
                 self.show("result", details=self.last_reply.get("details"))
         if (was or self.debug_replay_on) and self.overlay and self.overlay.returncode is None:
             send(self.overlay, {"debug_replay": self.debug_replay_on})  # Shift+left-click on the loop goes to Rook.
@@ -9117,13 +9452,15 @@ class Companion:
         verb, _, arg = command.partition(" ")
         if verb in ("get", "apply"):
             return await self.settings_request(verb, " ".join(body.split())[:300])
-        if verb in ("panel", "peek", "quick_type", "quick_key"):
+        if verb in ("panel", "peek", "quick_type", "quick_key", "replay"):
             try:
                 message = json.loads(body)
             except ValueError:
                 return {"ok": False, "error": f"The {verb} command needs a JSON request."}
             if not isinstance(message, dict):
                 return {"ok": False, "error": f"The {verb} command needs a JSON object."}
+            if verb == "replay":
+                return await self.replay_request(message)
             if verb == "peek":
                 return await self.peek_request(message.get("action"))
             if verb == "quick_type":
@@ -9429,7 +9766,20 @@ class Companion:
             self.log("media_queued", path=path, machine=machine, thread=data.get("thread"))
             return {"ok": True, "said": f"Queued. Rook shows it once {OWNER} is there and Rook is free, and says a "
                                         "sentence about it."}
+        if data.get("source") == "rook" and self.replay_cancel_event:
+            return await self.present_replay_media(path, title)
         return await self.present(path, title, data.get("source"))
+
+    async def present_replay_media(self, path, title):
+        """A live relay.py show and its recorded visual share one open, in either order."""
+        if not self.replay_cancel_event or self.replay_cancel_event.is_set():
+            return {"ok": False, "error": "The replay stopped."}
+        if self.replay_media is None:
+            self.replay_media = set()
+        if path in self.replay_media:
+            return {"ok": True, "said": "The replay already opened this file."}
+        self.replay_media.add(path)
+        return await self.present(path, title, source="debug_replay")
 
     async def render_request(self, body):
         """The render tool (desktop/render_tool.py): show a diagram, light a step, or clear. The overlay answers with
@@ -9615,6 +9965,8 @@ class Companion:
                 self.viewing = None
             if self._should_defer_video(source):
                 self.pending_video = {"path": path, "title": title, "source": source}
+                if self.debug_replay_mode == "live":
+                    self.replay_note("media", (path, title))
                 if self.phone and self.phone.subscribers and self.latest_turn in self.pending_turns:
                     self.phone.activity(self.latest_turn, "show")
                 said = (f"Staged to open in the video player right after your short intro line, in place of "
@@ -10826,6 +11178,10 @@ class Companion:
         if self.stopping():
             self.log("talk_refused")
             return None
+        if self.replay_cancel_event is not None or self.replay_compile_task:
+            self.stop_voice()
+            self.show_resting()
+            return None
         self.recording_task = self.loop.create_task(self.record(released))
         if self.realtime_front is not None:
             self.recording_task.add_done_callback(lambda _: self.realtime_front.schedule_flush_deferred())
@@ -11014,7 +11370,8 @@ class Companion:
 
     def busy_with(self, quiet=False):
         """The names of what keeps Rook from being idle, for idle() and for the log row of a long wait."""
-        flags = {"turn": self.pending_turns or self.cut_waiting or self.replay_task or self.typed_tasks, "warm-up": self.warming or self.warm_waits, "speech": quiet and self.voice_id,
+        flags = {"turn": self.pending_turns or self.cut_waiting or self.replay_task or self.replay_compile_task or self.typed_tasks,
+                 "warm-up": self.warming or self.warm_waits, "speech": quiet and self.voice_id,
                  "realtime": bool(self.realtime_tasks) or bool(self.realtime_front and self.realtime_front.busy),
                  "recording": self.talking() or self.recording or not self.capture_finished.is_set(),
                  "restart": self.stopping(), "switch": self.switching,
@@ -12830,9 +13187,14 @@ class Companion:
             case "resume":
                 self.resume_speech()
             case "debug_replay":
-                if message.get("shift", helper) or self.shift_held():
+                if self.debug_replay_mode == "live":
+                    if message.get("alt") or self.alt_held():
+                        self.toggle_live_arm()
+                elif message.get("shift", helper) or self.shift_held():
                     self.toggle_replay()
             case "loop_click":
+                if self.debug_replay_mode == "live" and (message.get("alt") or self.alt_held()):
+                    return self.live_replay_prep_click()
                 if not self.wake_replay_click(message.get("shift")) and (surface := self.flights_surface()):
                     self.flights_out(surface, {"toggle_answer": True})
             case "answer_closed":
@@ -13187,6 +13549,9 @@ class Companion:
             shots.cancel()  # The fork reads no image.
             self.start_side(result.text)
             self.show_resting()
+        elif result and result.text and (self.live_replay_armed or self.replay_armed) and not stop_intent(result.text):
+            shots.cancel()
+            await self.submit(result.text, source="spoken")
         elif result and result.text and self.realtime_front is not None and not stop_intent(result.text):
             self.launch_realtime_front(result.text, audio_wav=audio_wav, shots_task=shots,
                                        in_game=in_game, source="spoken", asr_ms=transcribe_ms, window=window)
@@ -15294,10 +15659,11 @@ class Companion:
         of the owner's running turn, while the overlay shows that turn's forms, as it does the old send form. The name is a
         thread's title from what Rook holds: the launch's title, a build thread's name, the roster, or the watch list. Never a
         lookup on this path."""
-        if self.flights_surface() is None or self.warming or self.latest_turn not in self.pending_turns:
+        turn = self.replay_cancel_event or self.latest_turn
+        if self.flights_surface() is None or self.warming or (not self.replay_cancel_event and turn not in self.pending_turns):
             return
-        if not self.fan or self.fan["turn"] != self.latest_turn:
-            self.fan = {"turn": self.latest_turn, "rows": [], "new": False}
+        if not self.fan or self.fan["turn"] != turn:
+            self.fan = {"turn": turn, "rows": [], "new": False}
         if any(row["id"] == key for row in self.fan["rows"]):
             return
         thread = args.get("threadId")
@@ -17847,6 +18213,7 @@ class Companion:
                     self.last_key = time.monotonic()
                     self.save_presence()
                     if event.code == ecodes.KEY_ESC:
+                        self.cancel_live_replay()
                         if self.stop_headset_recording(cancel=True):
                             continue
                         if self.overlay and self.overlay.returncode is None:

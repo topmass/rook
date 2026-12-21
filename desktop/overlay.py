@@ -95,10 +95,9 @@ Protocol, stdin (one JSON object per line):
 
 Protocol, stdout (one JSON object per line, one per button press or viewer change):
     {"event": "interrupt"}
-    {"event": "debug_replay"}  (Shift+right-click on the resting loop; {"replay_armed": true} answers with a pulse)
-    {"event": "loop_click", "shift": false}  (a left click on the resting loop while {"debug_replay": true} is in force;
-        Rook answers {"toggle_answer": true}, which opens or closes the answer panel, unless Shift+left-click starts its
-        debug replay. With {"debug_replay": false}, the default, the click toggles the panel here as before)
+    {"event": "debug_replay", "shift": false, "alt": false}  (right-click on the resting loop)
+    {"event": "loop_click", "shift": false, "alt": false}  (left-click on the resting loop with replay enabled.
+        Rook handles Shift for visual replay and Alt for live replay. Other clicks toggle the answer panel.)
     {"event": "answer_closed", "answer": "the answer shown", "newest": true}  (the answer panel closed on that answer;
         on an older one, Shift+left-click replays its turn until the panel next closes)
     {"event": "typed", "text": "what the owner typed", "images": ["/run/user/1000/rook-paste/a1b2.png"]}  (Enter in the
@@ -477,6 +476,7 @@ ACTIVITY_FORMS = {"find_npc": "figure2_a", "find_quest": "exclaim2_a", "find_ite
                   "t3_thread_interrupt": "power",
                   "screenshot": "eye2_c", "media": ("film2_b", "film3_c"), "git": "git4_d",
                   "windows": ("tiles2_a", "tiles2_c"), "service": "power2_a",
+                  "tool": ("spinner2_b", "spinner2_c"),
                   "timer": "hourglass", "background": ("spinner2_b", "spinner2_c")}
 # Finding something shows the prism. File search and search commands show it built, the inner crystal first and its
 # cage round it (prism3, icons_read.py, the owner's pick of 2026-12-01); a WoW waypoint keeps today's prism.
@@ -492,7 +492,7 @@ ACTIVITY_TURNS = {"find_upgrades": ("find_upgrades", "find_price")}
 TURN_SECONDS = 2.2
 ACTIVITY_LABELS = {"find_npc": "SEARCHING THE MAP", "find_object": "FINDING THE OBJECT",
                    "find_quest": "FINDING THE QUEST", "find_item": "FINDING THE ITEM", "find_upgrades": "RANKING GEAR",
-                   "find_price": "CHECKING PRICES",
+                   "tool": "RUNNING A TOOL", "find_price": "CHECKING PRICES",
                    "WebSearch": "SEARCHING THE WEB", "WebFetch": "SEARCHING THE WEB", "Grep": "SEARCHING FILES",
                    "Glob": "SEARCHING FILES", "Read": "READING", "Edit": "WRITING", "Write": "WRITING",
                    "NotebookEdit": "WRITING", "Bash": "RUNNING A COMMAND", "Skill": "LOADING A SKILL",
@@ -6624,8 +6624,11 @@ class Scene:
                 self.flights.pulse(msg["flight_pulse"].get("id"), msg["flight_pulse"].get("way"), now, self)
             except Exception as error:
                 self.flights_fault("a pulse", error)
-        if isinstance(msg.get("activity"), str) and msg["activity"] != self.activity:
-            self.activity, self.activity_at, self.activity_detail = msg["activity"], now, ""
+        activity = msg.get("activity")
+        if isinstance(activity, str) and activity != self.activity:
+            if msg.get("replay") and activity and activity not in ACTIVITY_FORMS:
+                activity = "tool"
+            self.activity, self.activity_at, self.activity_detail = activity, now, ""
         if isinstance(msg.get("activity_detail"), str) and self.activity:
             self.activity_detail = " ".join(msg["activity_detail"].split())
         if isinstance(msg.get("retrying"), bool):
@@ -17928,13 +17931,13 @@ class Overlay(Gtk.Application):
         self._cancelled_click = self._carry_cancel()
 
     def _replay_clicked(self, gesture, _n, x, y):
-        """A right-click on the resting loop. On Wayland an overlay with no keyboard focus never learns that Shift is
-        held, so Rook reads Shift from the keyboard itself and decides; shift says what GTK saw, which may be False."""
+        """Report the modifiers GTK saw. Rook also checks the keyboard when Wayland hides them."""
         if getattr(self, "_cancelled_click", False) or self._carry_cancel():
             self._cancelled_click = False
             return
         if self._on_loop(x, y):
             self._emit({"event": "debug_replay",
+                        "alt": bool(gesture and gesture.get_current_event_state() & Gdk.ModifierType.ALT_MASK),
                         "shift": bool(gesture.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK)})
 
     def _carry_end(self, gesture, _dx, _dy):
@@ -17986,6 +17989,7 @@ class Overlay(Gtk.Application):
         if self.replay_on and self._on_loop(x, y):
             # Rook reads Shift from the keyboard, as in _replay_clicked, and answers a plain click with the toggle.
             self._emit({"event": "loop_click",
+                        "alt": bool(gesture and gesture.get_current_event_state() & Gdk.ModifierType.ALT_MASK),
                         "shift": bool(gesture and gesture.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK)})
         elif self._on_loop(x, y, busy=True):  # While Rook works too, and with no answer yet: the box is there.
             self._toggle_answer()
@@ -21058,7 +21062,7 @@ def _check_placement():
         ov.answer, ov.emitted[:], ov.toggled[:] = answer, [], []
         Overlay.handle(ov, {"debug_replay": on})
         Overlay._carry_click(ov, None, 10.0, 10.0)
-        assert ov.emitted == ([{"event": "loop_click", "shift": False}] if on else []), (answer, on, ov.emitted)
+        assert ov.emitted == ([{"event": "loop_click", "shift": False, "alt": False}] if on else []), (answer, on, ov.emitted)
         # With no answer too: the card opens empty, with its box to type to Rook.
         assert ov.toggled == ([] if on else [True]), (answer, on, ov.toggled)
         ov.toggled[:] = []

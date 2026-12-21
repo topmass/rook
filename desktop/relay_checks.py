@@ -755,6 +755,8 @@ def check_settings():
                         resp = {"ok": False, "error": "Spotlight owns Command+Space."}
                     elif cmd == "quick_type":
                         resp = {"ok": True}
+                    elif cmd == "replay":
+                        resp = {"ok": True, "said": "Replay ready."}
                     elif cmd == "peek":
                         resp = {"ok": True, "mode": "peek", "on": True, "monitor": "DP-1", "spot": [0.5, 0.14]}
                     elif cmd == "audition" and "phone" in refuse:
@@ -879,6 +881,17 @@ def check_settings():
             assert live_dr.stdout.strip() == ("Saved debug_replay = on. Shift and a right-click, or Shift and a "
                                               "left-click, on the resting loop use it from now on."), live_dr.stdout
             assert [cmd for cmd, _ in asked] == ["overlay"], asked
+            assert "Alt+left-click" in run_cli("set", "debug_replay", "live").stdout
+            assert asked[-1][0] == "overlay" and json.loads(settings_path.read_text())["debug_replay"] == "live"
+            assert "off or on or live" in run_cli("set", "debug_replay", "wrong").stderr
+            for action in ("prep", "show", "clear", "status"):
+                assert run_cli("replay", action).stdout.strip() == "Replay ready."
+                assert asked[-1] == ("replay", json.dumps({"action": action}))
+            for mode in ("live", "show", "off"):
+                assert run_cli("replay", "set", "2", mode).returncode == 0
+                assert asked[-1] == ("replay", json.dumps({"action": "set", "step": 2, "mode": mode}))
+            assert run_cli("replay", "set", "0", "live").returncode
+            assert run_cli("replay", "set", "1", "wrong").returncode
             # flights_view also only tells the overlay, and the daemon's reads follow it.
             asked[:] = []
             live_fv = run_cli("set", "flights_view", "Always")

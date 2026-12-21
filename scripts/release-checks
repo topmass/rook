@@ -230,6 +230,7 @@ run update-check "$SYS_PY" desktop/update_check.py --check
 run surface "$SYS_PY" desktop/surface.py --check
 run agy-harness "$PY" desktop/agy_harness.py --check
 run_pure state-paths "$SYS_PY" scripts/check_state_paths.py --paths "$SYS_PY" "$PY"
+run_pure replay-run "$SYS_PY" desktop/replay_run.py --check
 run rook-replay "$PY" desktop/rook.py --check-replay
 run antigravity-home "$SYS_PY" desktop/antigravity_home.py check
 run speech-warm "$PY" desktop/speech.py --check-warm
