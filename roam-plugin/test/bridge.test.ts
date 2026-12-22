@@ -139,11 +139,16 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			{ id: "herdr:agent", name: "Deploy", machine: "remote", state: "asking" },
 		],
 		work: [], mailbox: [], roster: [],
-		prs: [{ repo: "org/rook", number: 42, title: "Fix chat", url: "https://github.com/org/rook/pull/42",
-			branch: "fix/chat", state: "ready", ci: "passing", thread: "Rook Tech", project: "rook" }],
+		prs: [
+			{ repo: "org/rook", number: 42, title: "Fix chat", url: "https://github.com/org/rook/pull/42",
+				branch: "fix/chat", state: "ready", ci: "passing", thread: "Rook Tech", project: "rook" },
+			{ repo: "org/rook", number: 15, title: "Audit release", url: "https://github.com/org/rook/pull/15",
+				branch: "audit/release", state: "open",
+				thread: "From Rook: Neon Reviewer long multi-line handoff summary that would otherwise stretch the active pull request card vertically across many lines in Mission Control" },
+		],
 		snapshot_at: Date.now(), freshness: { prs: "ok" },
 	});
-	await until(console.mission, value => value.flights.length === 2 && (value.prs?.length ?? 0) === 1,
+	await until(console.mission, value => value.flights.length === 2 && (value.prs?.length ?? 0) === 2,
 		within("new flights and prs", context));
 	assert.equal(console.mission.value.prs?.[0]?.number, 42);
 	assert.deepEqual(console.mission.value.focused_target, target);
@@ -189,6 +194,19 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			await browser.open(origin + "/w/" + store.pi + "/" + pair.workspace);
 			const input = 'textarea[aria-label="Message Rook"]';
 			await browser.wait(`document.querySelector('${input}')`);
+			const gap = () => browser.evaluate<number>(
+				"(log => log.scrollHeight - log.clientHeight - log.scrollTop)(document.querySelector('[role=log]'))");
+			// Initial load snaps straight to the newest messages at the bottom, and stays pinned across viewport resizes.
+			await browser.wait("document.querySelectorAll('[role=log] article').length >= 10");
+			await browser.wait("(log => log.scrollHeight > log.clientHeight && (log.scrollHeight - log.clientHeight - log.scrollTop) <= 2)(document.querySelector('[role=log]'))");
+			assert.ok(await gap() <= 2);
+			assert.equal(await browser.evaluate("document.querySelector('[data-jump-latest]')"), null);
+			await browser.size({ ...DESKTOP, width: 1020, height: 600 });
+			await browser.wait("(log => (log.scrollHeight - log.clientHeight - log.scrollTop) <= 2)(document.querySelector('[role=log]'))");
+			assert.ok(await gap() <= 2);
+			await browser.size(DESKTOP);
+			await browser.wait("(log => (log.scrollHeight - log.clientHeight - log.scrollTop) <= 2)(document.querySelector('[role=log]'))");
+			assert.ok(await gap() <= 2);
 			assert.ok(await browser.evaluate('document.querySelector("[data-form=split]") !== null'));
 			assert.match(await browser.text("body"), /Mission Control/);
 			const mission = await browser.text("[data-pane=mission]");
@@ -198,8 +216,10 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			assert.ok((await browser.box("[data-pane=mission] header [data-infinity-mark]")).width > 0);
 			const pull = "[data-pull-request]";
 			assert.match(await browser.text(pull),
-				/#42[\s\S]*Fix chat[\s\S]*ready[\s\S]*CI passing[\s\S]*org\/rook[\s\S]*Rook Tech[\s\S]*fix\/chat/);
+				/#42[\s\S]*Fix chat[\s\S]*ready[\s\S]*CI passing[\s\S]*org\/rook[\s\S]*fix\/chat[\s\S]*Rook Tech/);
 			assert.equal(await browser.evaluate(`document.querySelector("${pull} a").href`), "https://github.com/org/rook/pull/42");
+			const longThread = await browser.box(`${pull}:nth-of-type(2) [data-pr-thread]`);
+			assert.ok(longThread.height <= 46, `clamped PR thread height was ${longThread.height}px`);
 			const tile = (index: number) => `[data-pane=mission] [role=group] button:nth-child(${index})`;
 			const listed = () => browser.evaluate<string[]>(
 				"[...document.querySelectorAll('[data-section]')].map(each => each.dataset.section)");
@@ -283,12 +303,17 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			await call("turn", { turn_id: "short", reply: "One short line." });
 			await browser.wait(has(last, "One short line."));
 			assert.equal(await count("button"), 0);
+			// Legacy PASS and blank turns are hidden defensively so old watcher rows never clutter Chat.
+			await call("turn", { turn_id: "legacy-pass", prompt: "Watcher noise", reply: "PASS" });
+			await call("turn", { turn_id: "legacy-empty", prompt: "Blank noise", reply: "   " });
+			await call("turn", { turn_id: "after-pass", reply: "Visible reply after pass." });
+			await browser.wait(has(last, "Visible reply after pass."));
+			const logText = await browser.text("[role=log]");
+			assert.doesNotMatch(logText, /Watcher noise|Blank noise|\bPASS\b/);
 
 			const ticker = "[data-action-ticker]";
 			const statuses = (selector: string) => browser.evaluate<string[]>(
 				`[...document.querySelectorAll(${JSON.stringify(selector)})].map(each => each.dataset.status)`);
-			const gap = () => browser.evaluate<number>(
-				"(log => log.scrollHeight - log.clientHeight - log.scrollTop)(document.querySelector('[role=log]'))");
 			const steps: object[] = [{ label: "Sending this to the Tech build thread." }];
 			await call("live", { state: "thinking", activity: steps });
 			await browser.wait(has(ticker, "Tech build thread"));
@@ -335,9 +360,15 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 				log.addEventListener("scroll", () => requestAnimationFrame(done), { once: true });
 				log.scrollTop -= 200;
 			})`);
+			await browser.wait("document.querySelector('[data-jump-latest]')");
 			await call("live", { draft: written + "\n\nThe newest words.\n\nWords below the reader." });
 			await browser.wait(has(streamed, "Words below the reader."));
 			assert.ok(await gap() > 200);
+			await browser.click("[data-jump-latest]");
+			await browser.wait("!document.querySelector('[data-jump-latest]')");
+			await browser.wait("(log => (log.scrollHeight - log.clientHeight - log.scrollTop) <= 2)(document.querySelector('[role=log]'))");
+			const afterJump = await gap();
+			assert.ok(afterJump <= 2, `gap after jump was ${afterJump}`);
 			await call("live", { state: "paused" });
 			await browser.wait(`!document.querySelector("${streamed}")`);
 			await call("live", { draft: "", activity: [] });

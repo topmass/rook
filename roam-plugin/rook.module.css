@@ -80,7 +80,7 @@
 	overflow-wrap: break-word;
 	caret-color: var(--rook-amber);
 	accent-color: var(--rook-amber);
-	scrollbar-color: var(--rook-edge) transparent;
+	scrollbar-color: oklch(100% 0 none / 0.28) transparent;
 }
 
 .theme ::selection {
@@ -337,17 +337,71 @@
 	outline-offset: 2px;
 }
 
+.chatBody {
+	position: relative;
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-block-size: 0;
+	min-inline-size: 0;
+}
+
 .scroll {
 	flex: 1;
 	min-block-size: 0;
 	overflow-y: auto;
+	overflow-anchor: none;
 	overscroll-behavior: contain;
+	scrollbar-width: thin;
+	scrollbar-gutter: stable;
+	scrollbar-color: oklch(100% 0 none / 0.30) oklch(100% 0 none / 0.04);
 	padding: 1.25rem var(--rook-gutter) 2rem;
 }
 
-.scroll:not(.board) > * {
+.scroll:hover {
+	scrollbar-color: oklch(100% 0 none / 0.48) oklch(100% 0 none / 0.07);
+}
+
+.feed {
+	inline-size: 100%;
 	max-inline-size: 46rem;
 	margin-inline: auto;
+}
+
+.jump {
+	position: absolute;
+	inset-block-end: 0.75rem;
+	inset-inline-start: 50%;
+	transform: translateX(-50%);
+	z-index: 2;
+	display: inline-flex;
+	align-items: center;
+	gap: 0.375rem;
+	min-block-size: 2rem;
+	padding: 0.25rem 0.875rem;
+	border: 1px solid color-mix(in oklch, var(--rook-amber) 38%, var(--rook-edge));
+	border-radius: 999px;
+	background: color-mix(in oklch, var(--rook-surface-2) 92%, var(--rook-bg));
+	box-shadow: 0 0.5rem 1.25rem oklch(0% 0 none / 0.55);
+	font: 600 0.75rem/1.4 var(--rook-sans);
+	color: var(--rook-white);
+	cursor: pointer;
+}
+
+.jump svg {
+	inline-size: 0.875rem;
+	block-size: 0.875rem;
+	color: var(--rook-amber);
+}
+
+.jump:hover {
+	border-color: color-mix(in oklch, var(--rook-amber) 68%, transparent);
+	background: var(--rook-surface-2);
+}
+
+.jump:focus-visible {
+	outline: 2px solid var(--rook-amber);
+	outline-offset: 2px;
 }
 
 .section + .section { margin-block-start: 1.75rem; }
@@ -474,6 +528,18 @@
 .places { column-gap: 0.875rem; }
 .places > * { min-inline-size: 0; overflow-wrap: anywhere; }
 .places code { font: 500 0.75rem/1.5 var(--rook-mono); }
+
+.prThread {
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	margin-block-start: 0.375rem;
+	font-size: 0.8125rem;
+	line-height: 1.45;
+	color: var(--rook-label);
+}
 
 /* Subagents hang inside their flight's card, on a rail of their own. */
 .branch {
@@ -771,7 +837,7 @@
 	padding-block: 1.25rem;
 }
 
-.scroll > .turn:first-child { padding-block-start: 0; }
+.feed > .turn:first-child { padding-block-start: 0; }
 
 .turn + :is(.turn, .live) {
 	border-block-start: 1px solid var(--rook-hairline);

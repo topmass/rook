@@ -292,7 +292,8 @@ function PullRequest({ row }: { row: Row }) {
 	].filter(({ value }) => value && value !== "none");
 	const branch = word(row.branch ?? row.head ?? row.head_ref);
 	const number = word(row.number);
-	const places = [row.repo ?? row.project, row.thread ?? row.flight, row.machine].map(word).filter(Boolean);
+	const thread = word(row.thread ?? row.flight);
+	const places = [row.repo ?? row.project, row.machine].map(word).filter(Boolean);
 	return <article className={styles.panel} data-pull-request="">
 		<div className={styles.titleRow}>
 			{number && <code className={styles.number}>#{number}</code>}
@@ -305,6 +306,7 @@ function PullRequest({ row }: { row: Row }) {
 			{places.map((place, index) => <span key={index}>{place}</span>)}
 			{branch && <code>{branch}</code>}
 		</div>}
+		{thread && <p className={styles.prThread} data-pr-thread="" title={thread}>{thread}</p>}
 	</article>;
 }
 
@@ -470,6 +472,19 @@ function ActionTicker({ steps, quiet }: { steps: readonly Step[]; quiet?: boolea
 	</div>;
 }
 
+/** Hide legacy silent PASS rows and empty replies that predated backend suppression. */
+function visibleTurn(payload: Row): boolean {
+	const reply = payload.reply ?? payload.text;
+	if (typeof reply === "string") {
+		const trimmed = reply.trim();
+		return trimmed.length > 0 && trimmed !== "PASS";
+	}
+	if (reply === null || reply === undefined) {
+		return !("reply" in payload || "text" in payload);
+	}
+	return true;
+}
+
 function Turn({ payload }: { payload: Row }) {
 	const reply = payload.reply ?? payload.text;
 	const activity = payload.activity ?? payload.actions;
@@ -537,29 +552,112 @@ function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof C
 	const log = useRef<HTMLDivElement>(null);
 	const pinned = useRef(true);
 	const readAt = useRef(0);
+	const geom = useRef({ clientWidth: 0, clientHeight: 0 });
+	const pendingPrepend = useRef<number | null>(null);
+	const [away, setAway] = useState(false);
 	const action = useAction(held);
 	const send = (event: OwnerEvent) => action.run(ctx => held.plain.send(event, ctx));
-	useEffect(() => {
-		if (log.current) log.current.scrollTop = log.current.scrollHeight;
-	}, [turns.rows.at(0)?.seq]);
+	const visibleTurns = turns.rows.filter(({ payload }) => visibleTurn(payload));
+	const snapToBottom = () => {
+		const el = log.current;
+		if (!el) return;
+		el.scrollTop = el.scrollHeight;
+		readAt.current = el.scrollTop;
+		geom.current = { clientWidth: el.clientWidth, clientHeight: el.clientHeight };
+		pinned.current = true;
+		setAway(false);
+	};
 	useEffect(() => {
 		setPiece([]);
 		setNote("");
 	}, [target?.id]);
-	// The new words are measured and scrolled to before the page paints, so the log never jumps.
+	// Keep Chat pinned to bottom on mount, font load, composer/card height changes, and any viewport/pane resize.
 	useLayoutEffect(() => {
-		if (log.current && pinned.current) log.current.scrollTop = log.current.scrollHeight;
-	}, [live.draft, live.activity.length]);
-	// A pane that moves in the page loses its scroll position.
+		const el = log.current;
+		if (!el) return;
+		const sync = () => {
+			const nextH = el.scrollHeight;
+			const nextW = el.clientWidth;
+			const nextC = el.clientHeight;
+			if (pendingPrepend.current !== null && nextH > pendingPrepend.current) {
+				el.scrollTop += nextH - pendingPrepend.current;
+				readAt.current = el.scrollTop;
+				pendingPrepend.current = null;
+				geom.current = { clientWidth: nextW, clientHeight: nextC };
+				const gap = nextH - nextC - el.scrollTop;
+				pinned.current = gap <= 48;
+				setAway(!pinned.current && nextH - nextC > 64);
+				return;
+			}
+			if (pinned.current) {
+				el.scrollTop = nextH;
+				readAt.current = el.scrollTop;
+				setAway(false);
+			} else {
+				const gap = nextH - nextC - el.scrollTop;
+				if (gap <= 48) {
+					pinned.current = true;
+					setAway(false);
+				} else {
+					setAway(nextH - nextC > 64);
+				}
+			}
+			geom.current = { clientWidth: nextW, clientHeight: nextC };
+		};
+		sync();
+		const observer = new ResizeObserver(sync);
+		observer.observe(el);
+		const onSettled = () => {
+			if (pinned.current) sync();
+		};
+		el.addEventListener("transitionend", onSettled);
+		let cancelled = false;
+		const frame = requestAnimationFrame(() => {
+			if (!cancelled && pinned.current) sync();
+		});
+		document.fonts?.ready.then(() => {
+			if (!cancelled && pinned.current) sync();
+		});
+		return () => {
+			cancelled = true;
+			cancelAnimationFrame(frame);
+			el.removeEventListener("transitionend", onSettled);
+			observer.disconnect();
+		};
+	}, [folded]);
+	// Snap before paint whenever new turns or live streaming text arrive while pinned.
 	useLayoutEffect(() => {
-		if (log.current) log.current.scrollTop = pinned.current ? log.current.scrollHeight : readAt.current;
+		const el = log.current;
+		if (!el) return;
+		if (pendingPrepend.current !== null && el.scrollHeight > pendingPrepend.current) {
+			el.scrollTop += el.scrollHeight - pendingPrepend.current;
+			readAt.current = el.scrollTop;
+			pendingPrepend.current = null;
+			geom.current = { clientWidth: el.clientWidth, clientHeight: el.clientHeight };
+			return;
+		}
+		if (pinned.current) snapToBottom();
+	}, [visibleTurns.at(0)?.seq, visibleTurns.length, live.draft, live.activity.length]);
+	// A pane that moves in the page loses its scroll position, so restore pinned bottom or the reader's spot.
+	useLayoutEffect(() => {
+		const el = log.current;
+		if (!el) return;
+		if (pinned.current) {
+			snapToBottom();
+		} else {
+			el.scrollTop = readAt.current;
+			geom.current = { clientWidth: el.clientWidth, clientHeight: el.clientHeight };
+		}
 	}, [arrangement]);
 	const busy = live.state === "thinking" || live.state === "speaking";
 	const mode = live.busy_mode === "queue" ? "Queue" : "Steer";
 	async function sendDraft() {
 		if (!draft.trim() || action.pending) return;
 		const result = await send({ kind: "chat_send", payload: { text: draft } });
-		if (result.kind === "done") setDraft(current => current === draft ? "" : current);
+		if (result.kind === "done") {
+			setDraft(current => current === draft ? "" : current);
+			snapToBottom();
+		}
 	}
 	const panes: Pane[] = [];
 	if (target) {
@@ -622,21 +720,47 @@ function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof C
 						onClick={() => setFold("collapsed")}><DockIcon side={side} fold /></IconButton>
 				</div>}
 			</header>
-			<div ref={log} className={styles.scroll} role="log" data-selectable=""
-				onScroll={({ currentTarget: el }) => {
-					pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 72;
-					readAt.current = el.scrollTop;
-				}}>
-				{turns.moreAfter && <button type="button" className={styles.pill} data-center=""
-					onClick={() => action.run(ctx => held.plain.more(ctx))}>Earlier turns</button>}
-				{!turns.rows.length && !live.draft && !live.activity.length
-					&& <p className={styles.empty}>Write to Rook below. Your conversation stays here.</p>}
-				{turns.rows.toReversed().map(({ turn_id, payload }) => <Turn key={turn_id} payload={payload} />)}
-				{(live.activity.length > 0 || live.draft) && <div className={styles.live}>
-					<ActionTicker steps={trail(live.activity,
-						live.draft.trim().length > 0 || live.state === "speaking" || live.state === "ready")} />
-					{live.draft && <div className={styles.draft} data-streaming={busy ? "" : undefined}><Markdown text={live.draft} /></div>}
-				</div>}
+			<div className={styles.chatBody}>
+				<div ref={log} className={styles.scroll} role="log" data-selectable=""
+					onScroll={({ currentTarget: el }) => {
+						const { scrollHeight, clientWidth, clientHeight, scrollTop } = el;
+						const gap = scrollHeight - clientHeight - scrollTop;
+						const viewportResized = clientWidth !== geom.current.clientWidth || clientHeight !== geom.current.clientHeight;
+						if (viewportResized && pinned.current) {
+							el.scrollTop = scrollHeight;
+							readAt.current = el.scrollTop;
+							geom.current = { clientWidth, clientHeight };
+							setAway(false);
+							return;
+						}
+						geom.current = { clientWidth, clientHeight };
+						readAt.current = scrollTop;
+						const nearBottom = gap <= 48;
+						pinned.current = nearBottom;
+						setAway(!nearBottom && scrollHeight - clientHeight > 64);
+					}}>
+					<div className={styles.feed}>
+						{turns.moreAfter && <button type="button" className={styles.pill} data-center=""
+							onClick={() => {
+								if (log.current && !pinned.current) pendingPrepend.current = log.current.scrollHeight;
+								void action.run(ctx => held.plain.more(ctx));
+							}}>Earlier turns</button>}
+						{!visibleTurns.length && !live.draft && !live.activity.length
+							&& <p className={styles.empty}>Write to Rook below. Your conversation stays here.</p>}
+						{visibleTurns.toReversed().map(({ turn_id, payload }) => <Turn key={turn_id} payload={payload} />)}
+						{(live.activity.length > 0 || live.draft) && <div className={styles.live}>
+							<ActionTicker steps={trail(live.activity,
+								live.draft.trim().length > 0 || live.state === "speaking" || live.state === "ready")} />
+							{live.draft && <div className={styles.draft} data-streaming={busy ? "" : undefined}><Markdown text={live.draft} /></div>}
+						</div>}
+					</div>
+				</div>
+				{away && <button type="button" className={styles.jump} data-jump-latest="" aria-label="Jump to latest"
+					onClick={snapToBottom}>
+					<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round"
+						strokeLinejoin="round" aria-hidden="true"><path d="M8 3.25v9.5M4.25 9.25 8 13l3.75-3.75" /></svg>
+					Jump to latest
+				</button>}
 			</div>
 			<div className={styles.dock}>
 				{live.card && <Card card={live.card} send={send} />}
