@@ -21,7 +21,7 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLED = ROOT / "plugins"
 SCHEMA = 1
-SNAPSHOT_REVISION = 5  # The snapshot's own shape, apart from SCHEMA, which guard_policy.json shares.
+SNAPSHOT_REVISION = 6  # The snapshot's own shape, apart from SCHEMA, which guard_policy.json shares.
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}\Z")
 COMMAND = re.compile(r"[a-z][a-z0-9-]{0,39}\Z")
 SERVER = re.compile(r"[a-z][a-z0-9]{0,39}\Z")  # No underscore: the guard splits mcp_<server>_<tool> on it.
@@ -35,7 +35,7 @@ FRAGMENT_MAX = {"bundled": 4000, "user": 4000}  # Characters. Every fragment is 
 SLOT_MAX = 8000  # Characters of all fragments in one slot.
 ACTIVATIONS = ("always", "auto", "opt-in")
 FIELDS = {"name", "description", "version", "activation", "detect", "skills", "commands", "prompt_slots", "mcp",
-          "hook_policy", "host_skills_allow", "hold_command", "event_command", "front_tools"}
+          "hook_policy", "host_skills_allow", "hold_command", "event_command", "event_runs_in_dark", "front_tools"}
 DETECTS = {"platform", "commands_on_path", "path_exists", "desktop_session", "host_skill_present"}
 BUILTIN_SERVERS = ("render", "t3", "wow")
 _CACHE = None
@@ -263,6 +263,9 @@ def _manifest(pid, folder, origin, notes):
             raise ValueError("its hold_command must name one of its own relay commands")
         plugin["hold_command"] = hold
     # One of its own relay commands, which Rook keeps running. Each JSON line it prints is one unprompted turn.
+    plugin["event_runs_in_dark"] = data.get("event_runs_in_dark", False)
+    if not isinstance(plugin["event_runs_in_dark"], bool):
+        raise ValueError("its event_runs_in_dark must be a boolean")
     if (events := data.get("event_command")) is not None:
         if events not in own:
             raise ValueError("its event_command must name one of its own relay commands")
@@ -437,7 +440,7 @@ def resolve(raw=None):
             else:
                 totals[slot] = totals.get(slot, 0) + len(fragment["text"])
     keep = ("id", "origin", "root", "skills", "prompt_slots", "mcp", "hook_policy", "host_skills_allow", "hold_command",
-            "event_command", "front_tools")
+            "event_command", "event_runs_in_dark", "front_tools")
     return {
         "schema_version": SCHEMA, "snapshot_revision": SNAPSHOT_REVISION, "checkout_root": str(ROOT), "settings_sha256": hashlib.sha256(raw).hexdigest(),
         "pid": os.getpid(), "written_at": time.time(),
@@ -499,6 +502,8 @@ def _whole(doc, sha):
         _prefixes(plugin["hook_policy"]["activity_prefixes"])
         _strings(plugin["host_skills_allow"], ID, "host skills")
         if plugin["hold_command"] is not None and not COMMAND.match(plugin["hold_command"]):
+            return False
+        if not isinstance(plugin.get("event_runs_in_dark"), bool):
             return False
         if plugin["event_command"] is not None and not COMMAND.match(plugin["event_command"]):
             return False
@@ -599,9 +604,10 @@ def hold_commands():
     return [plugin["hold_command"] for plugin in activation()["active_plugins"] if plugin["hold_command"]]
 
 
-def event_commands():
+def event_commands(dark=False):
     """The event commands of active plugins. Rook keeps each running, and each JSON line it prints is one turn."""
-    return [plugin["event_command"] for plugin in activation()["active_plugins"] if plugin["event_command"]]
+    return [plugin["event_command"] for plugin in activation()["active_plugins"]
+            if plugin["event_command"] and (not dark or plugin["event_runs_in_dark"])]
 
 
 def front_tools(reserved_names=()):
@@ -768,7 +774,7 @@ print(json.dumps({"claude": claude, "antigravity": agy, "codex": listed(codex_ho
                   "guard_policy": json.loads((home / "config/guard_policy.json").read_text())
                   if (home / "config/guard_policy.json").exists() else None,
                   "gone": gone, "fragment": plugin_loader.fragments("fixture_slot"), "entries": plugin_loader.slot_entries("fixture_slot"),
-                  "events": plugin_loader.event_commands(),
+                  "events": plugin_loader.event_commands(), "dark": plugin_loader.event_commands(dark=True),
                   "decide": [agy_harness.decide(*ask, ()) for ask in (
                       ("Bash", {"command": f"{relay} fixture-hello"}), ("Bash", {"command": f"{relay} get"}),
                       ("Bash", {"command": "fixture-read"}), ("Bash", {"command": "fixture-read --all"}),
@@ -807,7 +813,7 @@ FIXTURE_FILES = {
         "mcp": [{"name": "fixture", "command": ["true", "./server.py"], "eager_tools": ["ping"],
                  "denied_tools": ["secret"]}],
         "hook_policy": {"relay_commands": ["fixture-hello"], "read_only_commands": ["fixture-read", "git"]},
-        "hold_command": "fixture-hello", "event_command": "fixture-hello"}),
+        "hold_command": "fixture-hello", "event_command": "fixture-hello", "event_runs_in_dark": True}),
     "relay_commands.py": 'HELP = """relay.py fixture-hello       Print the fixture\'s line."""\n'
                          'COMMANDS = {"fixture-hello": lambda argv: print("The fixture plugin says hello.")}\n',
     "skills/fixture-skill/SKILL.md": "---\nname: fixture-skill\ndescription: Say hello through the fixture.\n---\n\n"
@@ -892,7 +898,9 @@ def check():
                      "terminal panes, here and on saved Herdr machines, and Pi's saved sessions.")
         makase_off = ("makase: off, its setup was not found on this computer. Fast local CPU Omarchy settings "
                       "control via Makase with direct apply and safe undo.")
-        assert relay("plugin", "list") == (0, f"{headset_off}\n{herdr_off}\n{makase_off}\n{omarchy_off}\nfixture: off, a plugin you add stays off until you "
+        roam_off = ("roam: off, off by default. Connect Rook to a Pi Roam workspace for Boards, HTML Widgets, "
+                    "Markdown Docs, live chat, and Mission Control.")
+        assert relay("plugin", "list") == (0, f"{headset_off}\n{herdr_off}\n{makase_off}\n{omarchy_off}\n{roam_off}\nfixture: off, a plugin you add stays off until you "
                                               "turn it on. A plugin written without editing Rook.\n")
         assert surface() == bare and relay("--help")[1] == bare_help
         assert relay("fixture-hello")[0] != 0
@@ -908,6 +916,7 @@ def check():
                 "⟦python⟧ ${CLAUDE_PLUGIN_ROOT}", f"{python} {root}/plugin").replace("⟦owner⟧", "the person"), agent
             assert {k: v for k, v in on[agent].items() if k != key} == bare[agent], agent
         assert on["fragment"] == FIXTURE_FILES["prompts/slot.md"] and on["entries"] == [["fixture", on["fragment"]]]
+        assert on["dark"] == ["fixture-hello"] and bare["dark"] == []
         assert on["events"] == ["fixture-hello"] and bare["events"] == [], (on["events"], bare["events"])
         # User plugin prompt fragments allow up to 4000 characters (matching bundled plugins).
         ok_frag = "U" * 2500
@@ -952,6 +961,8 @@ def check():
                           ("old prefixes", {**good, "active_plugins": [{**good["active_plugins"][0], "hook_policy": {
                               key: value for key, value in good["active_plugins"][0]["hook_policy"].items()
                               if key != "activity_prefixes"}}]}),
+                          ("bad dark flag", {**good, "active_plugins": [{**good["active_plugins"][0],
+                                                                           "event_runs_in_dark": 1}]}),
                           ("old event command", {**good, "active_plugins": [{
                               key: value for key, value in good["active_plugins"][0].items() if key != "event_command"}]}),
                           ("old host skills", {**good, "active_plugins": [{
@@ -986,6 +997,7 @@ def check():
                "hostfixture": {**manifest, "host_skills_allow": ["fixture-skill"]},
                "selfclash": {**manifest, "skills": ["skills"], "host_skills_allow": ["selfclash"]},
                "badhold": {**manifest, "hold_command": "get"},
+               "baddark": {**manifest, "event_runs_in_dark": "yes"},
                "badevents": {**manifest, "event_command": "get"}}
         for pid, data in bad.items():
             write(users / pid, {"plugin.json": json.dumps(data), "relay_commands.py": ""})
@@ -1006,7 +1018,7 @@ def check():
         started = time.monotonic()
         code, listing = relay("plugin", "check")
         assert time.monotonic() - started < 20, "a FIFO made the plugin check wait"
-        assert code == 1 and listing.startswith(f"{headset_off}\n{herdr_off}\n{makase_off}\n{omarchy_off}\nfixture: on, turned on in settings."), listing
+        assert code == 1 and listing.startswith(f"{headset_off}\n{herdr_off}\n{makase_off}\n{omarchy_off}\n{roam_off}\nfixture: on, turned on in settings."), listing
         for pid, words in (("dotdot", "must be a plain path"), ("absolute", "must be a plain path"),
                            ("escape", "leads outside the plugin folder"), ("dupget", "the command get is already Rook's"),
                            ("dupskill", "the skill rook is already Rook's"), ("badjson", "is not valid JSON"),
@@ -1022,6 +1034,7 @@ def check():
                            ("hostfixture", "the skill fixture-skill is already the fixture plugin's"),
                            ("selfclash", "it both ships and lets through the skill selfclash"),
                            ("badhold", "its hold_command must name one of its own relay commands"),
+                           ("baddark", "its event_runs_in_dark must be a boolean"),
                            ("badevents", "its event_command must name one of its own relay commands")):
             assert any(line.startswith(f"The {pid} ") and words in line for line in listing.splitlines()), (pid, listing)
         assert relay("fixture-hello") == (0, "The fixture plugin says hello.\n")

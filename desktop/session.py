@@ -235,13 +235,15 @@ def card_question(request):
 _WORK_UNREADABLE_LOGGED = None
 
 
-def read_work():
+def read_work(*, strict=False):
     """The open work list for a client, led by project. A person reads no work number in it."""
     global _WORK_UNREADABLE_LOGGED
     try:
         entries = [e for e in work.load()["entries"] if work.is_open(e)]
         _WORK_UNREADABLE_LOGGED = None
     except work.Unreadable as error:
+        if strict:
+            raise
         msg = str(error)
         if _WORK_UNREADABLE_LOGGED != msg:
             _WORK_UNREADABLE_LOGGED = msg
@@ -390,6 +392,7 @@ class PhoneSession:
     def __init__(self, companion):
         self.c = companion
         self.subscribers = []
+        self.bridge_listeners = set()
         self.lock = threading.Lock()
         self.running = set()  # (device, command id) of asks dispatched in this run.
         self.tasks = set()
@@ -424,6 +427,44 @@ class PhoneSession:
         self.ble_scanner = None
 
     # Events.
+    def add_bridge_listener(self, callback):
+        with self.lock:
+            self.bridge_listeners.add(callback)
+        if self.c.journal and self.c.journal.on_event is None:
+            self.c.journal.on_event = self._notify_bridge
+
+    def remove_bridge_listener(self, callback):
+        with self.lock:
+            self.bridge_listeners.discard(callback)
+
+    def _notify_bridge(self, *event):
+        if not self.bridge_listeners:
+            return
+
+        def notify(callback):
+            try:
+                callback()
+            except Exception:
+                pass  # A bridge cannot interrupt a turn.
+
+        with self.lock:
+            listeners = tuple(self.bridge_listeners)
+        for callback in listeners:
+            try:
+                self.c.loop.call_soon_threadsafe(notify, callback)
+            except RuntimeError:  # The loop closed during shutdown.
+                return
+
+    def bridge_live_state(self):
+        c = self.c
+        card = self.card()
+        state = ("dark" if c.gone_dark() else "paused" if c.speech_pause is not None else
+                 "permission" if card else "speaking" if c.voice_id or c.playing else
+                 "thinking" if c.pending_turns or (c.realtime_front and c.realtime_front.busy) else "ready")
+        turn, draft = self.drafted
+        return {"draft": speech.shown(draft) if draft and turn in c.pending_turns else "",
+                "activity": self.running_activity(), "state": state, "card": card, "connected": True}
+
     def publish(self, event):
         with self.lock:
             subscribers = list(self.subscribers)
@@ -453,7 +494,7 @@ class PhoneSession:
                 }
                 if len(self._turn_origin) > 64:
                     self._turn_origin.pop(next(iter(self._turn_origin)))
-                if client_name and client_name != "desktop":
+                if client_name and client_name not in ("desktop", "roam"):
                     self._phone_session_at = time.monotonic()
                 elif client_name == "desktop" and source_name in ("spoken", "typed"):
                     self._phone_session_at = None
@@ -502,6 +543,7 @@ class PhoneSession:
                             "speech_id": self._turn_speech.get(turn) if turn else None,
                         }
                     self._maybe_send_web_push(turn=turn, kind="notice")
+        self._notify_bridge()
         out_data = self._annotate_route(kind, data, replay=False, seq=seq, route=route)
         if self.subscribers:
             self.publish(server.Event(kind, out_data, seq))
@@ -535,7 +577,7 @@ class PhoneSession:
             client = origin.get("client") or ""
             source = origin.get("source") or ""
             # Turns spoken/typed at the desktop already played on desktop speakers: never echo on phone.
-            if client == "desktop" and source in ("spoken", "typed"):
+            if client == "roam" or client == "desktop" and source in ("spoken", "typed"):
                 return "desktop"
             # Turns originated from a paired phone/watch always route back to the phone.
             if client and client != "desktop":
@@ -653,7 +695,7 @@ class PhoneSession:
             client = origin.get("client") or ""
             source = origin.get("source") or ""
             # Never push desktop-origin human turns back to the phone while the owner is at the desk.
-            if client == "desktop" and source in ("spoken", "typed"):
+            if client == "roam" or client == "desktop" and source in ("spoken", "typed"):
                 return False
             # Phone-origin turns only need a push if the phone closed/backgrounded before the reply finished.
             if client and client != "desktop":
@@ -730,6 +772,7 @@ class PhoneSession:
 
     def live(self, kind, data):
         """A live event, with no id: Rook's state, or a waiting card's full words. It is never stored."""
+        self._notify_bridge()
         if self.subscribers:
             if kind in ("draft", "speech") and isinstance(data.get("text"), str):  # The reply's text: no sense spelling.
                 data = {**data, "text": speech.shown(data["text"])}
@@ -788,6 +831,8 @@ class PhoneSession:
     def turn_ended(self):
         """No turn runs any more: its activity lines go, and a draft still waiting is dropped."""
         self.lines.clear()
+        self.drafted = (None, None)
+        self._notify_bridge()
         if self.draft_timer:
             self.draft_timer.cancel()
             self.draft_timer = None

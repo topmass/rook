@@ -164,6 +164,8 @@ FLIGHTS_VIEW = "hover"
 # Whether agent titles stay visible on active flights or show only while hovering an individual fish or planet.
 FLIGHT_TITLES_MODES = ("hover", "always")
 FLIGHT_TITLES = "always"
+ROAM_BUSY_MODES = ("steer", "queue")
+ROAM_BUSY_MODE = "steer"
 # Opt-in Bluetooth headset button click-to-talk settings (used when the headset plugin is enabled on Linux).
 HEADSET_CLAIM_MODES = ("reply", "always")
 HEADSET_CLAIM = "reply"
@@ -218,7 +220,7 @@ MACHINES_CONFIG = desk.LazyPath(lambda: CONFIG.with_name("machines.json"))
 DEFAULT_THEME_PACK = "devs"
 THEMES_DIR = Path(__file__).resolve().parent.parent / "themes"
 SETTINGS = ("voice", "voice_engine", "voice_medium", "font", "light_dust", "theme", "stage", "companion_screen", "companion_home", "listen_after", "smart_turn",
-            "thread_milestones", "talk_sound", "talk_start_sound", "talk_end_sound", "debug_replay", "flights_view", "flight_titles", "planet_colors", "update_check", "nightly_reflection", "memory", "speak_thoughts",
+            "thread_milestones", "talk_sound", "talk_start_sound", "talk_end_sound", "debug_replay", "flights_view", "flight_titles", "roam_busy_mode", "planet_colors", "update_check", "nightly_reflection", "memory", "speak_thoughts",
             "call_hold", "voice_muted", "pair_on_loopback", "recording_minutes", "context_trigger_tokens", *RANGES, *AGENT_SETTINGS, AGENT_FALLBACKS,
             "owner_name", "owner_pronouns", "talk_keys", "side_chat", "side_keys", "orchestrator", "projects_folder", "screenshots", "assistant_name",
             "recogniser_model", "presence_mode", "quick_key", "media_key",
@@ -353,6 +355,8 @@ def valid(data):
         elif key == "flights_view" and isinstance(value, str) and value.strip().lower() in FLIGHTS_VIEW_MODES:
             found[key] = value.strip().lower()
         elif key == "flight_titles" and isinstance(value, str) and value.strip().lower() in FLIGHT_TITLES_MODES:
+            found[key] = value.strip().lower()
+        elif key == "roam_busy_mode" and isinstance(value, str) and value.strip().lower() in ROAM_BUSY_MODES:
             found[key] = value.strip().lower()
         elif key == "headset_claim" and isinstance(value, str) and value.strip().lower() in HEADSET_CLAIM_MODES:
             found[key] = value.strip().lower()
@@ -875,6 +879,12 @@ def flight_titles_in_force(saved):
     if saved.get("flight_titles") in FLIGHT_TITLES_MODES:
         return saved["flight_titles"], "settings file"
     return FLIGHT_TITLES, "default"
+
+
+def roam_busy_mode_in_force(saved):
+    if saved.get("roam_busy_mode") in ROAM_BUSY_MODES:
+        return saved["roam_busy_mode"], "settings file"
+    return ROAM_BUSY_MODE, "default"
 
 
 def headset_claim_in_force(saved):

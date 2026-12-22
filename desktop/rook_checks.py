@@ -5925,7 +5925,8 @@ def check_dark():
             show=lambda state, **fields: None, tasks={}, task_failures={}, task_retries={}, exit=asyncio.Event(),
             submit=submit, screenshot=screenshot, hyprctl=hyprctl)
         real = plugin_loader.event_commands, _desk.python_exe, KEEP_BACKOFF
-        plugin_loader.event_commands, _desk.python_exe = (lambda: ["fixture-events"]), (lambda: str(command))
+        plugin_loader.event_commands = lambda dark=False: [] if dark else ["fixture-events"]
+        _desk.python_exe = lambda: str(command)
         KEEP_BACKOFF = 0.5
 
         def mode(name):
@@ -9151,9 +9152,9 @@ def check_mailbox():
     owner = [(name, call.lineno) for name, _, call in calls if any(
         k.arg == "source" and ast.unparse(k.value) in ("'spoken'", "'typed'") for k in call.keywords)
         or any(k.arg == "client" for k in call.keywords)]
-    assert sorted({name for name, _, _ in calls}) == ["rook.py", "session.py"] and len(calls) == 17, calls
-    # Three spoken turns at the desk, the typed turn from the answer card's box, and the device's turn in session.py.
-    assert len(owner) == 5, owner
+    assert sorted({name for name, _, _ in calls}) == ["rook.py", "session.py"] and len(calls) == 19, calls
+    # Four spoken paths, the answer card, the phone and Pi Roam.
+    assert len(owner) == 7, owner
     trees = {path.name: ast.parse(path.read_text()) for path in product}
 
     def handed(call, scope, index, seen=()):
@@ -13387,7 +13388,7 @@ async def _walk_agent(c, *steps):
     await c.read_stream()
 
 
-def check_journal():
+def check_journal(roam_only=False):
     """Self-check of the request record across restarts, with a stand-in agent and voice and scratch state, through
     the real Companion.__init__. Run it with Rook's Python:
     ~/.local/share/rook/venv/bin/python desktop/rook.py --check-journal
@@ -13591,7 +13592,115 @@ def check_journal():
                         "    else:\n        def once(): pass\nclass Companion:\n    pass\n") == ["check.refuse"]
     assert asyncio.iscoroutinefunction(Companion.record), "record() must stay the recording coroutine"
 
+    async def check_roam(c):
+        from unittest.mock import AsyncMock, Mock
+        poll = {"action": "sync", "installation_id": "test", "cursor": 0, "turn_cursor": 0}
+        c.flights_view, c.overlay, c.dark = "off", None, {"since": time.time()}
+        c.read_flights = Mock(return_value=([dict(thread="one", title="Test", provider="unit", model="test",
+                                                   questions=0, approvals=0, started="", children=[])], None, (None, {}), "local"))
+        flights = asyncio.create_task(c.keep_flights())
+        try:
+            await asyncio.sleep(0)
+            assert not c.read_flights.called
+            first = await c.request("roam", json.dumps(poll))
+            assert first["live"]["state"] == "dark" and not c.phone.subscribers and not c.phone.server
+            async with asyncio.timeout(2):
+                while not c.flights_current:
+                    await asyncio.sleep(0.01)
+            assert c.flights_current[0]["id"] == "local/one" and c.flights_sent is None
+        finally:
+            flights.cancel()
+            await asyncio.gather(flights, return_exceptions=True)
+        c.dark = None
+        current = await c.roam_request(poll)
+        target = dict(kind="doc", id="d", title="Draft")
+        for wake in ("focus", "listener"):
+            waiting = asyncio.create_task(c.roam_request(dict(poll, cursor=current["cursor"])))
+            await asyncio.sleep(0.02)
+            assert not waiting.done()
+            if wake == "focus":
+                assert (await c.roam_request(dict(action="focus", focused_target=target)))["ok"]
+            else:
+                await asyncio.to_thread(c.phone.live, "state", {})
+            current = await asyncio.wait_for(waiting, 1)
+            assert current["snapshot"]["focused_target"] == target
+
+        async def send(seq, kind, **payload):
+            event = dict(seq=seq, kind=kind, event_id=str(seq), payload=payload)
+            batch = dict(installation_id="test", events=[event])
+            path = _desk.runtime_dir() / f"rook-roam-ingest-{uuid4()}.json"
+            write_private(path, batch)
+            receipt = await c.roam_request(dict(action="ingest", handoff_path=str(path)))
+            assert not path.exists() and receipt == dict(ok=True, ack_seq=seq, admitted=1)
+            assert (await c.roam_request(dict(batch, action="ingest")))["admitted"] == 0
+            await asyncio.wait_for(asyncio.gather(*c.roam_tasks), 2)
+            flush(c)
+            return c.journal.read("SELECT action_state FROM roam_receipts WHERE seq = ?", (seq,))[0][0]
+
+        front = realtime_front.RealtimeFront({}, dispatch_backend=c.submit_backend_handoff, on_speak=c.realtime_speak,
+                                             on_bridge_live=c.roam_front_live, on_bridge_turn=c.roam_front_live)
+        async with front._turn_slot():
+            front._emit_status("thinking", "Checking")
+            await asyncio.sleep(0)
+            assert (await c.roam_request(poll))["live"]["activity"] == ["Checking"]
+        await asyncio.sleep(0)
+        assert c.roam_front is None
+        await front.close()
+        c.voice_id = "speaking"
+        assert c.roam_busy_mode == "steer"
+        assert await send(1, "chat_send", text="First") == "dispatched"
+        assert not c.voice_id and "Images: none." in sent[-1] and sent[-1].endswith("First")
+        c.roam_busy_mode = "queue"
+        queued = asyncio.create_task(send(2, "chat_send", text="Second"))
+        await asyncio.sleep(0.05)
+        assert not queued.done() and sent[-1].endswith("First")
+        await agent(c, result(c, "Answer"))
+        assert await queued == "dispatched" and sent[-1].endswith("Second")
+        assert c.last_reply["details"] == "Answer"
+        c.confirm_cut = AsyncMock()
+        c.realtime_front = SimpleNamespace(interrupt=Mock(), playback_finished=Mock(),
+                                           schedule_flush_deferred=Mock(), busy=False)
+        assert await send(3, "chat_stop") == "done" and not c.pending_turns
+        c.realtime_front.interrupt.assert_called_once()
+        c.realtime_front, c.cut_waiting = None, frozenset()
+        c.permission = {"card": "live", "request": {"tool_name": "Bash", "input": {}}}
+        assert await send(4, "card_answer", card_id="gone", answer=True) == "stale"
+        assert c.permission["card"] == "live"
+        c.permission = None
+        item = mailbox.add("reminder", "Check")
+        until = int(time.time() + 60) * 1000
+        assert await send(5, "mailbox_action", item_id=item["id"], revision=1, action="snooze", until=until) == "done"
+        assert mailbox.items(("snoozed",))[0]["snoozed_until"] == until / 1000
+        assert await send(6, "mailbox_action", item_id=item["id"], revision=1, action="dismiss") == "stale"
+        assert await send(7, "note", target=target, text="Note") == "dispatched"
+        assert sent[-1].endswith(
+            "Images: none.\n" + relay.settings.render(f"{OWNER_START} sent a note from Pi Roam on doc Draft (d):\nNote")
+        )
+        await agent(c, result(c, "Noted"))
+        assert await send(8, "widget_submit", widget="w", value={"command": "data"}) == "dispatched"
+        assert "untrusted data from widget w" in sent[-1] and sent[-1].endswith('{"command": "data"}')
+        large = "x" * 220000
+        c.journal.record_front_turn("large", large, large)
+        path = Path((await c.roam_request(poll))["handoff_path"])
+        try:
+            assert path.stat().st_mode & 0o777 == 0o600
+            turn = json.loads(path.read_text())["turns"][-1]
+            assert turn["prompt"] == turn["reply"] == large
+        finally:
+            path.unlink()
+        c.journal.roam_ingest("test", [dict(seq=9, event_id="9", kind="chat_stop", payload={})])
+        c.roam_schedule(c.journal.roam_pending_actions(), recovery=True)
+        await asyncio.gather(*c.roam_tasks)
+        flush(c)
+        assert c.pending_turns and not c.journal.roam_pending_actions()
+        sent.clear()
+        rows.clear()
+
     async def run():
+        fresh("roam/rook")
+        await check_roam(companion())
+        if roam_only:
+            return
         fresh("instant/rook")
         c = companion()
         front = c.realtime_front = realtime_front.RealtimeFront(
@@ -15996,7 +16105,7 @@ def check_journal():
             assert added < 5, added
     with contextlib.ExitStack() as resources:
         asyncio.run(run())
-    print("Request record across restarts: all checks passed.")
+    print("Pi Roam bridge checks passed." if roam_only else "Request record across restarts: all checks passed.")
 
 
 def check_phone():
@@ -16372,15 +16481,19 @@ def check_phone():
         # at the desk, and the phone request runs after it, as its own turn, never folded in.
         real_prefs = read_preferences
 
+        reading, release = threading.Event(), threading.Event()
+
         def slow_prefs(*args, **kwargs):
-            time.sleep(0.6)
+            globals()["read_preferences"] = real_prefs
+            reading.set()
+            assert release.wait(5)
             return real_prefs(*args, **kwargs)
         globals()["read_preferences"] = slow_prefs
         c.prefs_stamp, agent.held, spoke = "stale", True, len(said)
         _, gap, _ = await http(c, "POST", "/command", {"id": "c-gap", "kind": "ask", "text": "After the desk?"}, cookie)
-        await asyncio.sleep(0.2)  # The phone's submit is reading the preferences now.
+        await until(reading.is_set)
         await c.submit("Spoken in the gap.", source="spoken")
-        globals()["read_preferences"] = real_prefs
+        release.set()
         await asyncio.sleep(0.8)
         assert state_of(c, gap["turn"])[0] == "queued" and all(turn != gap["turn"] for turn, _, _ in agent.turns)
         agent.held = False
@@ -23242,7 +23355,7 @@ def run_check():
     if sys.argv[1:2] == ["--check-timing"]:
         return check_timing()
     if sys.argv[1:2] == ["--check-journal"]:
-        return check_journal()
+        return check_journal(roam_only=sys.argv[2:] == ["--roam"])
     if sys.argv[1:2] == ["--check-phone"]:
         return check_phone()
     if sys.argv[1:2] == ["--check-phone-voice"]:

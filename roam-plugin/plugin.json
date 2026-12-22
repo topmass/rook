@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "rook.bridge",
+	"version": "0.1.0",
+	"title": "Rook",
+	"description": "Chat with Rook and follow work in Mission Control.",
+	"requires": ["pi.canvas", "pi.html-widgets", "pi.markdown-documents", "pi.sign-in", "pi.layout"]
+}

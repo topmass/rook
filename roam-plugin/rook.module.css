@@ -1,0 +1,82 @@
+.app, .column, .host, .scroll {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-block-size: 0;
+	min-inline-size: 0;
+}
+
+.column, .host {
+	block-size: 100%;
+	gap: 0.75rem;
+	padding: 1rem;
+	overflow-wrap: anywhere;
+}
+
+.scroll {
+	overflow: auto;
+	gap: 1rem;
+}
+
+.scroll p {
+	white-space: pre-wrap;
+	margin-block: 0.5rem;
+}
+
+.scroll h3 {
+	text-transform: capitalize;
+	margin-block: 0 0.5rem;
+}
+
+.actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	justify-content: end;
+	gap: 0.5rem;
+}
+
+.actions > small {
+	margin-inline-end: auto;
+}
+
+.stale {
+	background: color-mix(in oklch, oklch(78% 0.15 75) 18%, transparent);
+	padding: 0.75rem;
+	border-radius: 0.5rem;
+}
+
+.flight {
+	display: flex;
+	flex-direction: column;
+	gap: 0.375rem;
+	margin-block-start: 0.75rem;
+}
+
+.flight .flight {
+	border-inline-start: 1px solid color-mix(in oklch, currentColor 30%, transparent);
+	padding-inline-start: 0.875rem;
+	margin-block-start: 0.25rem;
+}
+
+.badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.375rem;
+}
+
+.badges small {
+	background: color-mix(in oklch, currentColor 9%, transparent);
+	border-radius: 0.25rem;
+	padding: 0.125rem 0.375rem;
+}
+
+.pairing {
+	margin-block-start: auto;
+	border-block-start: 1px solid color-mix(in oklch, currentColor 20%, transparent);
+	padding-block-start: 1rem;
+}
+
+.pairing .actions {
+	justify-content: start;
+}

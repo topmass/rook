@@ -18,12 +18,24 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
+from uuid import uuid4
 
 FRONT_RELAY_SOURCES = frozenset({"watch", "inbox", "status", "job", "batch", "back", "timer", "nudge", "startup"})
 SILENT_FRONT_SOURCES = frozenset({"realtime_handoff", "realtime_audit"})
 
 ENDED = ("closed", "interrupted", "empty")  # A row in any of these states owes the owner nothing.
 TABLES = (
+    """
+    CREATE TABLE IF NOT EXISTS roam_receipts (
+        installation_id TEXT NOT NULL, seq INTEGER NOT NULL, event_id TEXT NOT NULL, kind TEXT NOT NULL,
+        payload TEXT NOT NULL, action_state TEXT NOT NULL, turn_id TEXT, created_at REAL NOT NULL,
+        updated_at REAL NOT NULL, PRIMARY KEY (installation_id, seq), UNIQUE (installation_id, event_id)
+    )
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_roam_turn_id ON roam_receipts(turn_id) WHERE turn_id IS NOT NULL",
+    "CREATE TABLE IF NOT EXISTS roam_cursors (installation_id TEXT PRIMARY KEY, ack_seq INTEGER NOT NULL, "
+    "updated_at REAL NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS roam_turns (seq INTEGER PRIMARY KEY, turn_id TEXT NOT NULL UNIQUE)",
     """
     CREATE TABLE IF NOT EXISTS requests (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -513,6 +525,12 @@ class Journal:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN delivery TEXT")
             conn.execute("UPDATE sends SET tool = 't3_thread_launch', project = thread, thread = NULL "
                          "WHERE tool = 'realtime_t3_launch' AND outcome IS NULL")
+            # Main and Realtime1 have separate sequences. Index completion order so late replies are never skipped.
+            if not conn.execute("SELECT 1 FROM roam_turns LIMIT 1").fetchone():
+                conn.execute("INSERT OR IGNORE INTO roam_turns(turn_id) SELECT turn FROM ("
+                             "SELECT turn, at FROM requests WHERE answer IS NOT NULL AND draft = 0 "
+                             "AND source NOT IN ('realtime_audit', 'realtime_handoff') UNION ALL "
+                             "SELECT turn_id, at FROM front_turns WHERE assistant_text != '') ORDER BY at")
             high = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
             self.high = high[0] if high else 0
             conn.execute("COMMIT")
@@ -569,6 +587,62 @@ class Journal:
         with self.lock:
             return self.conn.execute(sql, args).fetchall()
 
+    def roam_cursor(self, installation_id):
+        rows = self.read("SELECT ack_seq FROM roam_cursors WHERE installation_id = ?", (installation_id,))
+        return rows[0][0] if rows else 0
+
+    def roam_ingest(self, installation_id, events):
+        """Commit only the contiguous prefix. A retry may include the entire previous batch."""
+        if not isinstance(installation_id, str) or not installation_id or not isinstance(events, list):
+            raise ValueError("Invalid Roam batch.")
+        admitted, now = [], time.time()
+        with self.lock, self.transaction():
+            row = self.conn.execute("SELECT ack_seq FROM roam_cursors WHERE installation_id = ?",
+                                    (installation_id,)).fetchone()
+            ack = row[0] if row else 0
+            for event in events:
+                seq, key, kind, payload = (event[k] for k in ("seq", "event_id", "kind", "payload"))
+                if (type(seq) is not int or seq < 1 or not isinstance(key, str) or not key
+                        or not isinstance(payload, dict) or event.get("installation_id", installation_id) != installation_id):
+                    raise ValueError("Invalid Roam event.")
+                if seq <= ack:
+                    continue
+                if seq != ack + 1:
+                    break
+                turn = str(uuid4()) if kind in ("chat_send", "note", "widget_submit") else None
+                created = event.get("created_at", now * 1000) / 1000
+                inserted = self.conn.execute(
+                    "INSERT INTO roam_receipts VALUES (?, ?, ?, ?, ?, 'admitted', ?, ?, ?) "
+                    "ON CONFLICT(installation_id, event_id) DO NOTHING",
+                    (installation_id, seq, key, kind, json.dumps(payload), turn, created, now))
+                if not inserted.rowcount:  # A repeated id at a new sequence cannot fill that gap.
+                    continue
+                ack = seq
+                admitted.append(dict(event, installation_id=installation_id, turn_id=turn, action_state="admitted",
+                                     created_at=created, updated_at=now))
+            self.conn.execute("INSERT OR REPLACE INTO roam_cursors VALUES (?, ?, ?)", (installation_id, ack, now))
+        return {"ack_seq": ack, "admitted": admitted}
+
+    def roam_pending_actions(self, installation_id=None):
+        rows = self.read("SELECT * FROM roam_receipts WHERE action_state = 'admitted' "
+                         "AND (? IS NULL OR installation_id = ?) ORDER BY rowid", (installation_id, installation_id))
+        return [dict(row, payload=json.loads(row["payload"])) for row in rows]
+
+    def roam_mark_dispatched(self, installation_id, seq, state, turn_id=None):
+        return self.write("UPDATE roam_receipts SET action_state = ?, turn_id = coalesce(?, turn_id), updated_at = ? "
+                          "WHERE installation_id = ? AND seq = ? AND action_state = 'admitted'",
+                          (state, turn_id, time.time(), installation_id, seq)).rowcount
+
+    def roam_turn_cursor(self):
+        return self.read("SELECT coalesce(max(seq), 0) FROM roam_turns")[0][0]
+
+    def roam_turns_since(self, seq):
+        return [dict(row) for row in self.read(
+            "SELECT t.turn_id, t.seq, coalesce(r.text, f.user_text) AS prompt, "
+            "coalesce(r.answer, f.assistant_text) AS reply, CAST(coalesce(r.at, f.at) * 1000 AS INTEGER) AS created_at "
+            "FROM roam_turns t LEFT JOIN requests r ON r.turn = t.turn_id "
+            "LEFT JOIN front_turns f ON f.turn_id = t.turn_id WHERE t.seq > ? ORDER BY t.seq", (seq,))]
+
     def accept(self, turn, conversation, source, text, at=None, tools_known=True, inbox_ids=(), client=None):
         """The row of a request Rook accepted, written before the request goes to the agent. It is the one write
         on the hot path, so it alone waits for the disk (synchronous FULL): a power loss cannot drop it.
@@ -586,6 +660,11 @@ class Journal:
                         "updated, tools_known) VALUES (?, ?, ?, ?, ?, ?, ?, 'accepted', ?, ?)",
                         (turn, conversation, sender, self.client, source or "unknown", text, now, now,
                          int(tools_known))).rowcount
+                    if client == "roam":  # Receipt and request cross the dispatch boundary together.
+                        claimed = self.conn.execute("UPDATE roam_receipts SET action_state = 'dispatched', updated_at = ? "
+                                                    "WHERE turn_id = ? AND action_state = 'admitted'", (now, turn))
+                        if not claimed.rowcount:
+                            raise ValueError("The Roam turn is no longer pending.")
                     if added:
                         self.event("request", {"turn": turn, "state": "accepted", "text": text,
                                                "source": source or "unknown", "client": sender, "at": now}, turn, sender)
@@ -633,6 +712,8 @@ class Journal:
                 if self.conn.execute("UPDATE requests SET answer = ?, draft = 0, updated = ?, state = CASE WHEN state "
                                      "IN ('closed', 'interrupted', 'empty') THEN state ELSE 'answered' END WHERE turn = ?",
                                      (text, time.time(), turn)).rowcount:
+                    self.conn.execute("INSERT OR IGNORE INTO roam_turns(turn_id) SELECT turn FROM requests "
+                                      "WHERE turn = ? AND source NOT IN ('realtime_audit', 'realtime_handoff')", (turn,))
                     state = self.conn.execute("SELECT state FROM requests WHERE turn = ?", (turn,)).fetchone()[0]
                     self.event("request", {"turn": turn, "state": state, "answer": text}, turn)
 
@@ -1354,6 +1435,9 @@ class Journal:
                      existing["user_text"] or user_text or "", reply_text, existing["delivery"], tool_list),
                 )
 
+            if reply_text:
+                self.conn.execute("INSERT OR IGNORE INTO roam_turns(turn_id) VALUES (?)", (str(turn_id),))
+
     def _cursor_key(self, kind, client=None):
         return f"{kind}:{client or self.client}:{self.client}"
 
@@ -1763,6 +1847,27 @@ def check():
     assert len(tables) == len(set(tables)), tables
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "rook/mailbox.db"
+        bridge_path = path.with_name("bridge.db")
+        bridge = Journal(bridge_path).open()
+        batch = [dict(seq=i, event_id=str(i), kind="chat_send", payload={"text": str(i)}) for i in range(1, 4)]
+        assert bridge.roam_ingest("one", batch[::2])["ack_seq"] == 1
+        assert bridge.roam_ingest("one", [dict(batch[0], seq=2)]) == {"ack_seq": 1, "admitted": []}
+        assert len(bridge.roam_ingest("one", batch)["admitted"]) == 2
+        assert bridge.roam_ingest("one", batch) == {"ack_seq": 3, "admitted": []}
+        bridge.roam_mark_dispatched("one", 1, "done")
+        bridge.conn.close()
+        bridge = Journal(bridge_path).open()
+        assert bridge.roam_cursor("one") == 3 and bridge.roam_cursor("two") == 0
+        pending = bridge.roam_pending_actions()
+        assert [r["seq"] for r in pending] == [2, 3]
+        turn = pending[0]["turn_id"]
+        bridge.accept(turn, "run", "typed", "2", client="roam")
+        assert [r["seq"] for r in bridge.roam_pending_actions("one")] == [3]
+        bridge.record_front_turn("voice", "Question", "Reply")
+        high = bridge.roam_turn_cursor()
+        bridge.answer([turn], "Late answer")
+        assert [r["reply"] for r in bridge.roam_turns_since(high)] == ["Late answer"]
+        bridge.conn.close()
         visa = mailbox.observe("reminder", "Renew the visa.", path=path)  # A mailbox file without the record's tables.
         try:  # relay.py writes a send only to a file whose send table Rook's own open made.
             with_sends(path, intend, CLIENT, "k0", "handoff", "oak", "t")

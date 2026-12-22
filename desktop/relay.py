@@ -707,6 +707,7 @@ def settings_command(argv):
         values["debug_replay"] = dict(zip(("value", "source"), settings.debug_replay_in_force(saved_file)))
         values["flights_view"] = dict(zip(("value", "source"), settings.flights_view_in_force(saved_file)))
         values["flight_titles"] = dict(zip(("value", "source"), settings.flight_titles_in_force(saved_file)))
+        values["roam_busy_mode"] = dict(zip(("value", "source"), settings.roam_busy_mode_in_force(saved_file)))
         values["headset_claim"] = dict(zip(("value", "source"), settings.headset_claim_in_force(saved_file)))
         values["headset_reply_seconds"] = dict(zip(("value", "source"), settings.headset_reply_seconds_in_force(saved_file)))
         values["headset_device"] = dict(zip(("value", "source"), settings.headset_device_in_force(saved_file)))
@@ -1046,6 +1047,22 @@ def settings_command(argv):
             utter(f"Saved flight_titles = {value}. " + {
                 "hover": "Agent titles stay hidden while threads are in flight and appear only when you hover a fish or planet.",
                 "always": "Agent titles show whenever the threads in flight are visible."}[value])
+        return
+    if key == "roam_busy_mode":
+        value = value.lower()
+        old = settings.roam_busy_mode_in_force(saved)[0]
+        if value == "previous":
+            if key not in previous:
+                leave(f"There is no previous {key} to go back to.")
+            value = previous[key]
+        if value not in settings.ROAM_BUSY_MODES:
+            leave("roam_busy_mode must be steer or queue.")
+        save_checked({**saved, key: value}, {**previous, key: old}, updated={key})
+        answer = ask_rook("apply", "")
+        if answer and answer.get("ok"):
+            utter(f"Saved roam_busy_mode = {value}. Rook uses it now.")
+        else:
+            utter(f"Saved roam_busy_mode = {value}. It takes effect at Rook's next start.")
         return
     if key == "headset_claim":
         value = value.strip().lower()

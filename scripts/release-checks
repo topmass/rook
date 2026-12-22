@@ -204,6 +204,7 @@ PICK="$*"
 # Every check, slowest first, so the slow ones start at once and none is left running alone at the end.
 run rook-mailbox "$PY" desktop/rook.py --check-mailbox
 run rook-journal "$PY" desktop/rook.py --check-journal
+named rook-roam "$PY" desktop/rook.py --check-journal --roam
 run rook-speech "$PY" desktop/rook.py --check-speech
 run_pure check-guard "$SYS_PY" scripts/check_state_paths.py --guard "$PY" "$SYS_PY"
 run render "$SYS_PY" desktop/render.py --check

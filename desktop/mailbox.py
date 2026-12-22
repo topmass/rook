@@ -117,7 +117,8 @@ SCHEMA_STATEMENTS = (
         checkin_from REAL,
         cut INTEGER NOT NULL DEFAULT 0,
         work_id TEXT,
-        kept INTEGER NOT NULL DEFAULT 0
+        kept INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL DEFAULT 1
     )
     """,
     "CREATE INDEX idx_items_state ON items (state)",
@@ -156,6 +157,10 @@ class Unavailable(MailboxError):
 
 class NotFound(MailboxError):
     """No mailbox item matches the given id."""
+
+
+class StaleRevision(MailboxError):
+    """The item changed or closed after the owner saw it."""
 
 
 class Refused(MailboxError):
@@ -454,11 +459,13 @@ def _connect(path=None, *, create=True):
             raise Unavailable("The mailbox is unavailable: the database schema is incomplete.")
         if version < SCHEMA_VERSION:
             _migrate(conn, version)
-        if not {"work_id", "kept"} <= {row[1] for row in conn.execute("PRAGMA table_info(items)")}:
+        if not {"work_id", "kept", "revision"} <= {row[1] for row in conn.execute("PRAGMA table_info(items)")}:
             with _write_tx(conn, target):
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(items)")}
                 if "work_id" not in columns:
                     conn.execute("ALTER TABLE items ADD COLUMN work_id TEXT")
+                if "revision" not in columns:
+                    conn.execute("ALTER TABLE items ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
                 if "kept" not in columns:
                     conn.execute("ALTER TABLE items ADD COLUMN kept INTEGER NOT NULL DEFAULT 0")
         try:
@@ -557,6 +564,7 @@ def _row_to_item(row):
         "checkin_count": row["checkin_count"],
         "checkin_from": row["checkin_from"],
         "work_id": row["work_id"] if "work_id" in row.keys() else None,
+        "revision": row["revision"] if "revision" in row.keys() else 1,
         "kept": bool(row["kept"]) if "kept" in row.keys() else False,
         # Whether the old store cut its words. A read before the first open since the change has no column yet.
         "cut": bool(row["cut"]) if "cut" in row.keys() else summary_cut(row["summary"]),
@@ -574,7 +582,7 @@ def _wake_expired_snoozes(conn, target_path, now):
     try:
         with _write_tx(conn, target_path):
             conn.execute(
-                "UPDATE items SET state = 'open', checkin_from = snoozed_until, snoozed_until = NULL, updated = ? "
+                "UPDATE items SET revision = revision + 1, state = 'open', checkin_from = snoozed_until, snoozed_until = NULL, updated = ? "
                 "WHERE state = 'snoozed' AND snoozed_until IS NOT NULL AND snoozed_until <= ?",
                 (now, now),
             )
@@ -707,7 +715,7 @@ def _decision_slot(conn, summary, detail, machine, thread, parent, project, run,
     if row["state"] in CLOSED_STATES or obs_at < row["observed_at"]:
         return {**_row_to_item(row), "ask": "repeat"}
     conn.execute(
-        "UPDATE items SET detail = COALESCE(?, detail), parent_thread = COALESCE(?, parent_thread), "
+        "UPDATE items SET revision = revision + 1, detail = COALESCE(?, detail), parent_thread = COALESCE(?, parent_thread), "
         "project = COALESCE(?, project), run = ?, updated = ?, observed_at = ? WHERE id = ?",
         (None if detail is None else _whole_detail(detail), parent, project, run or row["run"],
          max(row["updated"], obs_at), obs_at, row["id"]))
@@ -776,7 +784,7 @@ def _split_row(conn, row, asks, now):
     for at, ask in enumerate(asks):
         detail = "\n\n".join(part for part in (note, report) if part)
         if at == 0:
-            conn.execute("UPDATE items SET summary = ?, detail = ?, request = NULL, cut = ? WHERE id = ?",
+            conn.execute("UPDATE items SET revision = revision + 1, summary = ?, detail = ?, request = NULL, cut = ? WHERE id = ?",
                          (ask, detail, int(summary_cut(ask)), row["id"]))
             continue
         key = f"{row['source_key']}:split:{at}:{now!r}"  # Unique even when a rollback stacked it again.
@@ -813,7 +821,7 @@ def _single_asks(conn, target):
             return
         if "cut" not in {row[1] for row in conn.execute("PRAGMA table_info(items)")}:
             conn.execute("ALTER TABLE items ADD COLUMN cut INTEGER NOT NULL DEFAULT 0")
-            conn.executemany("UPDATE items SET cut = 1 WHERE id = ?", [
+            conn.executemany("UPDATE items SET revision = revision + 1, cut = 1 WHERE id = ?", [
                 (row["id"],) for row in conn.execute("SELECT id, summary FROM items").fetchall()
                 if summary_cut(row["summary"])])
         _split_stacked(conn, time.time())
@@ -892,7 +900,7 @@ def _observe_in_tx(
         if active_q is not None:
             if seen_ts is not None and obs_at >= active_q["observed_at"]:
                 new_seen = max(active_q["seen"] or 0.0, seen_ts)
-                conn.execute("UPDATE items SET seen = ? WHERE id = ?", (new_seen, active_q["id"]))
+                conn.execute("UPDATE items SET revision = revision + 1, seen = ? WHERE id = ?", (new_seen, active_q["id"]))
                 return _row_to_item(conn.execute("SELECT * FROM items WHERE id = ?", (active_q["id"],)).fetchone())
             return _row_to_item(active_q)
 
@@ -905,7 +913,7 @@ def _observe_in_tx(
                                                                resolved_machine, clean_thread)
             if existing["state"] in CLOSED_STATES and existing["state"] != "dismissed" and obs_at > existing["updated"]:
                 # The live count wins over done/answered: a read after close still sees the agent wait, so reopen it.
-                conn.execute("UPDATE items SET state = 'open', resolution = NULL, closed_at = NULL WHERE id = ?",
+                conn.execute("UPDATE items SET revision = revision + 1, state = 'open', resolution = NULL, closed_at = NULL WHERE id = ?",
                              (existing["id"],))
         merged_detail = existing["detail"] if detail is None else _whole_detail(detail)
         merged_parent = clean_parent if clean_parent is not None else existing["parent_thread"]
@@ -918,9 +926,9 @@ def _observe_in_tx(
         )
         # Never change state, snooze, answer, resolution, closed_at, asked_at, offered, or created.
         if "cut" in existing.keys() and existing["summary"] != clean_summary:  # The old cut's mark goes with its words.
-            conn.execute("UPDATE items SET cut = 0 WHERE id = ?", (existing["id"],))
+            conn.execute("UPDATE items SET revision = revision + 1, cut = 0 WHERE id = ?", (existing["id"],))
         conn.execute(
-            "UPDATE items SET summary = ?, detail = ?, parent_thread = ?, project = ?, run = ?, "
+            "UPDATE items SET revision = revision + 1, summary = ?, detail = ?, parent_thread = ?, project = ?, run = ?, "
             "request = ?, pr = ?, seen = ?, updated = ?, observed_at = ? WHERE id = ?",
             (
                 clean_summary,
@@ -1000,7 +1008,7 @@ def _observe_in_tx(
         ),
     )
     if schedule:
-        conn.execute("UPDATE items SET checkin_count = ?, checkin_from = ? WHERE id = ?", (*schedule, item_id))
+        conn.execute("UPDATE items SET revision = revision + 1, checkin_count = ?, checkin_from = ? WHERE id = ?", (*schedule, item_id))
     made = _row_to_item(conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone())
     return {**made, "ask": "new"} if slot else made
 
@@ -1054,8 +1062,9 @@ def observe(
             )
             if work_id is not None and item["state"] not in CLOSED_STATES:
                 if item["work_id"] is None:
-                    conn.execute("UPDATE items SET work_id = ? WHERE id = ?", (str(work_id), item["id"]))
+                    conn.execute("UPDATE items SET revision = revision + 1, work_id = ? WHERE id = ?", (str(work_id), item["id"]))
                     item["work_id"] = str(work_id)
+                    item["revision"] += 1
                 if kind == "wish" and str(work_id).isdecimal():
                     with work.changing(target.with_name("work.json")) as data:
                         entry = work.find(data, int(work_id))
@@ -1077,9 +1086,9 @@ def revise(item_id, summary, detail=None, *, now=None, path=None):
             if row is None:
                 raise NotFound(f"No mailbox item {item_id}.")
             if "cut" in row.keys() and _one_line(summary):  # The old cut's mark goes with its words.
-                conn.execute("UPDATE items SET cut = 0 WHERE id = ?", (row["id"],))
+                conn.execute("UPDATE items SET revision = revision + 1, cut = 0 WHERE id = ?", (row["id"],))
             conn.execute(
-                "UPDATE items SET summary = ?, detail = COALESCE(?, detail), updated = ?, observed_at = ? WHERE id = ?",
+                "UPDATE items SET revision = revision + 1, summary = ?, detail = COALESCE(?, detail), updated = ?, observed_at = ? WHERE id = ?",
                 (_one_line(summary) or row["summary"], None if detail is None else _whole_detail(detail),
                  max(row["updated"], ts), max(row["observed_at"], ts), row["id"]),
             )
@@ -1216,7 +1225,7 @@ def offered(ids, *, path=None):
         with _write_tx(conn, target):
             placeholders = ", ".join("?" for _ in clean_ids)
             cur = conn.execute(
-                f"UPDATE items SET offered = offered + 1 WHERE id IN ({placeholders})",
+                f"UPDATE items SET revision = revision + 1, offered = offered + 1 WHERE id IN ({placeholders})",
                 clean_ids,
             )
             return cur.rowcount
@@ -1232,7 +1241,7 @@ def mark_asked(item_id, at=None, *, path=None):
             if row is None:
                 raise NotFound(f"No mailbox item {item_id}.")
             conn.execute(
-                "UPDATE items SET asked_at = ?, updated = ? WHERE id = ?",
+                "UPDATE items SET revision = revision + 1, asked_at = ?, updated = ? WHERE id = ?",
                 (ts, max(row["updated"], ts), row["id"]),
             )
             return _row_to_item(conn.execute("SELECT * FROM items WHERE id = ?", (row["id"],)).fetchone())
@@ -1256,14 +1265,14 @@ def answer(item_id, text, *, now=None, path=None):
             if row["state"] in CLOSED_STATES:
                 raise Refused(f"{row['id']} is already {row['state']}, so it takes no answer.")
             conn.execute(
-                "UPDATE items SET state = 'answered', answer = ?, snoozed_until = NULL, "
+                "UPDATE items SET revision = revision + 1, state = 'answered', answer = ?, snoozed_until = NULL, "
                 "closed_at = ?, updated = ?, observed_at = ? WHERE id = ?",
                 (short, ts, ts, max(row["observed_at"], ts), row["id"]),
             )
             return _row_to_item(conn.execute("SELECT * FROM items WHERE id = ?", (row["id"],)).fetchone())
 
 
-def _set_closed(item_id, state, reason, now, path):
+def _set_closed(item_id, state, reason, now, path, expected_revision=None):
     ts = float(time.time() if now is None else now)
     clean_reason = _one_line(reason) if reason else None
     target = _db_path(path)
@@ -1272,19 +1281,22 @@ def _set_closed(item_id, state, reason, now, path):
             row = conn.execute("SELECT * FROM items WHERE id = ?", (str(item_id).strip(),)).fetchone()
             if row is None:
                 raise NotFound(f"No mailbox item {item_id}.")
-            conn.execute(
-                "UPDATE items SET state = ?, resolution = ?, snoozed_until = NULL, "
-                "closed_at = ?, updated = ?, observed_at = ? WHERE id = ?",
-                (state, clean_reason, ts, ts, max(row["observed_at"], ts), row["id"]),
+            changed = conn.execute(
+                "UPDATE items SET revision = revision + 1, state = ?, resolution = ?, snoozed_until = NULL, "
+                "closed_at = ?, updated = ?, observed_at = ? WHERE id = ? "
+                "AND (? IS NULL OR (state IN ('open', 'snoozed') AND revision = ?))",
+                (state, clean_reason, ts, ts, max(row["observed_at"], ts), row["id"], expected_revision, expected_revision),
             )
+            if not changed.rowcount:
+                raise StaleRevision(item_id)
             if state == "done" and row["work_id"]:
                 work.close_by_ids([row["work_id"]], conn=conn, path=target.with_name("work.json"), now=ts)
             return _row_to_item(conn.execute("SELECT * FROM items WHERE id = ?", (row["id"],)).fetchone())
 
 
-def dismiss(item_id, reason=None, *, now=None, path=None):
+def dismiss(item_id, reason=None, *, now=None, path=None, expected_revision=None):
     """Dismiss an item with an optional short reason."""
-    return _set_closed(item_id, "dismissed", reason, now, path)
+    return _set_closed(item_id, "dismissed", reason, now, path, expected_revision)
 
 
 def done(item_id, reason=None, *, now=None, path=None):
@@ -1296,7 +1308,7 @@ def keep(item_id, *, path=None):
     """Keep an open item until the owner explicitly resolves it."""
     target = _db_path(path)
     with _connect(target) as conn, _write_tx(conn, target):
-        row = conn.execute("UPDATE items SET kept = 1, updated = ? WHERE id = ? AND state = 'open' RETURNING *",
+        row = conn.execute("UPDATE items SET revision = revision + 1, kept = 1, updated = ? WHERE id = ? AND state = 'open' RETURNING *",
                            (time.time(), str(item_id).strip())).fetchone()
         if row is None:
             raise NotFound(f"No open mailbox item {item_id}.")
@@ -1311,7 +1323,7 @@ def clear_heard_updates(item_ids, *, path=None, resolution="heard aloud"):
     target, now = _db_path(path), time.time()
     with _connect(target) as conn, _write_tx(conn, target):
         rows = conn.execute(
-            "UPDATE items SET state = 'done', resolution = ?, closed_at = ?, updated = ?, "
+            "UPDATE items SET revision = revision + 1, state = 'done', resolution = ?, closed_at = ?, updated = ?, "
             "observed_at = MAX(observed_at, ?) WHERE kind = 'update' AND state = 'open' AND kept = 0 "
             f"AND id IN ({','.join('?' * len(ids))}) RETURNING *", (resolution, now, now, now, *ids)).fetchall()
         work.close_by_ids([row["work_id"] for row in rows], conn=conn, path=target.with_name("work.json"), now=now)
@@ -1323,7 +1335,7 @@ def close_wishes_for_work(work_id, *, path=None):
     target, now = _db_path(path), time.time()
     with _connect(target) as conn, _write_tx(conn, target):
         rows = conn.execute(
-            "UPDATE items SET state = 'done', resolution = 'dispatched', snoozed_until = NULL, "
+            "UPDATE items SET revision = revision + 1, state = 'done', resolution = 'dispatched', snoozed_until = NULL, "
             "closed_at = ?, updated = ?, observed_at = MAX(observed_at, ?) WHERE kind = 'wish' "
             "AND state IN ('open', 'snoozed') AND work_id = ? RETURNING *", (now, now, now, work_id)).fetchall()
         return [_row_to_item(row) for row in rows]
@@ -1396,7 +1408,7 @@ def strike(ids, machine, thread, text, *, now=None, path=None):
                     found[item_id] = "another thread"
                 else:
                     conn.execute(
-                        "UPDATE items SET state = 'answered', answer = ?, resolution = ?, snoozed_until = NULL, "
+                        "UPDATE items SET revision = revision + 1, state = 'answered', answer = ?, resolution = ?, snoozed_until = NULL, "
                         "closed_at = ?, updated = ?, observed_at = ? WHERE id = ?",
                         (said, settings.render(HANDOFF_CLOSE), ts, ts, max(row["observed_at"], ts), item_id))
                     found[item_id] = "closed"
@@ -1423,7 +1435,7 @@ def close_delivered(ids, reason=None, *, now=None, path=None):
             return 0
         with _write_tx(conn, target):
             cur = conn.execute(
-                f"UPDATE items SET state = 'done', resolution = ?, snoozed_until = NULL, "
+                f"UPDATE items SET revision = revision + 1, state = 'done', resolution = ?, snoozed_until = NULL, "
                 f"closed_at = ?, updated = ?, observed_at = MAX(observed_at, ?) "
                 f"WHERE id IN ({placeholders}) AND state = 'open' AND {eligible} RETURNING work_id",
                 (clean_reason, ts, ts, ts, *clean_ids),
@@ -1432,7 +1444,7 @@ def close_delivered(ids, reason=None, *, now=None, path=None):
             return cur.rowcount
 
 
-def snooze(item_id, until=None, *, now=None, path=None):
+def snooze(item_id, until=None, *, now=None, path=None, expected_revision=None):
     """Snooze an item until a Unix timestamp, or indefinitely when until is None."""
     ts = float(time.time() if now is None else now)
     wake_at = None if until is None else float(until)
@@ -1442,11 +1454,14 @@ def snooze(item_id, until=None, *, now=None, path=None):
             row = conn.execute("SELECT * FROM items WHERE id = ?", (str(item_id).strip(),)).fetchone()
             if row is None:
                 raise NotFound(f"No mailbox item {item_id}.")
-            conn.execute(
-                "UPDATE items SET state = 'snoozed', snoozed_until = ?, resolution = NULL, closed_at = NULL, "
-                "updated = ?, observed_at = ? WHERE id = ?",
-                (wake_at, ts, max(row["observed_at"], ts), row["id"]),
+            changed = conn.execute(
+                "UPDATE items SET revision = revision + 1, state = 'snoozed', snoozed_until = ?, resolution = NULL, closed_at = NULL, "
+                "updated = ?, observed_at = ? WHERE id = ? "
+                "AND (? IS NULL OR (state IN ('open', 'snoozed') AND revision = ?))",
+                (wake_at, ts, max(row["observed_at"], ts), row["id"], expected_revision, expected_revision),
             )
+            if not changed.rowcount:
+                raise StaleRevision(item_id)
             return _row_to_item(conn.execute("SELECT * FROM items WHERE id = ?", (row["id"],)).fetchone())
 
 
@@ -1460,7 +1475,7 @@ def wake(item_id, *, now=None, path=None):
             if row is None:
                 raise NotFound(f"No mailbox item {item_id}.")
             conn.execute(
-                "UPDATE items SET state = 'open', snoozed_until = NULL, resolution = NULL, closed_at = NULL, "
+                "UPDATE items SET revision = revision + 1, state = 'open', snoozed_until = NULL, resolution = NULL, closed_at = NULL, "
                 "checkin_from = ?, updated = ?, observed_at = ? WHERE id = ?",
                 (ts, ts, max(row["observed_at"], ts), row["id"]),
             )
@@ -1653,7 +1668,7 @@ def checkin_done(ids, *, now=None, path=None):
     target = _db_path(path)
     with _connect(target) as conn:
         with _write_tx(conn, target):
-            conn.executemany("UPDATE items SET checkin_count = checkin_count + 1, checkin_from = ? WHERE id = ?",
+            conn.executemany("UPDATE items SET revision = revision + 1, checkin_count = checkin_count + 1, checkin_from = ? WHERE id = ?",
                              [(ts, item_id) for item_id in clean_ids])
     return clean_ids
 
@@ -1868,7 +1883,7 @@ def sync(
     with _connect(target) as conn:
         with _write_tx(conn, target):
             conn.execute(
-                "UPDATE items SET state = 'open', checkin_from = snoozed_until, snoozed_until = NULL, updated = ? "
+                "UPDATE items SET revision = revision + 1, state = 'open', checkin_from = snoozed_until, snoozed_until = NULL, updated = ? "
                 "WHERE state = 'snoozed' AND snoozed_until IS NOT NULL AND snoozed_until <= ?",
                 (sync_at, sync_at),
             )
@@ -1963,7 +1978,7 @@ def sync(
                 key = (item["machine"], item["thread"])
                 if explicit_counts.get(key) == 0:
                     cur = conn.execute(
-                        "UPDATE items SET state = 'done', resolution = ?, snoozed_until = NULL, "
+                        "UPDATE items SET revision = revision + 1, state = 'done', resolution = ?, snoozed_until = NULL, "
                         "closed_at = ?, updated = ?, observed_at = ? "
                         "WHERE id = ? AND state IN ('open', 'snoozed') AND observed_at <= ?",
                         (SYNC_CLOSED_RESOLUTION, sync_at, sync_at, sync_at, item["id"], sync_at),
@@ -1977,7 +1992,7 @@ def sync(
                 live_ids = {str(x) for x in q_lists[key]}
                 if req_id and req_id not in live_ids:
                     cur = conn.execute(
-                        "UPDATE items SET state = 'done', resolution = ?, snoozed_until = NULL, "
+                        "UPDATE items SET revision = revision + 1, state = 'done', resolution = ?, snoozed_until = NULL, "
                         "closed_at = ?, updated = ?, observed_at = ? "
                         "WHERE id = ? AND state IN ('open', 'snoozed') AND observed_at <= ?",
                         (SYNC_CLOSED_RESOLUTION, sync_at, sync_at, sync_at, item["id"], sync_at),
@@ -1990,7 +2005,7 @@ def sync(
                 if item["pr"] not in prs_to_close:
                     continue
                 cur = conn.execute(
-                    "UPDATE items SET state = 'done', resolution = ?, snoozed_until = NULL, "
+                    "UPDATE items SET revision = revision + 1, state = 'done', resolution = ?, snoozed_until = NULL, "
                     "closed_at = ?, updated = ?, observed_at = ? "
                     "WHERE id = ? AND state IN ('open', 'snoozed', 'dismissed') AND observed_at <= ?",
                     (SYNC_CLOSED_RESOLUTION, sync_at, sync_at, sync_at, item["id"], sync_at),
@@ -2193,6 +2208,27 @@ def check():
 
 def _run_check_body(root, now, relay_script):
         db = root / "state/rook/mailbox.db"
+
+        revisions = root / "revisions/mailbox.db"
+        item = add("reminder", "Call back", path=revisions)
+        key = item["id"]
+        assert item["revision"] == 1
+        with _connect(revisions) as conn:
+            conn.execute("ALTER TABLE items DROP COLUMN revision")
+        snoozed = snooze(key, now=now, until=now + 60, expected_revision=1, path=revisions)
+        assert snoozed["revision"] == 2
+        for change in (snooze, dismiss):
+            try:
+                change(key, expected_revision=1, path=revisions)
+                raise AssertionError("A stale revision changed the mailbox")
+            except StaleRevision:
+                pass
+        assert dismiss(key, expected_revision=2, path=revisions)["revision"] == 3
+        try:
+            snooze(key, expected_revision=3, path=revisions)
+            raise AssertionError("A closed item reopened")
+        except StaleRevision:
+            pass
 
         import journal
         linked = root / "linked/mailbox.db"

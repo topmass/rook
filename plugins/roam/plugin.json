@@ -1,0 +1,36 @@
+{
+  "name": "Pi Roam",
+  "version": "0.1.0",
+  "description": "Connect Rook to a Pi Roam workspace for Boards, HTML Widgets, Markdown Docs, live chat, and Mission Control.",
+  "activation": "opt-in",
+  "detect": {},
+  "commands": {"module": "commands.py", "names": ["roam", "roam-link"]},
+  "event_command": "roam-link",
+  "event_runs_in_dark": true,
+  "skills": ["skills"],
+  "prompt_slots": {"skills": "prompt.md"},
+  "hook_policy": {"relay_commands": ["roam"]},
+  "front_tools": [
+    {
+      "name": "roam_open",
+      "description": "Show an existing Board, HTML Widget, or Markdown Doc in Pi Roam by its ID.",
+      "relay_command": "roam",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kind": {"type": "string", "enum": ["board", "widget", "doc"]},
+          "id": {"type": "string"},
+          "title": {"type": "string"}
+        },
+        "required": ["kind", "id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "roam_status",
+      "description": "Check the Pi Roam connection, paired workspace, and chat mode.",
+      "relay_command": "roam",
+      "parameters": {"type": "object", "properties": {}, "additionalProperties": false}
+    }
+  ]
+}

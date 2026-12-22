@@ -937,7 +937,7 @@ class RealtimeFront:
                  presence_cb=None, voice_setting_cb=None, dark_cb=None, clipboard_cb=None,
                  can_speak_cb=None, can_deliver_cb=None, delivery_blocks_cb=None, on_status=None, on_event=None,
                  drain_main_delta_cb=None, commit_main_delta_cb=None, audit_cb=None,
-                 vision_cb=None, plugin_tools=(), plugin_tool_cb=None):
+                 vision_cb=None, plugin_tools=(), plugin_tool_cb=None, on_bridge_live=None, on_bridge_turn=None):
         self.config = config
         self.dispatch_backend = dispatch_backend
         self.on_speak = on_speak
@@ -951,6 +951,8 @@ class RealtimeFront:
         self.speaking_turn = None
         self._queued_chunks = {}
         self.on_status = on_status
+        self.on_bridge_live = on_bridge_live
+        self.on_bridge_turn = on_bridge_turn
         self.on_event = on_event
         self.drain_main_delta_cb = drain_main_delta_cb
         self.commit_main_delta_cb = commit_main_delta_cb
@@ -1018,7 +1020,17 @@ class RealtimeFront:
     def _can_speak_now(self) -> bool:
         return not self._closed and (self.can_speak_cb is None or bool(self.can_speak_cb()))
 
+    def _bridge(self, callback, *args):
+        if callback and not self._closed:
+            def notify():
+                try:
+                    callback(*args)
+                except Exception:
+                    pass
+            asyncio.get_running_loop().call_soon(notify)
+
     def _emit_status(self, state, activity=""):
+        self._bridge(self.on_bridge_live, state, activity, "")
         if self.on_status and not self._closed:
             self.on_status(state, activity=activity)
 
@@ -1733,6 +1745,7 @@ class RealtimeFront:
                 yield
             finally:
                 self.busy = False
+                self._bridge(self.on_bridge_turn)
                 self._active_turn_task = None
                 self.schedule_flush_deferred()
 
@@ -1816,6 +1829,7 @@ class RealtimeFront:
                 if (gen == self._turn_gen and self._can_speak_now()
                         and not turn.cancelling() and not turn.done()):
                     chunks.append(sentence)
+                    self._bridge(self.on_bridge_live, "speaking", "", " ".join(chunks))
                     queue(self.on_speak_chunk, sentence, first=len(chunks) == 1, answer=followup or not handoffs)
 
             if not followup:
