@@ -323,32 +323,226 @@ function Work({ row }: { row: Row }) {
 	</article>;
 }
 
-function Mail({ row, send }: { row: Row; send: Send }) {
-	const act = (action: "dismiss" | "snooze") => send({
-		kind: "mailbox_action", payload: {
-			item_id: row.item_id as string | number, revision: row.revision as string | number,
-			action, ...(action === "snooze" ? { until: Date.now() + 3600000 } : {}),
-		},
-	});
-	const summary = describe(row);
-	const detail = prose(row.detail);
-	return <article className={`${styles.panel} ${styles.mail}`} data-tone={row.state === "snoozed" ? "idle" : "asking"}>
-		<div className={styles.itemHead}>
-			<span className={styles.label}>{prose(row.kind) || "Item"}</span>
-			<div className={styles.meta}>
-				{row.state === "snoozed" && <span>snoozed{typeof row.snoozed_until === "number" && <>
-					{" until "}<Moment at={row.snoozed_until * 1000} /></>}</span>}
-				{row.project && <span>{prose(row.project)}</span>}
-				{row.machine && <span>{prose(row.machine)}</span>}
-			</div>
+/** Normalize Unix timestamps (seconds or milliseconds) to epoch milliseconds. */
+function epochMs(value: JsonValue | undefined): number {
+	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
+	return value < 1e12 ? value * 1000 : value;
+}
+
+/** Compact relative timestamp with full local timestamp on hover. */
+function RelativeMoment({ at }: { at: number }) {
+	const ms = epochMs(at);
+	if (!ms) return null;
+	const date = new Date(ms);
+	const diff = Math.max(0, Date.now() - ms);
+	const mins = Math.floor(diff / 60_000);
+	const hours = Math.floor(diff / 3_600_000);
+	const clock = { hour: "numeric", minute: "2-digit" } as const;
+	const today = date.toDateString() === new Date().toDateString();
+	const text = mins < 1 ? "just now" : mins < 60 ? `${mins}m ago`
+		: hours < 6 ? `${hours}h ago`
+			: today ? date.toLocaleTimeString([], clock)
+				: date.toLocaleString([], { month: "short", day: "numeric", ...clock });
+	return <time dateTime={date.toISOString()} title={date.toLocaleString()}>{text}</time>;
+}
+
+const WATCHER_TAIL = /(?:^|\n+)\s*Tell\s+\S+(?:\s+\S+)?\s+what was done and what (?:he|she|they) ha(?:s|ve) to decide[^\n]*(?:\n\s*Do not act on it as new work\.?)?\s*$/i;
+const NO_NEW_WORK = /(?:^|\n+)\s*Do not act on it as new work\.?\s*$/i;
+
+/** Strip internal watcher boilerplate instructions from display text while preserving all real content. */
+function cleanMailBody(text: string): string {
+	return text.replace(/\r\n?/g, "\n").replace(WATCHER_TAIL, "").replace(NO_NEW_WORK, "").trim();
+}
+
+/** Turn a raw summary line into a crisp plain-text one-line headline (no raw markdown tokens or internal ids). */
+function mailHeadline(text: string): string {
+	const firstLine = cleanMailBody(text).split("\n").find(line => line.trim()) ?? "";
+	return firstLine
+		.replace(/^#{1,6}\s+/, "")
+		.replace(/^[-*+]\s+/, "")
+		.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1")
+		.replace(/file:\/\/[^\s)\]]+/gi, match => match.replace(/[?#].*$/, "").split("/").pop() || match)
+		.replace(/[*_`~]/g, "")
+		.replace(/\s*\[id\s+\d+\]/gi, "")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+function mailTime(row: Row): number {
+	return epochMs(row.updated) || epochMs(row.created) || epochMs(row.updated_at) || epochMs(row.created_at) || epochMs(row.observed_at);
+}
+
+function mailTone(row: Row): Tone {
+	if (row.state === "snoozed") return "idle";
+	const kind = prose(row.kind).toLowerCase();
+	if (kind === "decision" || kind === "question" || kind === "review") return "working";
+	if (kind === "error" || kind === "blocked" || kind === "alert") return "asking";
+	return "idle";
+}
+
+function MailCard({ row, send, entering, exiting, onDismissStart, onDismissFail }: {
+	row: Row; send: Send; entering?: boolean; exiting?: boolean;
+	onDismissStart: () => void; onDismissFail: () => void;
+}) {
+	const [open, setOpen] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const drawerId = useId();
+	const rawSummary = describe(row);
+	const cleanSummary = cleanMailBody(rawSummary).replace(/\s*\[id\s+\d+\]/gi, "").trim();
+	const headline = mailHeadline(rawSummary) || "Untitled item";
+	const rawDetail = prose(row.detail);
+	const cleanDetail = cleanMailBody(rawDetail);
+	const summaryLines = cleanSummary.split("\n").filter(line => line.trim());
+	const hasExtraSummary = summaryLines.length > 1;
+	const body = cleanDetail && cleanDetail !== cleanSummary
+		? (hasExtraSummary ? `${cleanSummary}\n\n${cleanDetail}` : cleanDetail)
+		: (hasExtraSummary ? cleanSummary : "");
+	const kind = prose(row.kind) || "Item";
+	const kindKey = kind.toLowerCase();
+	const stamp = mailTime(row);
+	const thread = word(row.thread);
+	const pr = word(row.pr);
+	const hasDrawer = Boolean(body || thread || pr);
+
+	const act = async (action: "dismiss" | "snooze") => {
+		if (busy || exiting) return;
+		setBusy(true);
+		if (action === "dismiss") onDismissStart();
+		const result = await send({
+			kind: "mailbox_action", payload: {
+				item_id: row.item_id as string | number, revision: row.revision as string | number,
+				action, ...(action === "snooze" ? { until: Date.now() + 3600000 } : {}),
+			},
+		});
+		if (result.kind !== "done") {
+			setBusy(false);
+			if (action === "dismiss") onDismissFail();
+		} else if (action === "snooze") {
+			setBusy(false);
+		}
+	};
+
+	return <div className={styles.mailSlot} data-entering={entering ? "" : undefined} data-exiting={exiting ? "" : undefined}>
+		<div className={styles.mailClip}>
+			<article className={`${styles.panel} ${styles.mail}`} data-mail-card="" data-kind={kindKey}
+				data-tone={mailTone(row)} data-open={open ? "" : undefined}>
+				<div className={styles.mailRow}>
+					<button type="button" className={styles.mailTrigger} data-mail-trigger=""
+						aria-expanded={hasDrawer ? open : undefined} aria-controls={hasDrawer ? drawerId : undefined}
+						onClick={() => hasDrawer && setOpen(current => !current)}>
+						<div className={styles.mailMain}>
+							<div className={styles.mailTop}>
+								<span className={styles.mailKind} data-kind={kindKey}>{kind}</span>
+								<div className={styles.mailMeta}>
+									{row.state === "snoozed" && <span className={styles.badge}>snoozed{typeof row.snoozed_until === "number" && <>
+										{" until "}<Moment at={epochMs(row.snoozed_until)} /></>}</span>}
+									{row.project && <span className={styles.badge}>{prose(row.project)}</span>}
+									{row.machine && <span className={styles.badge}>{prose(row.machine)}</span>}
+									{stamp > 0 && <RelativeMoment at={stamp} />}
+								</div>
+							</div>
+							<strong className={styles.mailTitle}>{headline}</strong>
+						</div>
+						{hasDrawer && <ChevronRightIcon className={styles.mailChevron} aria-hidden />}
+					</button>
+					<div className={styles.mailActions} data-mail-actions="">
+						<Button className={styles.button} hierarchy="secondary" disabled={busy || exiting}
+							onClick={() => void act("dismiss")}>Dismiss</Button>
+						<Button className={styles.button} hierarchy="tertiary" disabled={busy || exiting}
+							onClick={() => void act("snooze")}>Snooze 1h</Button>
+					</div>
+				</div>
+				{hasDrawer && <div id={drawerId} className={styles.mailDrawer} hidden={!open}>
+					{open && <div className={styles.mailBody} data-mail-detail="">
+						{body && <div className={styles.mailProse}><Markdown text={body} /></div>}
+						{(thread || pr) && <div className={`${styles.meta} ${styles.places}`}>
+							{thread && <span>{thread}</span>}
+							{pr && <code>{pr}</code>}
+						</div>}
+					</div>}
+				</div>}
+			</article>
 		</div>
-		<strong>{summary || "Untitled item"}</strong>
-		{detail && detail !== summary && <Written quiet reply={detail} />}
-		<div className={styles.actions}>
-			<Button className={styles.button} hierarchy="secondary" onClick={() => act("dismiss")}>Dismiss</Button>
-			<Button className={styles.button} hierarchy="tertiary" onClick={() => act("snooze")}>Snooze 1h</Button>
-		</div>
-	</article>;
+	</div>;
+}
+
+type MailEntry = { key: string; row: Row; entering?: boolean; exiting?: boolean };
+
+/** Durable vertical Mailbox feed: newest items enter at the top, and dismissed or resolved items fade and collapse out. */
+function MailboxFeed({ rows, snapshotAt, empty, send }: {
+	rows: readonly Row[]; snapshotAt: number; empty: string; send: Send;
+}) {
+	const sorted = [...rows]
+		.map((row, index) => ({ key: String(row.item_id ?? row.id ?? index), row, index, time: mailTime(row) }))
+		.sort((a, b) => (b.time - a.time) || (a.index - b.index));
+	const [entries, setEntries] = useState<MailEntry[]>(() => sorted.map(({ key, row }) => ({ key, row })));
+	const seen = useRef<Set<string> | null>(null);
+	const timers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+	useEffect(() => () => {
+		for (const timer of timers.current.values()) clearTimeout(timer);
+		timers.current.clear();
+	}, []);
+
+	const scheduleDrop = (key: string) => {
+		if (timers.current.has(key)) return;
+		const timer = setTimeout(() => {
+			timers.current.delete(key);
+			setEntries(current => current.filter(entry => !(entry.key === key && entry.exiting)));
+		}, 280);
+		timers.current.set(key, timer);
+	};
+
+	const signature = sorted.map(({ key, row }) => `${key}:${String(row.revision ?? "")}:${String(row.state ?? "")}:${String(row.updated ?? "")}`).join("|");
+	useEffect(() => {
+		const liveKeys = new Set(sorted.map(item => item.key));
+		const initial = seen.current === null;
+		const priorSeen = seen.current ?? new Set<string>();
+		seen.current = new Set([...priorSeen, ...liveKeys]);
+
+		setEntries(prev => {
+			const prevMap = new Map(prev.map(entry => [entry.key, entry]));
+			const next: MailEntry[] = [];
+			for (const { key, row } of sorted) {
+				const existing = prevMap.get(key);
+				const pendingTimer = timers.current.get(key);
+				if (pendingTimer && !existing?.exiting) {
+					clearTimeout(pendingTimer);
+					timers.current.delete(key);
+				}
+				next.push({
+					key, row,
+					entering: !initial && !priorSeen.has(key),
+					exiting: existing?.exiting && Boolean(timers.current.get(key)),
+				});
+			}
+			for (const entry of prev) {
+				if (!liveKeys.has(entry.key)) {
+					next.push({ ...entry, entering: false, exiting: true });
+					scheduleDrop(entry.key);
+				}
+			}
+			return next;
+		});
+	}, [signature]);
+
+	if (!entries.length) return <p>{snapshotAt ? empty : "Waiting for Rook's first update."}</p>;
+	return <div className={styles.mailFeed} data-mailbox-feed="">
+		{entries.map(entry => <MailCard key={entry.key} row={entry.row} send={send}
+			entering={entry.entering} exiting={entry.exiting}
+			onDismissStart={() => {
+				setEntries(current => current.map(each => each.key === entry.key ? { ...each, exiting: true } : each));
+				scheduleDrop(entry.key);
+			}}
+			onDismissFail={() => {
+				const timer = timers.current.get(entry.key);
+				if (timer) {
+					clearTimeout(timer);
+					timers.current.delete(entry.key);
+				}
+				setEntries(current => current.map(each => each.key === entry.key ? { ...each, exiting: false } : each));
+			}} />)}
+	</div>;
 }
 
 const sections = [
@@ -403,15 +597,16 @@ function MissionControl({ live, snapshot, settings, showChat, send }: {
 				<section key={source} className={styles.section} data-section={source}
 					data-empty={rows[source].length ? undefined : ""}>
 					<h3 className={styles.label}>{heading}{stale(source) && <small>{stale(source)}</small>}</h3>
-					{rows[source].length ? <div className={styles.cards}>{rows[source].map((row, index) => {
-						const key = String(row.item_id ?? row.id ?? row.url ?? index);
-						switch (source) {
-							case "flights": return <Flight key={key} row={row} />;
-							case "prs": return <PullRequest key={key} row={row} />;
-							case "mailbox": return <Mail key={key} row={row} send={send} />;
-							case "work": return <Work key={key} row={row} />;
-						}
-					})}</div> : <p>{snapshot.snapshot_at ? empty : "Waiting for Rook's first update."}</p>}
+					{source === "mailbox"
+						? <MailboxFeed rows={rows.mailbox} snapshotAt={snapshot.snapshot_at} empty={empty} send={send} />
+						: rows[source].length ? <div className={styles.cards}>{rows[source].map((row, index) => {
+							const key = String(row.item_id ?? row.id ?? row.url ?? index);
+							switch (source) {
+								case "flights": return <Flight key={key} row={row} />;
+								case "prs": return <PullRequest key={key} row={row} />;
+								case "work": return <Work key={key} row={row} />;
+							}
+						})}</div> : <p>{snapshot.snapshot_at ? empty : "Waiting for Rook's first update."}</p>}
 				</section>)}
 		</div>
 	</section>;

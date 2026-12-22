@@ -116,6 +116,7 @@ const INLINE = new RegExp([
 	/\*(?=[^\s*])(?<italic>[\s\S]*?[^\s*])\*(?!\*)/,
 	/(?<!\w)_(?=[^\s_])(?<emphasis>[\s\S]*?[^\s_])_(?!\w)/,
 	/(?<url>https?:\/\/[^\s<>]*[^\s<>.,;:!?)'"\]*_`])/,
+	/(?<fileUrl>file:\/\/[^\s<>)\]"'`,]+)/,
 ].map(part => part.source).join("|"), "g");
 
 /** The address, only when it opens a web page. Any other scheme, such as javascript:, is never a link. */
@@ -123,11 +124,20 @@ export function webAddress(href: string) {
 	return /^https?:\/\//i.test(href) && URL.canParse(href) ? href : undefined;
 }
 
+/** Short basename label for a local file:// URI so raw paths never spill across cards. */
+function fileLabel(target: string, label?: string): string | undefined {
+	if (!/^file:\/\//i.test(target)) return undefined;
+	const cleanLabel = label?.trim();
+	if (cleanLabel && !/^file:\/\//i.test(cleanLabel)) return cleanLabel;
+	const stripped = target.replace(/^file:\/\//i, "").replace(/[?#].*$/, "").replace(/\/+$/, "");
+	return stripped.split("/").pop() || stripped;
+}
+
 function inline(text: string): ReactNode[] {
 	const nodes: ReactNode[] = [];
 	let from = 0;
 	for (const match of text.matchAll(INLINE)) {
-		const { escaped, code, label, href, bold, strong, italic, emphasis, url } = match.groups!;
+		const { escaped, code, label, href, bold, strong, italic, emphasis, url, fileUrl } = match.groups!;
 		const key = match.index;
 		if (key > from) nodes.push(text.slice(from, key));
 		from = key + match[0].length;
@@ -136,12 +146,14 @@ function inline(text: string): ReactNode[] {
 		else if (bold ?? strong) nodes.push(<strong key={key}>{inline((bold ?? strong)!)}</strong>);
 		else if (italic ?? emphasis) nodes.push(<em key={key}>{inline((italic ?? emphasis)!)}</em>);
 		else {
-			const target = (url ?? href)!;
+			const target = (url ?? fileUrl ?? href)!;
 			const address = webAddress(target);
+			const local = fileLabel(target, label);
 			if (address) nodes.push(<a key={key} href={address} rel="noopener noreferrer" target="_blank">
 				{label ? inline(label) : target}
 			</a>);
-			// A file path cannot open from this page. Keep both the words and the path readable.
+			else if (local) nodes.push(<code key={key}>{local}</code>);
+			// A non-web target cannot open from this page. Keep both the words and the target readable.
 			else nodes.push(<span key={key}>{label && label !== target ? <>{inline(label)} </> : null}<code>{target}</code></span>);
 		}
 	}

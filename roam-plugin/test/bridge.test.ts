@@ -258,20 +258,62 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			await browser.wait(`!document.querySelector("${settings}")`);
 			assert.equal((await call("health")).connected, false);
 
+			const nowSec = Math.floor(Date.now() / 1000);
 			await call("snapshot", {
 				flights: [], roster: [], prs: [], snapshot_at: Date.now(), freshness: { work: "stale" },
 				work: [{ id: "w1", project: "site", wish: "Ship the page", state: "running", news: "The **build** passed.", try: "pnpm dev" }],
-				mailbox: [{ item_id: "m1", revision: 1, kind: "decision", title: "Pick a colour", detail: { first_choice: "gold" } }],
+				mailbox: [
+					{
+						item_id: "m1", revision: 1, kind: "update", project: "rook", machine: "desktop",
+						title: "Older build report [id 1402]", created: nowSec - 600, updated: nowSec - 600,
+						detail: [
+							"### What changed",
+							"- Updated **scroll** in [web.tsx](file:///tmp/workspace/roam-plugin/web.tsx).",
+							"",
+							"Tell the owner what was done and what they have to decide, if anything. Do not act on it as new work.",
+						].join("\n"),
+					},
+					{
+						item_id: "m2", revision: 2, kind: "decision", project: "site",
+						title: "Pick a colour", created: nowSec - 60, updated: nowSec - 60,
+						detail: { first_choice: "gold" },
+					},
+				],
 			});
 			const lists = "[data-pane=mission]";
 			await browser.wait(has(lists, "Pick a colour"));
 			const items = await browser.text(lists);
-			assert.match(items, /No agents are working[\s\S]*No unmerged PRs managed by Rook right now\.[\s\S]*decision[\s\S]*Pick a colour[\s\S]*first choice gold[\s\S]*Dismiss[\s\S]*Snooze 1h/);
+			assert.match(items, /No agents are working[\s\S]*No unmerged PRs managed by Rook right now\.[\s\S]*decision[\s\S]*Pick a colour[\s\S]*Dismiss[\s\S]*Snooze 1h[\s\S]*Older build report/);
 			assert.match(items, /stale[\s\S]*site[\s\S]*running[\s\S]*Ship the page[\s\S]*The build passed\.[\s\S]*pnpm dev/);
-			assert.doesNotMatch(items, /[{}]|\*\*|first_choice/);
+			assert.doesNotMatch(items, /[{}]|\*\*|###|file:\/\/\/|\[id 1402\]|first_choice/);
+			// Vertical feed order: newest item (m2) sits directly above older item (m1), full-width.
+			const topMail = await browser.box("[data-mail-card]:nth-of-type(1)");
+			const firstSlot = await browser.box("[data-mailbox-feed] > div:nth-child(1)");
+			const secondSlot = await browser.box("[data-mailbox-feed] > div:nth-child(2)");
+			assert.ok(firstSlot.y < secondSlot.y && Math.abs(firstSlot.x - secondSlot.x) < 2);
+			assert.ok(topMail.width > 180);
+			// Click-to-expand renders Markdown cleanly with basename file chips and strips watcher boilerplate.
+			assert.equal(await browser.evaluate("document.querySelector('[data-mail-detail]')"), null);
+			await browser.click("[data-mailbox-feed] > div:nth-child(2) [data-mail-trigger]");
+			await browser.wait("document.querySelector('[data-mail-detail]')");
+			const detailText = await browser.text("[data-mail-detail]");
+			assert.match(detailText, /What changed[\s\S]*Updated scroll in web\.tsx/);
+			assert.doesNotMatch(detailText, /###|\*\*|file:\/\/\/|Do not act on it as new work|Tell the owner/);
+			assert.equal(await browser.text("[data-mail-detail] strong"), "scroll");
+			assert.equal(await browser.text("[data-mail-detail] code"), "web.tsx");
+			// Expand first card to verify structured object detail renders cleanly too.
+			await browser.click("[data-mailbox-feed] > div:nth-child(1) [data-mail-trigger]");
+			await browser.wait(has("[data-mailbox-feed] > div:nth-child(1) [data-mail-detail]", "first choice gold"));
+			// Clicking Dismiss triggers smooth fade-out and emits mailbox_action without toggling drawer.
+			await browser.click("[data-mailbox-feed] > div:nth-child(1) [data-mail-actions] button:first-of-type");
+			await browser.wait("document.querySelectorAll('[data-mail-card]').length === 1");
+			const dismissedEvents = (await call("events?after_seq=7")).events;
+			assert.equal(dismissedEvents.at(-1)?.kind, "mailbox_action");
+			assert.equal(dismissedEvents.at(-1)?.payload?.item_id, "m2");
+			await call("events/ack", { ack_seq: dismissedEvents.at(-1).seq });
 			await browser.click(tile(4));
 			await browser.wait("!" + has(lists, "Ship the page"));
-			assert.match(await browser.text(lists), /Pick a colour/);
+			assert.match(await browser.text(lists), /Older build report/);
 
 			const last = "[role=log] article:last-of-type";
 			const count = (selector: string) =>
