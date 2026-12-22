@@ -235,7 +235,7 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			// Archiving a PR fades it out, updates the PRs metric count, persists, and can be unarchived cleanly.
 			assert.match(await browser.text(tile(3)), /^4\b/);
 			await browser.click(`${pull42} [data-pr-archive]`);
-			await browser.wait("document.querySelectorAll('[data-pr-feed] > div[class] [data-pull-request]').length === 3");
+			await browser.wait("document.querySelectorAll('[data-pr-feed] [data-pull-request]:not([data-archived])').length === 3");
 			assert.match(await browser.text(tile(3)), /^3\b/);
 			assert.match(await browser.text("[data-pr-archived-toggle]"), /Show archived \(1\)/);
 			await browser.click("[data-pr-archived-toggle]");
