@@ -25,6 +25,10 @@ export const Live = obj({
 	card: union([Fields, nul()]), connected: bool(), last_seen_at: int(), busy_mode: str(),
 });
 export type Live = Static<typeof Live>;
+export type MissionPr = Static<typeof Fields> & {
+	created_at?: string;
+	updated_at?: string;
+};
 export const Mission = obj({
 	flights: arr(Fields), work: arr(Fields), mailbox: arr(Fields), roster: arr(Fields),
 	prs: opt(arr(Fields)),

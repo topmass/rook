@@ -43,6 +43,7 @@ query {
         title
         url
         isDraft
+        createdAt
         updatedAt
         headRefName
         mergeable
@@ -331,6 +332,7 @@ def parse_pull_requests(payload, now, author=None):
         raw_ci = (rollup.get("state") or "").upper()
         ci = CI_STATES.get(raw_ci, "none")
         is_draft = bool(node.get("isDraft"))
+        created_at = node.get("createdAt") or ""
         updated_at = node.get("updatedAt") or ""
         mergeable = (node.get("mergeable") or "").upper() or None
         has_conflict = mergeable == "CONFLICTING"
@@ -359,6 +361,7 @@ def parse_pull_requests(payload, now, author=None):
             "upstream_feedback": upstream_feedback,
             "waiting_on_upstream": waiting_on_upstream,
             "head_ref": node.get("headRefName") or "",
+            "created_at": created_at,
             "updated_at": updated_at,
             "age": updated_age(updated_at, now),
             "thread": None,
@@ -863,6 +866,7 @@ def tracked_pull_requests(
             "ci": pr["ci"],
             "review_decision": pr.get("review_decision"),
             "has_conflict": pr.get("has_conflict", False),
+            "created_at": pr.get("created_at") or "",
             "updated_at": pr.get("updated_at") or "",
             "age": pr.get("age") or "",
             "thread": meta["thread"],
@@ -1535,6 +1539,7 @@ def check():
         assert all_text.index("Ready PRs (4):") < all_text.index("Waiting on upstream maintainers (3):")
 
         # tracked_pull_requests exposes ONLY open PRs linked to Rook's T3/Herdr threads or work entries.
+        created = "2026-11-21T09:15:00Z"
         recent = "2026-11-28T11:30:00Z"
 
         def fake_tracked_gh(argv, timeout):
@@ -1543,25 +1548,29 @@ def check():
             return 0, json.dumps({
                 "data": {"search": {"nodes": [
                     {"number": 10, "title": "T3 linked PR", "url": "https://github.com/org/rook/pull/10",
-                     "isDraft": False, "updatedAt": recent, "headRefName": "feat/t3-link", "mergeable": "MERGEABLE",
+                     "isDraft": False, "createdAt": created, "updatedAt": recent, "headRefName": "feat/t3-link",
+                     "mergeable": "MERGEABLE",
                      "reviewDecision": None, "author": {"login": "octocat"},
                      "repository": {"nameWithOwner": "org/rook", "viewerPermission": "ADMIN"},
                      "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]},
                      "reviews": {"nodes": []}, "comments": {"nodes": []}},
                     {"number": 11, "title": "Herdr branch PR", "url": "https://github.com/org/app/pull/11",
-                     "isDraft": True, "updatedAt": recent, "headRefName": "herdr/fix-ui", "mergeable": "MERGEABLE",
+                     "isDraft": True, "createdAt": created, "updatedAt": recent, "headRefName": "herdr/fix-ui",
+                     "mergeable": "MERGEABLE",
                      "reviewDecision": None, "author": {"login": "octocat"},
                      "repository": {"nameWithOwner": "org/app", "viewerPermission": "ADMIN"},
                      "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]},
                      "reviews": {"nodes": []}, "comments": {"nodes": []}},
                     {"number": 12, "title": "Work note PR", "url": "https://github.com/org/tool/pull/12",
-                     "isDraft": False, "updatedAt": recent, "headRefName": "fix/tool", "mergeable": "MERGEABLE",
+                     "isDraft": False, "createdAt": created, "updatedAt": recent, "headRefName": "fix/tool",
+                     "mergeable": "MERGEABLE",
                      "reviewDecision": None, "author": {"login": "octocat"},
                      "repository": {"nameWithOwner": "org/tool", "viewerPermission": "ADMIN"},
                      "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
                      "reviews": {"nodes": []}, "comments": {"nodes": []}},
                     {"number": 99, "title": "Unrelated manual PR", "url": "https://github.com/other/repo/pull/99",
-                     "isDraft": False, "updatedAt": recent, "headRefName": "manual-branch", "mergeable": "MERGEABLE",
+                     "isDraft": False, "createdAt": created, "updatedAt": recent, "headRefName": "manual-branch",
+                     "mergeable": "MERGEABLE",
                      "reviewDecision": None, "author": {"login": "octocat"},
                      "repository": {"nameWithOwner": "other/repo", "viewerPermission": "ADMIN"},
                      "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]},
@@ -1588,8 +1597,9 @@ def check():
         assert tr_err is None and {p["number"] for p in tracked} == {10, 11, 12}, tracked
         by_num = {p["number"]: p for p in tracked}
         assert by_num[10]["thread"] == "Rook Tech" and by_num[10]["project"] == "rook" and by_num[10]["ci"] == "passing"
+        assert by_num[10]["created_at"] == created and by_num[10]["updated_at"] == recent
         assert by_num[11]["orchestrator"] == "herdr" and by_num[11]["branch"] == "herdr/fix-ui" and by_num[11]["draft"]
-        assert by_num[12]["work_id"] == 5 and by_num[12]["ci"] == "failing"
+        assert by_num[12]["work_id"] == 5 and by_num[12]["ci"] == "failing" and by_num[12]["created_at"] == created
 
     print("Agent inbox: all checks passed.")
 

@@ -143,7 +143,8 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			{ repo: "org/rook", number: 11, title: "Draft theme tweak", url: "https://github.com/org/rook/pull/11",
 				branch: "draft/theme", state: "draft", ci: "pending", project: "rook" },
 			{ repo: "org/rook", number: 42, title: "Fix chat", url: "https://github.com/org/rook/pull/42",
-				branch: "fix/chat", state: "ready", ci: "passing", thread: "Rook Tech", project: "rook" },
+				branch: "fix/chat", state: "ready", ci: "passing", thread: "Rook Tech", project: "rook",
+				created_at: "2026-11-21T09:15:00Z", updated_at: "2026-11-28T11:30:00Z" },
 			{ repo: "org/rook", number: 15, title: "Audit release", url: "https://github.com/org/rook/pull/15",
 				branch: "audit/release", state: "open", ci: "failing", has_conflict: true,
 				thread: "From Rook: Neon Reviewer long multi-line handoff summary that would otherwise stretch the active pull request card vertically across many lines in Mission Control" },
@@ -155,6 +156,8 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 	await until(console.mission, value => value.flights.length === 2 && (value.prs?.length ?? 0) === 4,
 		within("new flights and prs", context));
 	assert.equal(console.mission.value.prs?.[1]?.number, 42);
+	assert.equal(console.mission.value.prs?.[1]?.created_at, "2026-11-21T09:15:00Z");
+	assert.equal(console.mission.value.prs?.[1]?.updated_at, "2026-11-28T11:30:00Z");
 	assert.deepEqual(console.mission.value.focused_target, target);
 	await console.send({ kind: "chat_send", payload: { text: "Hello" } }, context);
 	await console.send({ kind: "chat_stop", payload: {} }, context);
