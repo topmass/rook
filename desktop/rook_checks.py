@@ -40,7 +40,68 @@ def check_steps():
         "find", "find", "find", "Bash"]
     assert [bash_activity(f"/usr/bin/python desktop/relay.py clip {t}") for t in (
         "\"/wf way Un'Goro Crater 45.2 60.1\"", "/way 45 60", "/wf wayfarer", "hello")] == [
-        "waypoint", "waypoint", "Bash", "Bash"]
+        "waypoint", "waypoint", "clipboard", "clipboard"]
+    # The daily commands name their own forms, through every wrapper, a cd, a variable, and the shell that runs them.
+    for command, key in (
+            ("ssh oak uptime", "remote"), ("timeout 15 ssh oak uptime", "remote"),
+            ("timeout -k 5 -s TERM 15s scp a oak:", "remote"), ("timeout --signal=TERM 2m rsync a b", "remote"),
+            ("cd /x && FOO=1 timeout 15 tailscale status", "remote"), ("setsid -f xdg-open https://example.com", "WebFetch"),
+            ("nice -n 10 ionice -c 3 make", "build"), ("nice -10 cargo build", "build"),
+            ("scripts/capped cargo test", "build"), ("scripts/capped scripts/release-checks watch", "build"),
+            ("sh scripts/release-checks", "build"), ("python3 -m pytest x", "build"), ("uv run x.py", "build"),
+            ("sudo -u oak env -u A /usr/bin/pnpm i", "build"), ("curl -s example.com", "WebFetch"),
+            ("wl-copy hello", "clipboard"), ("pbpaste", "clipboard"), ("wpctl get-volume x", "settings"),
+            ("/usr/bin/python3 -I /x/desktop/recall.py search tea", "recall"), ("/x/bin/remember 'a fact'", "note"),
+            ("forget x", "forget"), ("python t3_threads.py", "threads"), ("t3 thread list", "threads"),
+            ("timeout 9 ffmpeg -i a b", "media"), ("nohup git fetch", "git"), ("sudo systemctl restart x", "service"),
+            # Nothing to name: inline code, a wrapper alone, a word inside another program's text, a broken quote.
+            ("bash -c 'git status'", "Bash"), ("python3 -c 'import ssh'", "Bash"), ("timeout 15", "Bash"),
+            ("timeout", "Bash"), ("echo ssh oak", "Bash"), ("ssh 'oak", "Bash"), ("", "Bash"), (None, "Bash"),
+            ("ssh-keygen -l", "Bash"), ("bash", "Bash"), ("sudo -u", "Bash")):
+        assert bash_activity(command) == key, (command, bash_activity(command))
+    for words, key in (
+            ("mailbox list", "mailbox"), ("inbox", "mailbox"), ("tell hi", "mailbox"), ("work add x", "work"),
+            ("set voice x", "settings"), ("get", "settings"), ("models", "settings"), ("voices", "settings"),
+            ("realtime status", "settings"), ("status", "settings"), ("refresh", "settings"), ("plugin list", "settings"),
+            ("headset status", "settings"), ("dark on --for 30m", "dark"), ("dark off", "dark"), ("show a.png", "present"),
+            ("timer set 5m tea", "timer"), ("handoff x", "handoff"), ("watch t-1", "threads"), ("watching", "threads"),
+            ("threads", "threads"), ("media pause", "media"), ("wow-data gear", "find_upgrades"),
+            ("wow-data quests", "find_quest"), ("wow-data flights", "find_item"), ("wow-data", "find_item"),
+            ("clip '/way 1 2'", "waypoint"), ("why t-1", "Bash"), ("", "Bash")):
+        for start in ("desktop/relay.py", "/usr/bin/python3 /x/desktop/relay.py", "timeout 15 python desktop/relay.py"):
+            assert bash_activity(f"{start} {words}") == key, (start, words, bash_activity(f"{start} {words}"))
+    assert [bash_activity(c, True) for c in ("sleep 9", "timeout 15 ssh oak", "")] == ["background", "remote", "background"]
+    # A file tool names a skill or a memory note by its path, and itself for any other file.
+    for path, read, write in (
+            ("/home/x/.claude/skills/tea/SKILL.md", "Skill", "Skill"), ("/x/skills/tea/notes.md", "Skill", "Skill"),
+            ("C:\\x\\skills\\tea\\a.md", "Skill", "Skill"), ("SKILL.md", "Skill", "Skill"),
+            ("/x/.agent-memory/tea.md", "recall", "note"), ("/x/memory/tea.md", "recall", "note"),
+            ("/x/MEMORY.md", "recall", "note"), ("/x/desktop/memory.py", None, None), ("/x/skills.md", None, None),
+            ("", None, None), (None, None, None)):
+        assert [file_activity(t, path) for t in ("Read", "NotebookRead")] == [read or "Read", read or "NotebookRead"], path
+        assert [file_activity(t, path) for t in ("Edit", "MultiEdit", "Write", "NotebookEdit")] == [
+            write or t for t in ("Edit", "MultiEdit", "Write", "NotebookEdit")], path
+
+    # The phone and the companion stage name the same work.
+    def said(name, **args):
+        return session.tool_activity(name, args, lambda thread: None)
+    assert said("Read", file_path="/x/skills/tea/SKILL.md") == ("read skill", "SKILL.md")
+    assert said("Read", file_path="/x/.agent-memory/tea.md") == ("read memory", "tea.md")
+    assert said("Read", file_path="/x/tea.md") == ("read file", "tea.md") and said("Read") == ("read file", None)
+    assert said("Edit", file_path="/x/skills/tea/SKILL.md") == ("edit file", "SKILL.md")
+    for command, key in (
+            ("timeout 15 ssh oak uptime", "remote"), ("cd /x && scripts/capped cargo test", "build"), ("echo ssh oak", "run"),
+            ("python3 desktop/recall.py search tea", "read memory"), ("/x/bin/remember tea", "edit memory"),
+            ("desktop/relay.py inbox", "read mailbox"), ("desktop/relay.py set voice x", "settings"),
+            ("desktop/relay.py dark on", "dark"), ("desktop/relay.py show a.png", "show"),
+            ("desktop/relay.py clip hello", "clipboard"), ("desktop/relay.py clip '/way 45 60'", "waypoint"),
+            ("desktop/relay.py clip \"/wf way Un'Goro Crater 45.2 60.1\"", "waypoint"),
+            ("desktop/relay.py wow-data gear", "game"), ("desktop/relay.py timer set 5m tea", "timer")):
+        assert said("Bash", command=command) == (key, command), (command, said("Bash", command=command))
+    assert [said(key)[0] for key in ("mailbox", "work", "present", "recall", "waypoint")] == [
+        "read mailbox", "edit work", "show", "read memory", "waypoint"]
+    assert {*session.BUILT_INS.values(), *session.COMMAND_KEYS.values(),
+            *(key for _, key in session.RELAY_KEYS)} <= session.ACTIVITY.keys()
     # A slide mark is cut at its real end, past nested braces and a } in a JSON string, and never reaches any text.
     slide = '{slide A {b} "c [{"id":"a","type":"rectangle","label":"x}]{y"},{"type":"arrow","label":"}"}]}'
     assert unmarked(f"{slide} One. {slide}\n\nTwo.") == "One. \n\nTwo." == undiagrammed(f"{slide} One. {slide}\n\nTwo.")
@@ -4046,6 +4107,20 @@ def check_agent():
                          "launch": False, "flight": f"{local_m}/t2"}]}, (
                         acts, shown[6:])
                     assert len(shown) == 7
+                    # A file tool's form follows its path. A read waits for the path, so the wrong form never flashes.
+                    # An edit shows as it starts and again only when its path names another form.
+                    def file_call(name, path):
+                        block = {"type": "tool_use", "id": f"{name}{path}", "name": name}
+                        return ({"type": "stream_event", "event": {"type": "content_block_start", "content_block": block}},
+                                {"type": "assistant", "message": {"content": [{**block, "input": {"file_path": path}}]}})
+                    for name, path, want in (("Read", "/x/skills/tea/SKILL.md", ["Skill"]),
+                                             ("Read", "/x/memory/tea.md", ["recall"]), ("Read", "/x/tea.md", ["Read"]),
+                                             ("Write", "/x/tea.md", ["Write"]),
+                                             ("Edit", "/x/memory/tea.md", ["Edit", "note"])):
+                        acts.clear()
+                        c.harness.read = stream_of(*file_call(name, path))
+                        await c.read_stream()
+                        assert acts == want and len(shown) == 7, (name, path, acts)
                     # No overlay, such as --no-overlay or the Mac: nothing is sent, and nothing fails.
                     c.overlay, c.latest_turn, c.pending_turns = None, "turn-3", {"turn-3"}
                     c.harness.read = stream_of({"type": "assistant", "message": {"content": [send_call("h1", "t2")]}},
@@ -22833,21 +22908,23 @@ def check_desktop():
                         assert agy_harness.decide("Bash", {"command": cmd}, ()) == "ask", f"agy policy ask: {cmd} ({state})"
                     agy_harness.PERMISSIONS = "full"
 
-                    # 7d. Activity labels: hyprctl, grim, and hyprshot are core; omarchy* is the plugin's. Before
-                    #     any activation in this process, the label reads nothing from disk and stays Bash.
+                    # 7d. Activity labels: hyprctl, grim, hyprshot, omarchy-launch-browser, and omarchy-theme-set
+                    #     are core; any other omarchy* is the plugin's. Before any activation in this process, the
+                    #     plugin's label reads nothing from disk and stays Bash.
                     if on:
                         plugin_loader.reset_cache()
-                        assert bash_activity("omarchy-launch-browser") == "Bash" and plugin_loader._CACHE is None
+                        assert bash_activity("omarchy-cmd-terminal-cwd") == "Bash" and plugin_loader._CACHE is None
                         plugin_loader.activation()
                     plugin_label = "windows" if on else "Bash"
                     for cmd, expected in (
                         ("hyprctl activewindow -j", "windows"),
                         ("grim -t jpeg -", "screenshot"),
                         ("hyprshot -m region", "screenshot"),
-                        ("omarchy-launch-browser https://example.com", plugin_label),
+                        ("omarchy-launch-browser https://example.com", "WebFetch"),
                         ("omarchy-cmd-terminal-cwd", plugin_label),
                         ("omarchy font current", plugin_label),
-                        ("FOO=1 /usr/bin/omarchy-theme-set dark", plugin_label),
+                        ("FOO=1 /usr/bin/omarchy-theme-set dark", "settings"),
+                        ("FOO=1 /usr/bin/omarchy-font-set x", plugin_label),
                         ("cd /tmp && grim out.png", "screenshot"),
                         ("sudo hyprctl monitors -j", "windows"),
                     ):

@@ -884,12 +884,52 @@ def delivery(kind, urgent=False, stale=False, dark=False, hold=False, away=False
 
 
 # The overlay's form for a Bash command, by the program it starts. Only the key reaches the overlay, never the command.
-BASH_PROGRAMS = {"yt-dlp": "media", "ffmpeg": "media", "ffprobe": "media", "git": "git", "gh": "git",
-                 "hyprctl": "windows", "systemctl": "service", "journalctl": "service", "grim": "screenshot",
-                 "hyprshot": "screenshot", "t3": "threads"}
-BASH_PROGRAMS.update(dict.fromkeys(("find", "fd", "rg", "grep", "locate", "plocate"), "find"))
-RELAY_COMMANDS = {"timer": "timer", "handoff": "handoff", "watch": "threads", "watching": "threads", "inbox": "threads",
-                  "threads": "threads", "media": "media"}
+BASH_PROGRAMS = {program: key for key, programs in {
+    "media": ("yt-dlp", "ffmpeg", "ffprobe"),
+    "git": ("git", "gh"),
+    "windows": ("hyprctl",),
+    "service": ("systemctl", "journalctl"),
+    "screenshot": ("grim", "hyprshot"),
+    "threads": ("t3", "t3_threads.py"),
+    "find": ("find", "fd", "rg", "grep", "locate", "plocate"),
+    "remote": ("ssh", "scp", "rsync", "tailscale"),
+    "build": ("cargo", "pytest", "npm", "pnpm", "yarn", "uv", "make", "cmake", "go", "rustc", "ninja", "release-checks"),
+    "WebFetch": ("curl", "wget", "http", "xdg-open", "omarchy-launch-browser"),
+    "clipboard": ("wl-copy", "wl-paste", "xclip", "xsel", "pbcopy", "pbpaste"),
+    "settings": ("wpctl", "pactl", "playerctl", "omarchy-theme-set"),
+    "recall": ("recall.py",),
+    "note": ("remember",),
+    "forget": ("forget",),
+}.items() for program in programs}
+RELAY_COMMANDS = {command: key for key, commands in {
+    "timer": ("timer",),
+    "handoff": ("handoff",),
+    "threads": ("watch", "watching", "threads"),
+    "media": ("media",),
+    "mailbox": ("mailbox", "inbox", "tell"),
+    "work": ("work",),
+    "settings": ("set", "get", "models", "voices", "realtime", "status", "refresh", "plugin", "headset"),
+    "dark": ("dark",),
+    "present": ("show",),
+    "clipboard": ("clip",),
+}.items() for command in commands}
+WOW_DATA = {"gear": "find_upgrades", "quests": "find_quest"}  # Any other relay.py wow-data lookup finds an item.
+# Programs that only start another one, each with its flags that take the next word as their value.
+BASH_WRAPPERS = {"sudo": ("-u", "-g"), "env": ("-u", "-C"), "time": ("-f", "-o"), "nohup": (), "setsid": (),
+                 "nice": ("-n", "--adjustment"), "ionice": ("-c", "-n", "--class", "--classdata"),
+                 "timeout": ("-k", "-s", "--kill-after", "--signal"), "capped": ()}
+READ_TOOLS = ("Read", "NotebookRead")
+FILE_TOOLS = (*READ_TOOLS, "Edit", "MultiEdit", "Write", "NotebookEdit")
+
+
+def file_activity(tool_name, path):
+    """Name a file tool's activity for the overlay from the file it opens: a skill, a memory note, or the tool itself."""
+    parts = path.replace("\\", "/").split("/") if isinstance(path, str) else [""]
+    if "skills" in parts[:-1] or parts[-1] == "SKILL.md":
+        return "Skill"
+    if {"memory", ".agent-memory"} & set(parts[:-1]) or parts[-1] == "MEMORY.md":
+        return "recall" if tool_name in READ_TOOLS else "note"
+    return tool_name
 
 
 def _plugin_bash_activity(program):
@@ -902,33 +942,50 @@ def _plugin_bash_activity(program):
         return None
 
 
+def relay_activity(words):
+    """The activity of a relay.py command from its words, or None for a command with no form of its own."""
+    command, *rest = words or [""]
+    if command == "clip" and re.match(r"/(wf )?way\b", " ".join(rest[:2])):
+        return "waypoint"  # A WoW waypoint, copied for the game's chat.
+    if command == "wow-data":
+        return WOW_DATA.get(rest[0] if rest else "", "find_item")
+    return RELAY_COMMANDS.get(command)
+
+
 def bash_activity(command, background=False):
-    """Name a Bash command's activity for the overlay from its first program. A leading cd, sudo, env, or
-    variable is skipped, and for relay.py the subcommand decides. Anything else is "Bash", the prompt form,
-    or "background" when the command runs in the background."""
+    """Name a Bash command's activity for the overlay from its first program. A leading cd, variable, or wrapper such
+    as sudo or timeout is skipped, a script counts as the program of the shell or Python that runs it, and for relay.py
+    the subcommand decides. Anything else is "Bash", the prompt form, or "background" when the command runs in the
+    background."""
     lexer = shlex.shlex(command if isinstance(command, str) else "", posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:
         words = list(lexer)
     except ValueError:
         words = []
-    skip = False
-    for at, word in enumerate(words):
+    at, skip = 0, False
+    while at < len(words):
+        word, program = words[at], os.path.basename(words[at])
+        at += 1
         if word in ("&&", "||", ";", "|", "&", "(", ")"):
             skip = False
-        elif skip or word in ("sudo", "env", "time", "nohup") or re.fullmatch(r"[A-Za-z_]\w*=.*", word):
+        elif skip or re.fullmatch(r"[A-Za-z_]\w*=.*", word):
             continue
         elif word == "cd":
             skip = True
+        elif program in BASH_WRAPPERS:
+            while at < len(words) and words[at].startswith("-"):
+                at += 2 if words[at] in BASH_WRAPPERS[program] else 1
+            at += program == "timeout"  # Its duration.
         else:
-            program = os.path.basename(word)
-            script = os.path.basename(words[at + 1]) if program.startswith("python") and at + 1 < len(words) else ""
-            key = (RELAY_COMMANDS.get(words[at + 2] if at + 2 < len(words) else "") if script == "relay.py"
-                   else "threads" if script == "t3_threads.py"
+            if program.startswith("python") or program in ("bash", "sh"):
+                while at < len(words) and words[at].startswith("-") and words[at] != "-c":
+                    at += 1
+                if at < len(words) and words[at] != "-c":  # Inline code names no program.
+                    program = os.path.basename(words[at])
+                    at += 1
+            key = (relay_activity(words[at:]) if program == "relay.py"
                    else BASH_PROGRAMS.get(program) or _plugin_bash_activity(program))
-            if script == "relay.py" and words[at + 2:at + 3] == ["clip"] and re.match(
-                    r"/(wf )?way\b", " ".join(words[at + 3:at + 5])):
-                key = "waypoint"  # A WoW waypoint, copied for the game's chat.
             return key or ("background" if background else "Bash")
     return "background" if background else "Bash"
 
@@ -6616,11 +6673,12 @@ class Companion:
                             if (self.phone and self.phone.subscribers and not self.warming
                                     and self.latest_turn in self.pending_turns):
                                 self.phone.draft(self.latest_turn, "", force=True)
-                        # A Bash call waits for its command, and a pending request for its action, in the assistant
-                        # message, to choose its form.
+                        # A Bash call waits for its command, a read for its path, and a pending request for its
+                        # action, in the assistant message, to choose its form. An edit shows at once, since its text
+                        # can take long to arrive.
                         tool_short = block.get("name", "").split("__")[-1] if block.get("type") == "tool_use" else ""
                         if (block.get("type") == "tool_use"
-                                and block.get("name") not in ("ToolSearch", "Bash", "mcp__t3__t3_pending_request")
+                                and block.get("name") not in ("ToolSearch", "Bash", "mcp__t3__t3_pending_request", *READ_TOOLS)
                                 and not (tool_short in ("draft_slide", "show_slide") and self.voice_texts)
                                 and not self.warming and self.latest_turn in self.pending_turns
                                 and self.capture_finished.is_set()):
@@ -6667,13 +6725,17 @@ class Companion:
                         if block.get("type") == "tool_use":
                             self.phone.tool(self.latest_turn, block.get("name") or "", block.get("input"))
                 for block in message["message"]["content"]:
-                    if (not audit and block.get("type") == "tool_use" and block.get("name") in ("Bash", "mcp__t3__t3_pending_request")
+                    if (not audit and block.get("type") == "tool_use" and block.get("name") in ("Bash", "mcp__t3__t3_pending_request", *FILE_TOOLS)
                             and message.get("parent_tool_use_id") is None and not self.warming
                             and self.latest_turn in self.pending_turns and self.capture_finished.is_set()):
                         args = block.get("input") or {}
                         if block["name"] == "Bash":
                             self.show(None, activity=bash_activity(args.get("command"),
                                                                    args.get("run_in_background") is True))
+                        elif (name := block["name"]) in FILE_TOOLS:
+                            activity = file_activity(name, args.get("file_path") or args.get("notebook_path"))
+                            if name in READ_TOOLS or activity != name:  # A plain edit shows already.
+                                self.show(None, activity=activity)
                         else:  # An answer to a thread's question is a send to it; listing or reading them only reads.
                             self.show(None, activity="t3_pending_request" if args.get("action") == "respond"
                                       else "t3_thread_read")
@@ -8202,7 +8264,10 @@ class Companion:
                 activity = bash_activity(args.get("command"), args.get("run_in_background") is True)
             elif name == "mcp__t3__t3_pending_request" and args.get("action") != "respond":
                 activity = "t3_thread_read"
-            elif name.startswith("mcp__") and not name.startswith(("mcp__t3__", "mcp__wow__")):
+            elif name in FILE_TOOLS:
+                activity = file_activity(name, args.get("file_path") or args.get("notebook_path"))
+            elif name.startswith("mcp__") and not name.startswith(("mcp__t3__", "mcp__wow__", "mcp__pcexpress__",
+                                                                   "mcp__render__")):
                 activity = "tool"
             self.show("thinking", quiet=False, activity=activity, replay=True)
 

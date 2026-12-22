@@ -1,46 +1,65 @@
-Bash prompt2_c
+Bash prompt2_c bash_v2
 Edit writing2_b
-Glob prism3
-Grep prism3
+Glob search_cw
+Grep search_cw
 NotebookEdit writing2_b
 Read read7_a read7_b
 Skill cog2_a
 WebFetch globe3_a globe3_c
 WebSearch globe3_a globe3_c
 Write writing2_a
+add_to_cart coins2_a coins2_c
 background spinner2_b spinner2_c
-find prism3
+build build_v2
+clipboard message_v2
+dark power2_a
+draft_slide film2_b film3_c
+find search_cw
 find_item chest2_a
 find_npc figure2_a
 find_object pickaxe3_e
 find_price coins2_a coins2_c
 find_quest exclaim2_a
 find_upgrades sword3_a
-forget book2_a
+forget memory_v2
+get_product_details coins2_a coins2_c
 git git4_d
 handoff send_genesis
+mailbox message_v2
 media film2_b film3_c
-note book2_a
+note memory_v2
 orchestrator_capabilities overlook3_b overlook3_d
-recall book2_a
+present film2_b film3_c
+recall memory_v2
+remote remote_v2
+remove_from_cart coins2_a coins2_c
 screenshot eye2_c
+search_past_orders coins2_a coins2_c
+search_products coins2_a coins2_c
 service power2_a
+settings power2_a
+shopping coins2_a coins2_c
+show_slide film2_b film3_c
 t3_environment_links overlook3_b overlook3_d
 t3_environment_read overlook3_b overlook3_d
+t3_mcp_servers_read overlook3_b overlook3_d
 t3_pending_request send_genesis
 t3_project_clone overlook3_b overlook3_d
 t3_project_create overlook3_b overlook3_d
 t3_project_list overlook3_b overlook3_d
 t3_project_read overlook3_b overlook3_d
-t3_queue message2_c message3_a
+t3_queue message_v2
 t3_thread_interrupt power
 t3_thread_launch send_genesis
 t3_thread_list overlook3_b overlook3_d
 t3_thread_organize overlook3_b overlook3_d
-t3_thread_read message2_c message3_a
+t3_thread_read message_v2
 t3_thread_search overlook3_b overlook3_d
 t3_thread_send send_genesis
 threads overlook3_b overlook3_d
-timer hourglass
+timer timer_cw
+tool spinner2_b spinner2_c
+view_cart coins2_a coins2_c
 waypoint prism
-windows tiles2_a tiles2_c
+windows windows_v2
+work message_v2

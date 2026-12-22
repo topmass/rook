@@ -15,6 +15,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -99,12 +100,16 @@ ACTIVITY = {
     "read web": ("reading", "Reading a web page."),
     "read mailbox": ("reading", "Checking the mailbox."),
     "read skill": ("reading", "Reading a skill."),
+    "read memory": ("reading", "Checking the notebook."),
     "search files": ("searching", "Searching the files."),
     "search web": ("searching", "Searching the web."),
     "search threads": ("searching", "Looking through the threads."),
     "run": ("running", "Running a command."),
+    "build": ("running", "Running a command."),  # The desk names a build. The phone's line stays plain.
+    "remote": ("running", "Working on another machine."),
     "edit file": ("editing", "Editing a file."),
     "edit work": ("editing", "Updating the work list."),
+    "edit memory": ("editing", "Writing in the notebook."),
     "brief": ("editing", "Writing a brief for a build thread."),
     "steps": ("tool", "Keeping track of the steps."),
     "send": ("sending", "Sending a message to a thread."),
@@ -116,6 +121,10 @@ ACTIVITY = {
     "clear": ("drawing", "Clearing the diagram from the desk."),
     "timer": ("timing", "Setting a timer."),
     "game": ("game", "Checking the game."),
+    "settings": ("tool", "Checking the settings."),
+    "dark": ("tool", "Setting quiet mode."),
+    "clipboard": ("tool", "Using the clipboard."),
+    "waypoint": ("game", "Setting a waypoint."),
     "t3": ("tool", "Using T3 Code."),
     "tool": ("tool", "Using a tool."),
 }
@@ -123,12 +132,29 @@ FILE_TOOLS = {"Read": "read file", "NotebookRead": "read file", "Edit": "edit fi
               "Write": "edit file", "NotebookEdit": "edit file"}
 BUILT_INS = {"Grep": "search files", "Glob": "search files", "LS": "search files", "WebSearch": "search web",
              "WebFetch": "read web", "Skill": "read skill", "TodoWrite": "steps"}
+# The desk's own names for a Bash command (rook.bash_activity), which running_activity reads back.
+BUILT_INS.update(remote="remote", build="build", mailbox="read mailbox", work="edit work", settings="settings",
+                 dark="dark", present="show", clipboard="clipboard", waypoint="waypoint", recall="read memory",
+                 note="edit memory", forget="edit memory")
 def _build_names():
     return {thread: who.capitalize() for who, thread in relay.active_build_threads().items()}  # Said by name, never by id.
 QUIET_TOOLS = ("ToolSearch", "AskUserQuestion")  # Loading tools says nothing, and a question shows as its card.
 RELAY_KEYS = (("relay.py timer", "timer"), ("relay.py mailbox", "read mailbox"), ("relay.py work", "edit work"),
               ("relay.py handoff", "brief"), ("relay.py show", "show"), ("t3 thread send", "send"),
-              ("t3 thread start", "launch"))
+              ("t3 thread start", "launch"), ("relay.py inbox", "read mailbox"), ("relay.py tell", "read mailbox"),
+              ("relay.py dark", "dark"), ("relay.py clip", "clipboard"), ("relay.py wow-data", "game"),
+              *((f"relay.py {command}", "settings") for command in (
+                  "set ", "get", "models", "voices", "realtime", "status", "refresh", "plugin", "headset")))
+WAYPOINT = re.compile(r"""relay\.py clip\s+["']?/(wf )?way\b""")  # A WoW waypoint, copied for the game's chat.
+# The program a command starts, past a leading cd, variables, wrappers with their flags and numbers, and a shell or
+# Python that runs a script. rook.bash_activity reads the same words for the desk.
+FIRST_PROGRAM = re.compile(
+    r"\s*(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:[A-Za-z_]\w*=\S*\s+|(?:[^\s=]*/)?(?:sudo|env|time|nohup|setsid|nice|ionice|"
+    r"timeout|capped|python[\d.]*|bash|sh)(?:\s+(?:-\S+|\d\S*))*\s+)*(?:[^\s=]*/)?([\w.-]+)(?=\s|$)")
+COMMAND_KEYS = {"recall.py": "read memory", "remember": "edit memory", "forget": "edit memory",
+                **dict.fromkeys(("ssh", "scp", "rsync", "tailscale"), "remote"),
+                **dict.fromkeys(("cargo", "pytest", "npm", "pnpm", "yarn", "uv", "make", "cmake", "go", "rustc", "ninja",
+                                 "release-checks"), "build")}
 
 
 def tool_activity(name, args, title_of):
@@ -140,14 +166,26 @@ def tool_activity(name, args, title_of):
         return None
     if name in FILE_TOOLS:
         path = args.get("file_path") or args.get("notebook_path")
-        return FILE_TOOLS[name], os.path.basename(path) if isinstance(path, str) and path else None
+        if not isinstance(path, str) or not path:
+            return FILE_TOOLS[name], None
+        key, folders = FILE_TOOLS[name], path.replace("\\", "/").split("/")
+        file = folders.pop()
+        if key == "read file" and ("skills" in folders or file == "SKILL.md"):
+            key = "read skill"
+        elif key == "read file" and ({"memory", ".agent-memory"} & set(folders) or file == "MEMORY.md"):
+            key = "read memory"
+        return key, os.path.basename(path)
     if name in BUILT_INS:
         return BUILT_INS[name], None
     if name == "Bash":
         command = args.get("command")
         if not isinstance(command, str):  # Under Antigravity the input may come late: say only what is known.
             return "run", None
-        key = next((key for marker, key in RELAY_KEYS if marker in command), "run")
+        key = "waypoint" if WAYPOINT.search(command) else next(
+            (key for marker, key in RELAY_KEYS if marker in command), None)
+        if not key:
+            program = FIRST_PROGRAM.match(command)
+            key = COMMAND_KEYS.get(program[1] if program else "", "run")
         return key, " ".join(command.split())[:DETAIL_CHARACTERS] or None
     if name.startswith("mcp__"):
         server_name, tool = name.split("__")[1], name.split("__")[-1]

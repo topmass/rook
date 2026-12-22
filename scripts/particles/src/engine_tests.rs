@@ -74,6 +74,10 @@ fn states_and_activities() {
         "rook",
         "astrolabe",
         "rook",
+        "tesseract",
+        "rook",
+        "escapement",
+        "rook",
         "spinner2_a",
     ]
         .iter()
@@ -83,6 +87,30 @@ fn states_and_activities() {
         p.update(&t);
         assert_eq!(p.name, *form)
     }
+    for form in crate::sculpted::NAMES {
+        p.select(form, t.tick);
+        t.tick += 40;
+        t.step();
+        p.update(&t);
+        assert_eq!(p.name, *form);
+        assert_eq!(p.count, 640);
+        for row in p.goals.iter().take(640) {
+            assert!(row.iter().all(|v| v.is_finite()), "{form}: non-finite row");
+            assert!(row[0].abs() < 64. && row[1].abs() < 64., "{form}: out of bounds");
+        }
+    }
+    // Bash alternates between classic prompt2_c and cherry-picked bash_v2.
+    let mut bash_seen = Vec::new();
+    for _ in 0..2 {
+        p.select("rest", t.tick);
+        t.tick += 20;
+        p.select("activity Bash", t.tick);
+        t.step();
+        p.update(&t);
+        bash_seen.push(p.name);
+        t.tick += 20;
+    }
+    assert_eq!(bash_seen, ["prompt2_c", "bash_v2"]);
     for line in include_str!("../activities.txt").lines() {
         let (key, forms) = line.split_once(' ').unwrap();
         p.select(&format!("activity {key}"), t.tick);
@@ -951,7 +979,7 @@ fn offscreen_abi() {
         }
         assert!(command(r#"{"cmd":"theme","value":"dark"}"#));
         assert!(command(r#"{"cmd":"activity","activity":"find"}"#));
-        assert_eq!(frame(DT, 0).0["form"].text(), Some("prism3"));
+        assert_eq!(frame(DT, 0).0["form"].text(), Some("search_cw"));
         assert!(command(r#"{"cmd":"state","state":"listening"}"#));
         assert!(command(
             r#"{"cmd":"manifest","manifest":{"kind":"points","states":{"listening":"ear"}}}"#

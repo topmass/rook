@@ -63,6 +63,7 @@
       "desktop/icons_read.py",
       "desktop/icons_read7.py",
       "desktop/icons_git4.py",
+      "desktop/icons_sculpted.py",
       "desktop/familiars.py",
       "desktop/familiars_capture.py",
       "desktop/flights_capture.py",

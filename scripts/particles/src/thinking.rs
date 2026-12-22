@@ -2,7 +2,14 @@ use crate::pack::Form;
 use std::{f32::consts::TAU, sync::OnceLock};
 
 /// Alternate the rook with each of the forms that follow it.
-pub const THINK: &[&str] = &["rook", "lattice", "astrolabe", "spinner2_a"];
+pub const THINK: &[&str] = &[
+    "rook",
+    "lattice",
+    "astrolabe",
+    "tesseract",
+    "escapement",
+    "spinner2_a",
+];
 
 const GRAINS: usize = 640;
 type Seed = [f32; 8];
