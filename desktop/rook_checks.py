@@ -13685,6 +13685,46 @@ def check_journal(roam_only=False):
         await asyncio.sleep(0)
         assert c.roam_front is None
         await front.close()
+        # Background/proactive turns (game events, watcher, batch, timers, PASS drafts) must NOT emit "thinking" or
+        # live activity into Pi Roam Chat; they surface only once real non-PASS reply prose or speech begins.
+        saved_pending, saved_source, saved_latest = set(c.pending_turns), c.turn_source, c.latest_turn
+        saved_drafted, saved_activity = c.phone.drafted, list(c.phone.lines)
+        saved_origins = dict(c.phone._turn_origin)
+        try:
+            for bg_source in ("event", "watch", "batch", "timer", "startup", "inbox"):
+                bg_id = f"bg-{bg_source}"
+                c.pending_turns = {bg_id}
+                c.latest_turn = bg_id
+                c.turn_source = bg_source
+                c.phone._turn_origin[bg_id] = {"client": "desktop", "source": bg_source}
+                c.phone.lines = [{"turn": bg_id, "kind": "tool", "label": "Checking status", "icon": "tool"}]
+                for pass_prefix in ("", "P", "PA", "PAS", "PASS", "PASS."):
+                    c.phone.drafted = (bg_id, pass_prefix)
+                    bg_live = (await c.roam_request(poll))["live"]
+                    assert bg_live["state"] == "ready" and bg_live["draft"] == "" and bg_live["activity"] == [], (
+                        bg_source, pass_prefix, bg_live)
+                # Once real non-PASS prose streams, Pi Roam shows the live reply cleanly without "thinking".
+                c.phone.drafted = (bg_id, "Designer finished the update.")
+                pro_live = (await c.roam_request(poll))["live"]
+                assert pro_live["state"] == "speaking" and pro_live["draft"] == "Designer finished the update.", pro_live
+            # Owner-initiated turns (voice, desktop typed, phone, Pi Roam) still stream thinking, activity, and draft.
+            for user_client, user_source in (("desktop", "spoken"), ("desktop", "typed"), ("roam", "typed"), ("phone-1", "typed")):
+                u_id = f"user-{user_client}-{user_source}"
+                c.pending_turns = {u_id}
+                c.latest_turn = u_id
+                c.turn_source = user_source
+                c.phone._turn_origin[u_id] = {"client": user_client, "source": user_source}
+                c.phone.lines = [{"turn": u_id, "kind": "tool", "label": "Running check", "icon": "tool"}]
+                c.phone.drafted = (u_id, "")
+                u_live = (await c.roam_request(poll))["live"]
+                assert u_live["state"] == "thinking" and u_live["activity"], (user_client, user_source, u_live)
+                c.phone.drafted = (u_id, "Working on it.")
+                u_draft = (await c.roam_request(poll))["live"]
+                assert u_draft["state"] == "thinking" and u_draft["draft"] == "Working on it.", u_draft
+        finally:
+            c.pending_turns, c.turn_source, c.latest_turn = saved_pending, saved_source, saved_latest
+            c.phone.drafted, c.phone.lines = saved_drafted, saved_activity
+            c.phone._turn_origin = saved_origins
         c.voice_id = "speaking"
         assert c.roam_busy_mode == "steer"
         assert await send(1, "chat_send", text="First") == "dispatched"

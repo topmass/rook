@@ -22,6 +22,11 @@ import time
 
 import desk
 import agent_inbox
+
+
+def tracked_pull_requests(work_entries=(), roster_rows=(), flights=()):
+    """Return active open PRs linked to Rook's T3 or Herdr threads and work entries."""
+    return agent_inbox.tracked_pull_requests(work_entries, roster_rows, flights)
 import watch
 import work
 import settings  # noqa: E402

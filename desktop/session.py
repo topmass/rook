@@ -47,6 +47,17 @@ def pn(phrase, they=None):
 
 
 
+def _is_real_proactive_draft(text):
+    """True when streamed draft text from a background turn holds real non-PASS prose."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+    upper = stripped.upper()
+    if "PASS".startswith(upper) or journal.roam_is_pass(stripped):
+        return False
+    return True
+
+
 PORT = 47326  # The phone server's port on loopback. tailscale serve forwards the tailnet HTTPS name to it.
 SERVE_PORT = 8447  # The HTTPS port tailscale serve gives the phone, so the server accepts that Host too.
 # Opt in: the phone server also listens on this home LAN IPv4 address (or 0.0.0.0 for every one), in plain HTTP, for a
@@ -457,15 +468,38 @@ class PhoneSession:
             except RuntimeError:  # The loop closed during shutdown.
                 return
 
+    def _has_owner_pending_turn(self):
+        """True when an active turn is owner-initiated (voice, typed, phone, or Pi Roam) rather than background."""
+        c = self.c
+        if c.realtime_front and c.realtime_front.busy:
+            return True
+        if not c.pending_turns:
+            return False
+        fallback = getattr(c, "turn_source", None) in journal.ROAM_USER_SOURCES
+        for turn in c.pending_turns:
+            origin = self._turn_origin.get(turn)
+            if origin is not None:
+                if origin.get("source") in journal.ROAM_USER_SOURCES or origin.get("client") not in ("", "desktop"):
+                    return True
+            elif fallback:
+                return True
+        return False
+
     def bridge_live_state(self):
         c = self.c
         card = self.card()
-        state = ("dark" if c.gone_dark() else "paused" if c.speech_pause is not None else
-                 "permission" if card else "speaking" if c.voice_id or c.playing else
-                 "thinking" if c.pending_turns or (c.realtime_front and c.realtime_front.busy) else "ready")
         turn, draft = self.drafted
-        return {"draft": speech.shown(draft) if draft and turn in c.pending_turns else "",
-                "activity": self.running_activity(), "state": state, "card": card, "connected": True}
+        raw_draft = speech.shown(draft) if draft and turn in c.pending_turns else ""
+        owner_turn = self._has_owner_pending_turn()
+        speaking = bool(c.voice_id or c.playing)
+        real_proactive = (not owner_turn) and _is_real_proactive_draft(raw_draft)
+        proactive_replying = (not owner_turn) and (speaking or real_proactive)
+        state = ("dark" if c.gone_dark() else "paused" if c.speech_pause is not None else
+                 "permission" if card else "speaking" if speaking or real_proactive else
+                 "thinking" if owner_turn else "ready")
+        show_draft = raw_draft if (owner_turn or real_proactive) else ""
+        activity = self.running_activity() if (owner_turn or proactive_replying) else []
+        return {"draft": show_draft, "activity": activity, "state": state, "card": card, "connected": True}
 
     def publish(self, event):
         with self.lock:

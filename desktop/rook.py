@@ -9630,8 +9630,7 @@ class Companion:
         roster_rows = [dict(row) for row in self.roster.rows.values()]
         flights = list(self.flights_current)
         try:
-            import agent_inbox
-            prs, err = await asyncio.to_thread(agent_inbox.tracked_pull_requests, work_entries, roster_rows, flights)
+            prs, err = await asyncio.to_thread(mailbox.tracked_pull_requests, work_entries, roster_rows, flights)
         except Exception:
             prs, err = None, "error"
         self.roam_prs_at = time.monotonic()
