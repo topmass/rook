@@ -1,5 +1,5 @@
 import {
-	and, arr, bool, eq, event, forbidden, gt, int, invalid, json, lte, method, nul, obj, opt, queries, query,
+	and, arr, bool, eq, event, evolveTable, forbidden, gt, int, invalid, json, lte, method, nul, obj, opt, queries, query,
 	str, union, uuidv7, Workspace, withTicks, type Ctx, type FacetHost, type PiRoamPrincipal, type Static, type Tx,
 } from "@earendil-works/pi-roam/v1";
 import { hashToken, makeWorkspace, matchesHash, newToken, Things } from "@earendil-works/pi-roam/v1/server";
@@ -15,9 +15,17 @@ const Turns = rook.table("turns", {
 	columns: { installation_id: str(), turn_id: str(), seq: int(), payload: json(Fields, { version: 1 }) },
 	key: ["installation_id", "turn_id"], indexes: { by_seq: ["installation_id", "seq", "turn_id"] },
 });
-const Missions = rook.table("mission-control", {
-	version: 1, columns: { installation_id: str(), data: json(Mission, { version: 1 }) }, key: ["installation_id"],
+const MissionV1 = obj({
+	flights: arr(Fields), work: arr(Fields), mailbox: arr(Fields), roster: arr(Fields),
+	focused_target: Focus, snapshot_at: int(), freshness: Fields,
 });
+const MissionsV1 = rook.table("mission-control", {
+	version: 1, columns: { installation_id: str(), data: json(MissionV1, { version: 1 }) }, key: ["installation_id"],
+});
+const Missions = evolveTable(MissionsV1, t => t.json("data", json(Mission, {
+	version: 2,
+	migrate: old => ({ ...(old as Static<typeof MissionV1>), prs: [] }),
+})));
 const Cursors = rook.table("cursors", {
 	version: 1, columns: { installation_id: str(), turn: int(), sent: int(), ack: int() }, key: ["installation_id"],
 });
