@@ -247,6 +247,23 @@ function flightSource(row: Row) {
 	return SOURCES[prose(row.source).toLowerCase()] ?? (id.includes("/") ? "T3" : "");
 }
 
+const LANDED_FLIGHTS: ReadonlySet<string> = new Set([
+	"landed", "done", "completed", "settled", "finished", "closed", "idle", "stopped", "cancelled", "canceled",
+]);
+const FINISHED_WORK: ReadonlySet<string> = new Set([
+	"done", "live", "completed", "landed", "merged", "closed", "dropped", "cancelled", "canceled",
+]);
+
+function isFlightActive(row: Row): boolean {
+	const status = prose(row.status || row.state).toLowerCase().replaceAll("_", " ").trim();
+	return !status || !LANDED_FLIGHTS.has(status);
+}
+
+function isWorkActive(row: Row): boolean {
+	const state = prose(row.state || row.status).toLowerCase().replaceAll("_", " ").trim();
+	return !FINISHED_WORK.has(state);
+}
+
 function countSubagents(row: Row): number {
 	const children = row.subagents ?? row.children;
 	if (!Array.isArray(children)) return 0;
@@ -259,7 +276,7 @@ function countSubagents(row: Row): number {
 	return total;
 }
 
-function Flight({ row, nested }: { row: Row; nested?: boolean }) {
+function Flight({ row, nested, settled }: { row: Row; nested?: boolean; settled?: boolean }) {
 	const children = row.subagents ?? row.children;
 	const source = nested ? "" : flightSource(row);
 	const title = prose(row.title || row.name || row.doing || row.id) || "Untitled flight";
@@ -268,7 +285,8 @@ function Flight({ row, nested }: { row: Row; nested?: boolean }) {
 	const subagents = Array.isArray(children) ? children.filter((child): child is Row =>
 		child !== null && typeof child === "object" && !Array.isArray(child)) : [];
 	const subCount = nested ? 0 : countSubagents(row);
-	return <article className={nested ? styles.flight : `${styles.panel} ${styles.flight}`}>
+	return <article className={nested ? styles.flight : `${styles.panel} ${styles.flight}`}
+		data-flight-card="" data-settled={settled ? "" : undefined}>
 		<div className={styles.titleRow}>
 			<strong>{title}</strong>
 			{subCount > 0 && <span className={styles.badge} data-subagent-count="">
@@ -288,6 +306,30 @@ function Flight({ row, nested }: { row: Row; nested?: boolean }) {
 	</article>;
 }
 
+function FlightsView({ rows, snapshotAt, empty }: { rows: readonly Row[]; snapshotAt: number; empty: string }) {
+	const [showLanded, setShowLanded] = useState(false);
+	const active = rows.filter(isFlightActive);
+	const landed = rows.filter(row => !isFlightActive(row));
+	if (!active.length && !landed.length) {
+		return <p>{snapshotAt ? empty : "Waiting for Rook's first update."}</p>;
+	}
+	return <div className={styles.flightsWrap} data-flights-view="">
+		{active.length > 0 ? <div className={styles.cards} data-flights-active="">
+			{active.map((row, index) => <Flight key={String(row.item_id ?? row.id ?? index)} row={row} />)}
+		</div> : <p className={styles.quietNote}>{empty}</p>}
+		{landed.length > 0 && <div className={styles.settledWrap}>
+			<button type="button" className={styles.pill} data-flights-landed-toggle=""
+				aria-expanded={showLanded} onClick={() => setShowLanded(current => !current)}>
+				{showLanded ? `Hide recently landed (${landed.length})` : `Recently landed (${landed.length})`}
+				<ChevronRightIcon aria-hidden />
+			</button>
+			{showLanded && <div className={styles.cards} data-flights-landed-list="">
+				{landed.map((row, index) => <Flight key={String(row.item_id ?? row.id ?? index)} row={row} settled />)}
+			</div>}
+		</div>}
+	</div>;
+}
+
 /** A field of a pull request in words. The sources send plain text, an object or a list of objects. */
 function word(value: JsonValue | undefined): string {
 	if (Array.isArray(value)) return [...new Set(value.map(word).filter(Boolean))].join(", ");
@@ -298,6 +340,8 @@ function word(value: JsonValue | undefined): string {
 }
 
 const ARCHIVED_PRS_KEY = "rook.roam.archivedPrs.v1";
+const HIDE_OLD_PRS_KEY = "rook.roam.hideOldPrs.v1";
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
 function loadArchivedPrs(): string[] {
 	try {
@@ -318,6 +362,22 @@ function saveArchivedPrs(keys: readonly string[]) {
 	}
 }
 
+function loadHideOldPrs(): boolean {
+	try {
+		return globalThis.localStorage?.getItem(HIDE_OLD_PRS_KEY) === "1";
+	} catch {
+		return false;
+	}
+}
+
+function saveHideOldPrs(hide: boolean) {
+	try {
+		globalThis.localStorage?.setItem(HIDE_OLD_PRS_KEY, hide ? "1" : "0");
+	} catch {
+		// Ignore storage errors in restricted contexts.
+	}
+}
+
 function prKey(row: Row): string {
 	const repo = word(row.repo ?? row.project).toLowerCase();
 	const number = word(row.number);
@@ -328,13 +388,55 @@ function prKey(row: Row): string {
 	return String(row.id ?? describe(row) ?? "");
 }
 
-function prTime(row: Row): number {
-	const raw = row.updated_at ?? row.updated ?? row.created_at ?? row.created;
-	if (typeof raw === "string") {
-		const parsed = Date.parse(raw);
+function parseStamp(value: JsonValue | undefined): number {
+	if (typeof value === "string" && value.trim()) {
+		const parsed = Date.parse(value);
 		return Number.isFinite(parsed) ? parsed : 0;
 	}
-	return epochMs(raw);
+	return epochMs(value);
+}
+
+function prTime(row: Row): number {
+	return parseStamp(row.updated_at ?? row.updated ?? row.created_at ?? row.created);
+}
+
+function prAgeStamp(row: Row): number {
+	return parseStamp(row.created_at ?? row.created ?? row.updated_at ?? row.updated);
+}
+
+function isPrOlderThan30d(row: Row, now = Date.now()): boolean {
+	const stamp = prAgeStamp(row);
+	return stamp > 0 && now - stamp > THIRTY_DAYS_MS;
+}
+
+/** Human-readable relative age label such as "2h old", "6 days old", "1 week old", or "2 months old". */
+function formatAge(ms: number, now = Date.now()): string {
+	const diff = Math.max(0, now - ms);
+	const mins = Math.floor(diff / 60_000);
+	if (mins < 1) return "just now";
+	if (mins < 60) return `${mins}m old`;
+	const hours = Math.floor(diff / 3_600_000);
+	if (hours < 24) return `${hours}h old`;
+	const days = Math.floor(diff / 86_400_000);
+	if (days < 7) return `${days} ${days === 1 ? "day" : "days"} old`;
+	if (days < 30) {
+		const weeks = Math.floor(days / 7);
+		return `${weeks} ${weeks === 1 ? "week" : "weeks"} old`;
+	}
+	if (days < 365) {
+		const months = Math.max(1, Math.floor(days / 30));
+		return `${months} ${months === 1 ? "month" : "months"} old`;
+	}
+	const years = Math.floor(days / 365);
+	return `${years} ${years === 1 ? "year" : "years"} old`;
+}
+
+function AgeBadge({ at }: { at: number }) {
+	if (!at) return null;
+	const date = new Date(at);
+	const old = Date.now() - at > THIRTY_DAYS_MS;
+	return <time className={styles.prAge} data-pr-age="" data-old={old ? "" : undefined}
+		dateTime={date.toISOString()} title={date.toLocaleString()}>{formatAge(at)}</time>;
 }
 
 /** Priority tier for PRs: 0 = failing CI or conflicts, 1 = review/changes needed, 2 = ready/open, 3 = draft/waiting. */
@@ -379,6 +481,7 @@ function PullRequestRow({ row, archived, exiting, onArchive, onUnarchive }: {
 	const number = word(row.number);
 	const thread = word(row.thread ?? row.flight);
 	const places = [row.repo ?? row.project, row.machine].map(word).filter(Boolean);
+	const ageAt = prAgeStamp(row);
 	const tier = prPriority(row);
 	return <div className={styles.feedSlot} data-exiting={exiting ? "" : undefined}>
 		<div className={styles.feedClip}>
@@ -392,9 +495,10 @@ function PullRequestRow({ row, archived, exiting, onArchive, onUnarchive }: {
 					</div>
 					{signals.length > 0 && <div className={styles.meta}>{signals.map(({ label, value }) =>
 						<Status key={label + value} tone={tone(value)}>{label}{value.replaceAll("_", " ").toLowerCase()}</Status>)}</div>}
-					{(branch || places.length > 0) && <div className={`${styles.meta} ${styles.places}`}>
+					{(branch || places.length > 0 || ageAt > 0) && <div className={`${styles.meta} ${styles.places}`}>
 						{places.map((place, index) => <span key={index}>{place}</span>)}
 						{branch && <code>{branch}</code>}
+						{ageAt > 0 && <AgeBadge at={ageAt} />}
 					</div>}
 					{thread && <p className={styles.prThread} data-pr-thread="" title={thread}>{thread}</p>}
 				</div>
@@ -409,8 +513,8 @@ function PullRequestRow({ row, archived, exiting, onArchive, onUnarchive }: {
 	</div>;
 }
 
-function PullRequestFeed({ rows, archivedKeys, snapshotAt, empty, onArchive, onUnarchive }: {
-	rows: readonly Row[]; archivedKeys: ReadonlySet<string>; snapshotAt: number; empty: string;
+function PullRequestFeed({ rows, archivedKeys, hideOldPrs, snapshotAt, empty, onArchive, onUnarchive }: {
+	rows: readonly Row[]; archivedKeys: ReadonlySet<string>; hideOldPrs: boolean; snapshotAt: number; empty: string;
 	onArchive: (key: string) => void; onUnarchive: (key: string) => void;
 }) {
 	const [showArchived, setShowArchived] = useState(false);
@@ -433,8 +537,11 @@ function PullRequestFeed({ rows, archivedKeys, snapshotAt, empty, onArchive, onU
 		return a.index - b.index;
 	};
 
+	const now = Date.now();
 	const indexed = rows.map((row, index) => ({ key: prKey(row) || String(index), row, index }));
-	const active = indexed.filter(({ key }) => !archivedKeys.has(key)).sort(compare);
+	const unarchived = indexed.filter(({ key }) => !archivedKeys.has(key));
+	const hiddenOldCount = hideOldPrs ? unarchived.filter(({ row }) => isPrOlderThan30d(row, now)).length : 0;
+	const active = (hideOldPrs ? unarchived.filter(({ row }) => !isPrOlderThan30d(row, now)) : unarchived).sort(compare);
 	const archived = indexed.filter(({ key }) => archivedKeys.has(key)).sort(compare);
 
 	const startArchive = (key: string) => {
@@ -452,13 +559,15 @@ function PullRequestFeed({ rows, archivedKeys, snapshotAt, empty, onArchive, onU
 		timers.current.set(key, timer);
 	};
 
-	if (!active.length && !archived.length) {
+	if (!unarchived.length && !archived.length) {
 		return <p>{snapshotAt ? empty : "Waiting for Rook's first update."}</p>;
 	}
 	return <div className={styles.prFeed} data-pr-feed="">
 		{active.length > 0 ? active.map(({ key, row }) => <PullRequestRow key={key} row={row}
 			exiting={exiting.has(key)} onArchive={() => startArchive(key)} />)
-			: <p className={styles.quietNote}>All tracked PRs are archived.</p>}
+			: <p className={styles.quietNote}>{hiddenOldCount > 0
+				? `All ${hiddenOldCount} active PR${hiddenOldCount === 1 ? " is" : "s are"} older than 30 days.`
+				: "All tracked PRs are archived."}</p>}
 		{archived.length > 0 && <div className={styles.archivedWrap}>
 			<button type="button" className={styles.pill} data-pr-archived-toggle=""
 				aria-expanded={showArchived} onClick={() => setShowArchived(current => !current)}>
@@ -493,7 +602,7 @@ function workTime(row: Row): number {
 		|| epochMs(row.updated_at) || epochMs(row.created_at);
 }
 
-function WorkRow({ row }: { row: Row }) {
+function WorkRow({ row, settled }: { row: Row; settled?: boolean }) {
 	const [open, setOpen] = useState(false);
 	const drawerId = useId();
 	const state = prose(row.state || row.status);
@@ -507,7 +616,7 @@ function WorkRow({ row }: { row: Row }) {
 	const hasDrawer = Boolean(news || tryCmd || waitsOn);
 	const preview = stateKey === "running" && news ? mailHeadline(news) : "";
 	return <article className={`${styles.panel} ${styles.workRow}`} data-work-row="" data-state={stateKey}
-		data-tone={tone(state)} data-open={open ? "" : undefined}>
+		data-tone={tone(state)} data-open={open ? "" : undefined} data-settled={settled ? "" : undefined}>
 		<button type="button" className={styles.workTrigger} data-work-trigger=""
 			aria-expanded={hasDrawer ? open : undefined} aria-controls={hasDrawer ? drawerId : undefined}
 			onClick={() => hasDrawer && setOpen(current => !current)}>
@@ -547,6 +656,8 @@ function WorkLedger({ rows, snapshotAt, empty }: { rows: readonly Row[]; snapsho
 		].join(" ").toLowerCase();
 		return haystack.includes(needle);
 	}) : sorted;
+	const active = filtered.filter(({ row }) => isWorkActive(row));
+	const completed = filtered.filter(({ row }) => !isWorkActive(row));
 
 	if (!sorted.length) return <p>{snapshotAt ? empty : "Waiting for Rook's first update."}</p>;
 	return <div className={styles.ledger} data-work-ledger="">
@@ -562,9 +673,20 @@ function WorkLedger({ rows, snapshotAt, empty }: { rows: readonly Row[]; snapsho
 			{query && <button type="button" className={styles.searchClear} aria-label="Clear work search"
 				onClick={() => setQuery("")}><CloseIcon /></button>}
 		</div>
-		{filtered.length > 0 ? <div className={styles.ledgerList}>
-			{filtered.map(({ key, row }) => <WorkRow key={key} row={row} />)}
-		</div> : <p className={styles.quietNote}>No work matches "{query.trim()}".</p>}
+		{filtered.length > 0 ? <>
+			{active.length > 0 ? <div className={styles.ledgerList} data-work-active-list="">
+				{active.map(({ key, row }) => <WorkRow key={key} row={row} />)}
+			</div> : !needle && <p className={styles.quietNote}>No active work running right now.</p>}
+			{completed.length > 0 && <div className={styles.settledGroup} data-work-completed="">
+				<div className={styles.subHead} data-work-completed-heading="">
+					<span className={styles.label}>Completed / Live ({completed.length})</span>
+					<small>Finished and deployed items</small>
+				</div>
+				<div className={styles.ledgerList} data-work-completed-list="">
+					{completed.map(({ key, row }) => <WorkRow key={key} row={row} settled />)}
+				</div>
+			</div>}
+		</> : <p className={styles.quietNote}>No work matches "{query.trim()}".</p>}
 	</div>;
 }
 
@@ -791,7 +913,7 @@ function MailboxFeed({ rows, snapshotAt, empty, send }: {
 }
 
 const sections = [
-	{ source: "flights", title: "Flights", heading: "Flights", empty: "No agents are working right now." },
+	{ source: "flights", title: "Flights", heading: "Flights", empty: "All clear. Nothing in flight." },
 	{ source: "prs", title: "PRs", heading: "Active PRs", empty: "No unmerged PRs managed by Rook right now." },
 	{ source: "mailbox", title: "Mailbox", heading: "Mailbox", empty: "All clear. Nothing waiting for you." },
 	{ source: "work", title: "Work", heading: "Work", empty: "No work is open. Ask Rook in Chat to add some." },
@@ -803,6 +925,7 @@ function MissionControl({ live, snapshot, settings, showChat, send }: {
 }) {
 	const [shown, setShown] = useState<Source | "all">("all");
 	const [archivedList, setArchivedList] = useState<string[]>(loadArchivedPrs);
+	const [hideOldPrs, setHideOldPrs] = useState<boolean>(loadHideOldPrs);
 	const archivedKeys = new Set(archivedList);
 	const archivePr = (key: string) => setArchivedList(current => {
 		if (current.includes(key)) return current;
@@ -815,26 +938,38 @@ function MissionControl({ live, snapshot, settings, showChat, send }: {
 		saveArchivedPrs(next);
 		return next;
 	});
+	const toggleHideOldPrs = () => setHideOldPrs(current => {
+		const next = !current;
+		saveHideOldPrs(next);
+		return next;
+	});
 	const { flights, mailbox, work } = snapshot;
+	const now = Date.now();
+	const activeFlights = flights.filter(isFlightActive);
+	const activeWork = work.filter(isWorkActive);
+	const openMailbox = mailbox.filter(row => row.state !== "snoozed");
 	const allPrs = snapshot.prs ?? [];
-	const activePrs = allPrs.filter(row => !archivedKeys.has(prKey(row)));
+	const unarchivedPrs = allPrs.filter(row => !archivedKeys.has(prKey(row)));
+	const oldPrCount = unarchivedPrs.filter(row => isPrOlderThan30d(row, now)).length;
+	const visiblePrs = hideOldPrs ? unarchivedPrs.filter(row => !isPrOlderThan30d(row, now)) : unarchivedPrs;
 	const rows: Record<Source, readonly Row[]> = {
 		flights, mailbox, work, prs: allPrs,
 	};
 	const counts: Record<Source, number> = {
-		flights: flights.length, prs: activePrs.length, mailbox: mailbox.length, work: work.length,
+		flights: activeFlights.length, prs: visiblePrs.length, mailbox: openMailbox.length, work: activeWork.length,
 	};
 	const stale = (source: Source) => {
 		const value = prose(snapshot.freshness[source]);
 		return value === "ok" || value === "fresh" ? "" : value;
 	};
-	const inFlight = flights.map(row => tone(prose(row.status || row.state)));
-	const prUrgent = activePrs.some(row => prPriority(row) === 0);
-	const prReview = activePrs.some(row => prPriority(row) === 1);
+	const activeFlightTones = activeFlights.map(row => tone(prose(row.status || row.state)));
+	const activeWorkTones = activeWork.map(row => tone(prose(row.state || row.status)));
+	const prNeedsAction = visiblePrs.some(row => prPriority(row) <= 1);
 	const pulse: Partial<Record<Source, Tone | false>> = {
-		flights: inFlight.includes("asking") ? "asking" : inFlight.includes("working") && "working",
-		prs: prUrgent ? "asking" : prReview && "working",
-		mailbox: mailbox.some(row => row.state !== "snoozed") && "asking",
+		flights: activeFlightTones.includes("asking") ? "asking" : activeFlightTones.includes("working") && "working",
+		prs: prNeedsAction && "asking",
+		mailbox: openMailbox.length > 0 && "asking",
+		work: activeWorkTones.includes("asking") ? "asking" : activeWorkTones.includes("working") && "working",
 	};
 	return <section className={styles.column}>
 		<header className={styles.head}>
@@ -862,18 +997,22 @@ function MissionControl({ live, snapshot, settings, showChat, send }: {
 			{sections.filter(({ source }) => shown === "all" || shown === source).map(({ source, heading, empty }) =>
 				<section key={source} className={styles.section} data-section={source}
 					data-empty={rows[source].length ? undefined : ""}>
-					<h3 className={styles.label}>{heading}{stale(source) && <small>{stale(source)}</small>}</h3>
+					<div className={styles.sectionHead}>
+						<h3 className={styles.label}>{heading}{stale(source) && <small>{stale(source)}</small>}</h3>
+						{source === "prs" && allPrs.length > 0 && <button type="button" className={styles.filterBtn}
+							data-pr-old-toggle="" aria-pressed={hideOldPrs} onClick={toggleHideOldPrs}>
+							{hideOldPrs ? (oldPrCount > 0 ? `Show all (${oldPrCount} older)` : "Show all")
+								: (oldPrCount > 0 ? `Hide >30d (${oldPrCount})` : "Hide >30d")}
+						</button>}
+					</div>
 					{source === "mailbox"
 						? <MailboxFeed rows={rows.mailbox} snapshotAt={snapshot.snapshot_at} empty={empty} send={send} />
 						: source === "prs"
-							? <PullRequestFeed rows={allPrs} archivedKeys={archivedKeys} snapshotAt={snapshot.snapshot_at}
-								empty={empty} onArchive={archivePr} onUnarchive={unarchivePr} />
+							? <PullRequestFeed rows={allPrs} archivedKeys={archivedKeys} hideOldPrs={hideOldPrs}
+								snapshotAt={snapshot.snapshot_at} empty={empty} onArchive={archivePr} onUnarchive={unarchivePr} />
 							: source === "work"
 								? <WorkLedger rows={rows.work} snapshotAt={snapshot.snapshot_at} empty={empty} />
-								: rows.flights.length ? <div className={styles.cards}>{rows.flights.map((row, index) => {
-									const key = String(row.item_id ?? row.id ?? row.url ?? index);
-									return <Flight key={key} row={row} />;
-								})}</div> : <p>{snapshot.snapshot_at ? empty : "Waiting for Rook's first update."}</p>}
+								: <FlightsView rows={rows.flights} snapshotAt={snapshot.snapshot_at} empty={empty} />}
 				</section>)}
 		</div>
 	</section>;

@@ -407,21 +407,53 @@
 
 .section + .section { margin-block-start: 1.75rem; }
 
-.section > h3 {
+.sectionHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.625rem;
+	margin-block-end: 0.625rem;
+}
+
+.sectionHead > h3 {
 	display: flex;
 	align-items: baseline;
 	gap: 0.625rem;
-	margin-block-end: 0.625rem;
+	margin: 0;
 	font-size: 0.75rem;
 	letter-spacing: 0.12em;
 }
 
-.section > h3 small {
+.sectionHead > h3 small {
 	font-size: 0.75rem;
 	font-weight: 500;
 	letter-spacing: 0;
 	text-transform: none;
 	color: var(--rook-garnet);
+}
+
+.filterBtn {
+	display: inline-flex;
+	align-items: center;
+	min-block-size: 1.625rem;
+	padding: 0.125rem 0.625rem;
+	border: 1px solid var(--rook-hairline);
+	border-radius: 999px;
+	background: var(--rook-wash);
+	font: 600 0.75rem/1.3 var(--rook-sans);
+	color: var(--rook-label);
+	cursor: pointer;
+}
+
+.filterBtn[aria-pressed="true"] {
+	border-color: color-mix(in oklch, var(--rook-amber) 55%, transparent);
+	background: color-mix(in oklch, var(--rook-amber) 14%, transparent);
+	color: var(--rook-white);
+}
+
+.filterBtn:focus-visible {
+	outline: 2px solid var(--rook-amber);
+	outline-offset: 2px;
 }
 
 /* A stream with nothing in it takes one quiet line. */
@@ -437,7 +469,8 @@
 	color: var(--rook-dim);
 }
 
-.section[data-empty] > h3 { margin: 0; font-size: 0.6875rem; }
+.section[data-empty] .sectionHead { margin: 0; }
+.section[data-empty] .sectionHead > h3 { font-size: 0.6875rem; }
 .section[data-empty] + .section[data-empty] { margin-block-start: 0.5rem; }
 
 .empty {
@@ -598,6 +631,59 @@
 }
 
 .itemHead .meta { column-gap: 0.625rem; margin-block-start: 0; }
+
+.flightsWrap {
+	display: flex;
+	flex-direction: column;
+	gap: 0.625rem;
+}
+
+.settledWrap {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 0.625rem;
+}
+
+.settledWrap > .cards {
+	inline-size: 100%;
+}
+
+.settledGroup {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	margin-block-start: 0.5rem;
+	padding-block-start: 0.75rem;
+	border-block-start: 1px solid var(--rook-hairline);
+}
+
+.subHead {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 0.25rem 0.75rem;
+}
+
+.subHead small {
+	font-size: 0.75rem;
+	color: var(--rook-dim);
+}
+
+[data-settled] {
+	opacity: 0.78;
+}
+
+.prAge {
+	font-size: 0.75rem;
+	font-variant-numeric: tabular-nums;
+	color: var(--rook-label);
+}
+
+.prAge[data-old] {
+	color: var(--rook-dim);
+}
 
 /* Full-width priority-sorted PR feed and chronological Work ledger. */
 .prFeed, .ledger, .ledgerList, .archivedList {
