@@ -5,7 +5,7 @@ import {
 import { BoardKind, NewItem, Rect } from "@earendil-works/pi-roam/v1/canvas";
 import { StateOps, WidgetEdits, WidgetHtml, WidgetKind } from "@earendil-works/pi-roam/v1/html-widgets";
 import { DocumentEdits, DocumentKind, DocumentMarkdown } from "@earendil-works/pi-roam/v1/markdown-documents";
-import { callerKey, OwnerAccess, type HttpRoute } from "@earendil-works/pi-roam/v1/server";
+import { callerKey, OwnerAccess, Things, type HttpRoute } from "@earendil-works/pi-roam/v1/server";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { Fields, Focus, Live, Mission } from "./contract.ts";
 import { type Bridge, Redeem } from "./store.ts";
@@ -41,13 +41,20 @@ export function routes(bridge: Reference<typeof Bridge>): HttpRoute {
 	};
 }
 
+async function workspaceLink(workspace: WorkspaceId, ctx: Ctx) {
+	const pi = await (await ctx.get(Things, {})).pi({}, ctx);
+	return { pi, workspace_path: `/w/${pi}/${workspace}` };
+}
+
 function dispatch(bridge: Reference<typeof Bridge>): HttpRoute {
 	return async (request, ctx) => {
 		const path = request.path.slice("/_pi-roam/rook/".length);
 		const denied = response({ error: "Access denied." }, 403);
 		if (request.method === "POST" && path === "pair") {
 			const result = await bridge.pair(read(Redeem, await request.json()), ctx);
-			return result ? response({ ...result.binding, token: result.token }) : denied;
+			return result
+				? response({ ...result.binding, ...(await workspaceLink(result.binding.workspace, ctx)), token: result.token })
+				: denied;
 		}
 		const header = request.headers.get("authorization");
 		if (!header?.toLowerCase().startsWith("bearer ")) return denied;
@@ -63,7 +70,8 @@ function dispatch(bridge: Reference<typeof Bridge>): HttpRoute {
 		const { workspace, person } = pair;
 		if (request.method === "GET") {
 			if (path === "health") return response({
-				ok: true, workspace, person, last_ack_seq: await bridge.watermark({}, ctx), connected: bridge.live.value.connected,
+				ok: true, ...(await workspaceLink(workspace, ctx)), workspace, person,
+				last_ack_seq: await bridge.watermark({}, ctx), connected: bridge.live.value.connected,
 			});
 			if (path === "events") {
 				const after = read(sequence, Number(request.query.get("after_seq") ?? 0));

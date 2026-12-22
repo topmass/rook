@@ -10,8 +10,8 @@ All routes use JSON under /_pi-roam/rook/. Use a Bearer token for every request 
 
 1. POST pair-code returns {code, expires_at}. One code lasts ten minutes or until replacement, redemption, revocation or server restart.
 2. POST pair takes {code, installation_id, label}. The label is optional.
-3. Save the returned token privately. The response also includes person, workspace and installation_id.
-4. Use the device token for GET health. It returns {ok, workspace, person, last_ack_seq, connected}.
+3. Save the returned token privately. The response also includes pi, workspace, workspace_path (/w/<pi>/<workspace>), person and installation_id.
+4. Use the device token for GET health. It returns {ok, pi, workspace, workspace_path, person, last_ack_seq, connected}.
 
 Retry with a fresh code and the same installation ID. Pi replaces the token and reuses the person and workspace.
 Pi grants Rook Editor in that workspace. Artifact calls run as that person.

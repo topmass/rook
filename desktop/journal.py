@@ -35,7 +35,7 @@ TABLES = (
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_roam_turn_id ON roam_receipts(turn_id) WHERE turn_id IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS roam_cursors (installation_id TEXT PRIMARY KEY, ack_seq INTEGER NOT NULL, "
     "updated_at REAL NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS roam_turns (seq INTEGER PRIMARY KEY, turn_id TEXT NOT NULL UNIQUE)",
+    "CREATE TABLE IF NOT EXISTS roam_turns (seq INTEGER PRIMARY KEY, turn_id TEXT NOT NULL UNIQUE, prompt_override TEXT)",
     """
     CREATE TABLE IF NOT EXISTS requests (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -523,14 +523,18 @@ class Journal:
             for table in ("requests", "front_turns"):
                 if "delivery" not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN delivery TEXT")
+            if "prompt_override" not in {row[1] for row in conn.execute("PRAGMA table_info(roam_turns)")}:
+                conn.execute("ALTER TABLE roam_turns ADD COLUMN prompt_override TEXT")
             conn.execute("UPDATE sends SET tool = 't3_thread_launch', project = thread, thread = NULL "
                          "WHERE tool = 'realtime_t3_launch' AND outcome IS NULL")
             # Main and Realtime1 have separate sequences. Index completion order so late replies are never skipped.
             if not conn.execute("SELECT 1 FROM roam_turns LIMIT 1").fetchone():
                 conn.execute("INSERT OR IGNORE INTO roam_turns(turn_id) SELECT turn FROM ("
-                             "SELECT turn, at FROM requests WHERE answer IS NOT NULL AND draft = 0 "
-                             "AND source NOT IN ('realtime_audit', 'realtime_handoff') UNION ALL "
-                             "SELECT turn_id, at FROM front_turns WHERE assistant_text != '') ORDER BY at")
+                             "SELECT r.turn, r.at FROM requests r WHERE r.answer IS NOT NULL AND trim(r.answer) != '' "
+                             "AND r.draft = 0 AND r.source NOT IN ('realtime_audit', 'realtime_handoff') "
+                             "AND NOT EXISTS (SELECT 1 FROM requests r2 WHERE r2.seq > r.seq AND r2.answer = r.answer "
+                             "AND r2.draft = 0 AND abs(r2.updated - r.updated) < 2.0) "
+                             "UNION ALL SELECT turn_id, at FROM front_turns WHERE trim(assistant_text) != '') ORDER BY at")
             high = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
             self.high = high[0] if high else 0
             conn.execute("COMMIT")
@@ -638,7 +642,7 @@ class Journal:
 
     def roam_turns_since(self, seq):
         return [dict(row) for row in self.read(
-            "SELECT t.turn_id, t.seq, coalesce(r.text, f.user_text) AS prompt, "
+            "SELECT t.turn_id, t.seq, coalesce(t.prompt_override, r.text, f.user_text) AS prompt, "
             "coalesce(r.answer, f.assistant_text) AS reply, CAST(coalesce(r.at, f.at) * 1000 AS INTEGER) AS created_at "
             "FROM roam_turns t LEFT JOIN requests r ON r.turn = t.turn_id "
             "LEFT JOIN front_turns f ON f.turn_id = t.turn_id WHERE t.seq > ? ORDER BY t.seq", (seq,))]
@@ -707,15 +711,29 @@ class Journal:
 
     def answer(self, turns, text):
         """The final answer of these turns, each with its outcome event in the same transaction."""
+        visible_turns = []
         for turn in turns:
             with self.lock, self.transaction():
                 if self.conn.execute("UPDATE requests SET answer = ?, draft = 0, updated = ?, state = CASE WHEN state "
                                      "IN ('closed', 'interrupted', 'empty') THEN state ELSE 'answered' END WHERE turn = ?",
                                      (text, time.time(), turn)).rowcount:
-                    self.conn.execute("INSERT OR IGNORE INTO roam_turns(turn_id) SELECT turn FROM requests "
-                                      "WHERE turn = ? AND source NOT IN ('realtime_audit', 'realtime_handoff')", (turn,))
-                    state = self.conn.execute("SELECT state FROM requests WHERE turn = ?", (turn,)).fetchone()[0]
-                    self.event("request", {"turn": turn, "state": state, "answer": text}, turn)
+                    row = self.conn.execute("SELECT state, source, text FROM requests WHERE turn = ?", (turn,)).fetchone()
+                    if row[1] not in ("realtime_audit", "realtime_handoff"):
+                        visible_turns.append((turn, row[2]))
+                    self.event("request", {"turn": turn, "state": row[0], "answer": text}, turn)
+        # A merged steer batch shares one reply: record a single canonical Roam chat entry with all merged prompts.
+        if visible_turns and (text or "").strip():
+            canonical = visible_turns[-1][0]
+            merged_prompt = (
+                "\n\n".join(prompt.strip() for _, prompt in visible_turns if (prompt or "").strip())
+                if len(visible_turns) > 1 else None
+            )
+            with self.lock, self.transaction():
+                self.conn.execute(
+                    "INSERT INTO roam_turns(turn_id, prompt_override) VALUES (?, ?) "
+                    "ON CONFLICT(turn_id) DO UPDATE SET prompt_override = coalesce(excluded.prompt_override, prompt_override)",
+                    (canonical, merged_prompt),
+                )
 
     def speech(self, turn, state, heard=None, unheard=None):
         """Speech of the turn's answer: started, ended, or cut, with what the owner heard and did not hear."""
@@ -1867,6 +1885,18 @@ def check():
         high = bridge.roam_turn_cursor()
         bridge.answer([turn], "Late answer")
         assert [r["reply"] for r in bridge.roam_turns_since(high)] == ["Late answer"]
+        # Merged steer turns produce exactly one Roam turn row carrying both prompts and one reply.
+        bridge.accept("m1", "run", "spoken", "First thought")
+        bridge.accept("m2", "run", "spoken", "Steered follow-up")
+        high2 = bridge.roam_turn_cursor()
+        bridge.answer(["m1", "m2"], "One merged reply.")
+        merged = bridge.roam_turns_since(high2)
+        assert len(merged) == 1 and merged[0]["turn_id"] == "m2"
+        assert merged[0]["prompt"] == "First thought\n\nSteered follow-up" and merged[0]["reply"] == "One merged reply."
+        # Empty/silent answers never enter roam_turns.
+        bridge.accept("m3", "run", "watch", "Quiet check")
+        bridge.answer(["m3"], "   ")
+        assert bridge.roam_turns_since(merged[0]["seq"]) == []
         bridge.conn.close()
         visa = mailbox.observe("reminder", "Renew the visa.", path=path)  # A mailbox file without the record's tables.
         try:  # relay.py writes a send only to a file whose send table Rook's own open made.

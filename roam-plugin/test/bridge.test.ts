@@ -50,6 +50,7 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 	const pair = await call("pair", { code: retry.code, installation_id, label: "Device" });
 	assert.equal(pair.person, first.person);
 	assert.equal(pair.workspace, first.workspace);
+	assert.equal(pair.workspace_path, `/w/${pair.pi}/${pair.workspace}`);
 	device = pair.token;
 	await call("health", undefined, first.token, 401);
 	const rookClient = await server.client({ kind: "person", person: pair.person, name: "Rook" }, context);
@@ -57,7 +58,10 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 	const store = await thingsStore(server.host, context);
 	const roles = await store.rolesAt(pair.workspace, context);
 	assert.equal(roles.find(r => r.party.kind === "person" && r.party.person === pair.person)?.role, "editor");
-	assert.equal((await call("health")).connected, false);
+	const health = await call("health");
+	assert.equal(health.connected, false);
+	assert.equal(health.pi, pair.pi);
+	assert.equal(health.workspace_path, `/w/${pair.pi}/${pair.workspace}`);
 	await call("events?after_seq=-1", undefined, device, 400);
 	const desk = await client.get(Workspace, { workspace: pair.workspace }, context);
 	assert.deepEqual(desk.info.value.opensWith, { kind: "app", app: RookApp });

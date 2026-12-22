@@ -59,6 +59,15 @@ def config_file():
         return {}
 
 
+def workspace_url(base_url, info):
+    path = info.get("workspace_path")
+    if isinstance(path, str) and path.startswith("/"):
+        return base_url.rstrip("/") + path
+    if info.get("pi") and info.get("workspace"):
+        return f"{base_url.rstrip('/')}/w/{info['pi']}/{info['workspace']}"
+    return None
+
+
 def setup(args):
     config = config_file()
     url = (args.url or config.get("url") or input("Pi Roam URL: ")).strip().rstrip("/")
@@ -76,19 +85,39 @@ def setup(args):
     health = request(config, "health")
     if not health.get("ok") or any(health[key] != config[key] for key in ("workspace", "person")):
         raise ValueError("Pi Roam could not verify the paired workspace and person.")
+    pi_id = pair.get("pi") or health.get("pi")
+    ws_path = pair.get("workspace_path") or health.get("workspace_path")
+    if pi_id:
+        config["pi"] = pi_id
+    if ws_path:
+        config["workspace_path"] = ws_path
+    direct = workspace_url(url, config)
+    if direct:
+        config["workspace_url"] = direct
     settings.atomic_write_text(config_path(), json.dumps(config, indent=2) + "\n")
     saved, previous = settings.read_settings(strict=True)
     saved["plugins"] = {**saved.get("plugins", {}), "roam": True}
     settings.write_settings(saved, previous, updated={"plugins"})
-    print(f"Rook paired with workspace {config['workspace']} at {url}. Restart Rook to start syncing.")
+    print(f"Rook paired with workspace {config['workspace']} at {url}.")
+    if direct:
+        print(f"Open Rook directly: {direct}")
+    print("Restart Rook to start syncing.")
 
 
 def status(config):
     result = {key: config[key] for key in ("url", "workspace", "person")}
+    if config.get("pi"):
+        result["pi"] = config["pi"]
+    if direct := (config.get("workspace_url") or workspace_url(config["url"], config)):
+        result["workspace_url"] = direct
     result["roam_busy_mode"] = settings.roam_busy_mode_in_force(settings.read_settings()[0])[0]
     try:
         health = request(config, "health")
-        return {**result, "ok": health["ok"], "last_ack_seq": health["last_ack_seq"], "connected": health["connected"]}
+        pi_id = health.get("pi") or result.get("pi")
+        direct = workspace_url(config["url"], health) or result.get("workspace_url")
+        return {**result, **({"pi": pi_id} if pi_id else {}),
+                **({"workspace_url": direct} if direct else {}),
+                "ok": health["ok"], "last_ack_seq": health["last_ack_seq"], "connected": health["connected"]}
     except ERRORS as error:
         return {**result, "ok": False, "last_ack_seq": None, "error": str(error)}
 
@@ -172,6 +201,8 @@ def roam(argv):
         if args.command == "status":
             info = status(config)
             print(f"Pi Roam at {info['url']} is " + ("reachable." if info["ok"] else "unreachable."))
+            if info.get("workspace_url"):
+                print(f"Open directly: {info['workspace_url']}")
             print(f"Workspace {info['workspace']}, person {info['person']}.")
             print(f"last_ack_seq = {info['last_ack_seq']}, roam_busy_mode = {info['roam_busy_mode']}")
             if not info["ok"]:
