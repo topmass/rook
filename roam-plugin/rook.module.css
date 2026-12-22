@@ -816,9 +816,15 @@
 }
 
 .details {
-	margin-block-start: 0.875rem;
-	padding-block-start: 0.875rem;
+	margin-block-start: 0.75rem;
+	padding-block-start: 0.75rem;
 	border-block-start: 1px solid var(--rook-hairline);
+}
+
+.markdown[data-quiet] .details {
+	margin-block-start: 0.5rem;
+	padding-block-start: 0;
+	border-block-start: 0;
 }
 
 /* The conversation. The owner's words sit on a card. Rook's answers are set on the ground. */
@@ -868,6 +874,13 @@
 	line-height: 1.5;
 	white-space: pre-wrap;
 	color: var(--rook-lead);
+}
+
+.ask > p[data-clamped] {
+	display: -webkit-box;
+	-webkit-line-clamp: 3;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
 }
 
 /* Rook's actions. One line holds the step that matters now, and the trail under it holds every step. */

@@ -281,25 +281,43 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 				"```sh\necho **raw**\n```", "[Site](https://example.com/a) and [Unsafe](javascript:alert(1))", "The final line.",
 			].join("\n\n");
 			await call("turn", { turn_id: "written", prompt: "How did it go?", reply });
-			await browser.wait(has(last, "deploy"));
-			assert.match(await browser.text(last), /How did it go\?[\s\S]*The deploy ran pnpm test\.Show details$/);
+			await browser.wait(has(last, "The final line."));
+			// Full reply details render expanded by default, with no Show details gate or toggle on short prompts.
+			assert.match(await browser.text(last),
+				/How did it go\?[\s\S]*The deploy ran pnpm test\.[\s\S]*Results[\s\S]*First[\s\S]*Nested[\s\S]*Second[\s\S]*Quoted words[\s\S]*The final line\./);
+			assert.doesNotMatch(await browser.text(last), /Show details|Hide details|Show transcript/);
+			assert.equal(await count("button"), 0);
 			assert.equal(await browser.text(last + " strong"), "deploy");
 			assert.equal(await browser.text(last + " code"), "pnpm test");
-			await browser.click(last + " button[aria-expanded=false]");
-			await browser.wait(has(last, "The final line."));
-			assert.match(await browser.text(last), /Hide details[\s\S]*Results[\s\S]*First[\s\S]*Nested[\s\S]*Second[\s\S]*Quoted words/);
 			assert.equal(await browser.text(last + " pre code"), "echo **raw**");
 			assert.deepEqual([await count("ol > li"), await count("ol ul > li"), await count("blockquote em"), await count("a")], [2, 1, 1, 1]);
 			assert.deepEqual(await browser.evaluate(
 				`(({ href, rel, target }) => [href, rel, target])(document.querySelector(${JSON.stringify(last + " a")}))`,
 			), ["https://example.com/a", "noopener noreferrer", "_blank"]);
-			await browser.click(last + " button[aria-expanded=true]");
-			await browser.wait("!" + has(last, "The final line."));
 			await call("turn", { turn_id: "spoken", prompt: "And now?", reply: "Every check is green.", spoken: "All done." });
-			await browser.wait(has(last, "All done."));
-			assert.doesNotMatch(await browser.text(last), /Every check is green/);
-			await browser.click(last + " button[aria-expanded=false]");
 			await browser.wait(has(last, "Every check is green."));
+			assert.match(await browser.text(last), /And now\?[\s\S]*All done\.[\s\S]*Every check is green\./);
+			assert.equal(await count("button"), 0);
+			// Long voice transcripts clamp cleanly behind a Show transcript / Hide transcript toggle.
+			const longPrompt = [
+				"Line one of the voice transcript.",
+				"Line two asking about the build status.",
+				"Line three mentioning the deployment target.",
+				"Line four with extra context about the rollout.",
+				"Line five confirming the final check.",
+			].join("\n");
+			await call("turn", { turn_id: "long-prompt", prompt: longPrompt, reply: "Everything is live." });
+			await browser.wait(has(last, "Everything is live."));
+			const toggle = last + " [data-transcript-toggle]";
+			assert.match(await browser.text(toggle), /Show transcript/);
+			const clampedH = (await browser.box(last + " p[data-clamped]")).height;
+			await browser.click(toggle);
+			await browser.wait(has(toggle, "Hide transcript"));
+			assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(last + " p[data-clamped]")})`), null);
+			const expandedH = (await browser.box(last + " p")).height;
+			assert.ok(expandedH > clampedH, `expanded transcript (${expandedH}) should exceed clamped (${clampedH})`);
+			await browser.click(toggle);
+			await browser.wait(has(toggle, "Show transcript"));
 			await call("turn", { turn_id: "short", reply: "One short line." });
 			await browser.wait(has(last, "One short line."));
 			assert.equal(await count("button"), 0);
@@ -337,6 +355,7 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			assert.deepEqual(await statuses("[data-action-trail] li"), ["done", "done", "done"]);
 			assert.match(await browser.text("[data-action-trail]"),
 				/Tech build thread[\s\S]*Running a command\.[\s\S]*pnpm test[\s\S]*Sending to Designer/);
+			await browser.settled(ticker);
 			await browser.click(ticker);
 			await browser.wait("!document.querySelector('[data-action-trail]')");
 			await call("live", { activity: ["Reading the notes", { label: "Checking the page", status: "failed" }, "Writing"] });

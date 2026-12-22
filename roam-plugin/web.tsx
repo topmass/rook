@@ -485,6 +485,21 @@ function visibleTurn(payload: Row): boolean {
 	return true;
 }
 
+/** The owner's prompt. Short prompts show cleanly; long voice transcripts clamp to 3 lines with an expand toggle. */
+function Prompt({ text, header }: { text: string; header: ReactNode }) {
+	const [open, setOpen] = useState(false);
+	const id = useId();
+	const collapsible = text.split("\n").length > 3 || text.length > 220;
+	return <div className={styles.ask}>
+		{header}
+		<p id={id} data-clamped={collapsible && !open ? "" : undefined}>{text}</p>
+		{collapsible && <button type="button" className={styles.pill} data-transcript-toggle=""
+			aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+			{open ? "Hide transcript" : "Show transcript"}<ChevronRightIcon aria-hidden />
+		</button>}
+	</div>;
+}
+
 function Turn({ payload }: { payload: Row }) {
 	const reply = payload.reply ?? payload.text;
 	const activity = payload.activity ?? payload.actions;
@@ -497,7 +512,7 @@ function Turn({ payload }: { payload: Row }) {
 		{typeof payload.created_at === "number" && <Moment at={payload.created_at} />}</div>;
 	return <article className={styles.turn}>
 		{asked ? <>
-			<div className={styles.ask}>{by("You")}<p>{asked}</p></div>
+			<Prompt text={asked} header={by("You")} />
 			<span className={styles.hidden}>Rook</span>
 		</> : by(tag)}
 		<ActionTicker steps={steps} quiet />

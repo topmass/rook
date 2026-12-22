@@ -1,5 +1,4 @@
-import { ChevronRightIcon } from "@earendil-works/pi-roam/v1/web";
-import { createElement, memo, useId, useMemo, useState, type ReactNode } from "react";
+import { createElement, memo, useMemo, type ReactNode } from "react";
 import styles from "./rook.module.css";
 
 type Block =
@@ -175,30 +174,28 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
 	return <div className={styles.markdown}><Blocks blocks={blocks} /></div>;
 });
 
-/** The words to show first, and the rest. The two parts together always hold the whole reply. */
+/** The lead paragraph and the written details. Both render expanded inline so the full answer is always visible. */
 function split(reply: string, spoken: string): { lead: Block[]; details: Block[] } {
 	const blocks = parse(reply);
-	if (spoken.trim() && spoken.trim() !== reply.trim()) return { lead: parse(spoken), details: blocks };
+	const voice = spoken.trim();
+	const trimmed = reply.trim();
+	if (voice && voice !== trimmed) {
+		const rest = trimmed.startsWith(voice) ? trimmed.slice(voice.length).trimStart() : reply;
+		return { lead: parse(voice), details: rest ? parse(rest) : [] };
+	}
 	const first = blocks.findIndex(block => block.kind !== "heading" && block.kind !== "rule") + 1;
 	const separated = /\S[^\S\n]*\n[^\S\n]*\n\s*\S/.test(reply.replace(/\r\n?/g, "\n"));
 	if (!first || first === blocks.length || !(separated || reply.length > 260)) return { lead: blocks, details: [] };
 	return { lead: blocks.slice(0, first), details: blocks.slice(first) };
 }
 
-/** Rook's written words: the lead in full, and the rest one press away. */
+/** Rook's written words: spoken lead and full written details expanded inline by default, like a Rook card. */
 export const Written = memo(function Written({ reply, spoken = "", quiet = false }: {
 	reply: string; spoken?: string; quiet?: boolean;
 }) {
-	const [open, setOpen] = useState(false);
-	const id = useId();
 	const { lead, details } = useMemo(() => split(reply, spoken), [reply, spoken]);
 	return <div className={styles.markdown} data-quiet={quiet || undefined}>
 		<div className={styles.lead}><Blocks blocks={lead} /></div>
-		{details.length > 0 && <>
-			<button type="button" className={styles.pill} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
-				{open ? "Hide details" : "Show details"}<ChevronRightIcon aria-hidden />
-			</button>
-			<div id={id} className={styles.details} hidden={!open}>{open && <Blocks blocks={details} />}</div>
-		</>}
+		{details.length > 0 && <div className={styles.details}><Blocks blocks={details} /></div>}
 	</div>;
 });
