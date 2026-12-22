@@ -1,7 +1,7 @@
 Bash prompt2_c bash_v2
 Edit writing2_b
-Glob search_cw
-Grep search_cw
+Glob prism3
+Grep prism3
 NotebookEdit writing2_b
 Read read7_a read7_b
 Skill cog2_a
@@ -14,7 +14,7 @@ build build_v2
 clipboard message_v2
 dark power2_a
 draft_slide film2_b film3_c
-find search_cw
+find prism3
 find_item chest2_a
 find_npc figure2_a
 find_object pickaxe3_e

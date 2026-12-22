@@ -979,7 +979,7 @@ fn offscreen_abi() {
         }
         assert!(command(r#"{"cmd":"theme","value":"dark"}"#));
         assert!(command(r#"{"cmd":"activity","activity":"find"}"#));
-        assert_eq!(frame(DT, 0).0["form"].text(), Some("search_cw"));
+        assert_eq!(frame(DT, 0).0["form"].text(), Some("prism3"));
         assert!(command(r#"{"cmd":"state","state":"listening"}"#));
         assert!(command(
             r#"{"cmd":"manifest","manifest":{"kind":"points","states":{"listening":"ear"}}}"#

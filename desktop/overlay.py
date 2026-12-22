@@ -479,8 +479,9 @@ ACTIVITY_FORMS = {"find_npc": "figure2_a", "find_quest": "exclaim2_a", "find_ite
                   "windows": "windows_v2", "service": "power2_a",
                   "tool": ("spinner2_b", "spinner2_c"),
                   "timer": "timer_cw", "background": ("spinner2_b", "spinner2_c")}
-# File search and search commands show the sculpted watchmaker loupe; a WoW waypoint keeps today's prism.
-ACTIVITY_FORMS.update(dict.fromkeys(pack_player.FIND_ACTIVITIES, "search_cw"), waypoint="prism")
+# Finding something shows the prism. File search and search commands show it built, the inner crystal first and its
+# cage round it (prism3, icons_read.py, the owner's pick of 2026-12-01); a WoW waypoint keeps today's prism.
+ACTIVITY_FORMS.update(dict.fromkeys(pack_player.FIND_ACTIVITIES, "prism3"), waypoint="prism")
 # The grocery tools, by the names their server gives them, and the render tools that put a slide on the desk.
 SHOPPING_ACTIVITIES = ("shopping", "search_products", "add_to_cart", "view_cart", "remove_from_cart",
                        "search_past_orders", "get_product_details")
@@ -23396,8 +23397,9 @@ def _check_render():
             scene.step(clock[0])
             clock[0] += TICK_MS / 1000
 
-    # File search shows the sculpted watchmaker loupe; a WoW waypoint keeps today's prism.
-    for tool, name in (("Grep", "search_cw"), ("Glob", "search_cw"), ("find", "search_cw"), ("waypoint", "prism")):
+    # Finding shows the prism. Plain thinking never does. File search
+    # shows the built prism (prism3); a WoW waypoint keeps today's.
+    for tool, name in (("Grep", "prism3"), ("Glob", "prism3"), ("find", "prism3"), ("waypoint", "prism")):
         seeker = _simulate(_thinking_on(tool), 3.0, lift=0)[0]
         assert seeker.form == name and devs_pack.eval_targets(name, _form(name), seeker, 3.0) is not None, tool
     assert devs_pack.THINK_OTHERS == ("lattice", "astrolabe", "tesseract", "escapement", "spinner2_a")
