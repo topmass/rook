@@ -190,11 +190,141 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			assert.match(mission, /Rook disconnected/);
 			assert.match(mission, /Build[\s\S]*working[\s\S]*local[\s\S]*Review[\s\S]*running/);
 			assert.match(mission, /Deploy[\s\S]*Herdr[\s\S]*asking[\s\S]*remote/);
-			assert.match(mission, /Pairing[\s\S]*Rotate code[\s\S]*Unpair/);
-			await browser.click("footer button:last-child");
-			await browser.wait('document.body.innerText.includes("Confirm unpair")');
-			await browser.click("footer button:first-child");
+			assert.doesNotMatch(await browser.text("body"), /Rotate code|Unpair/);
+			const has = (selector: string, words: string) =>
+				`document.querySelector(${JSON.stringify(selector)})?.innerText.includes(${JSON.stringify(words)})`;
+			const gear = 'button[aria-label="Pairing settings"]';
+			const settings = "[data-pairing-settings]";
+			await browser.click(gear);
+			await browser.settled(settings);
+			assert.match(await browser.text(settings), /Paired[\s\S]*Rotate code[\s\S]*Unpair/);
+			await browser.click(settings + " section button:last-child");
+			await browser.wait(has(settings, "Confirm unpair"));
+			await browser.click(settings + " section button:first-child");
+			await browser.wait(has(settings, "Rotate code"));
+			await browser.click(settings + " section button:first-child");
+			await browser.wait(has(settings, "Disconnect and rotate"));
+			await browser.escape();
+			await browser.wait(`!document.querySelector("${settings}")`);
+			await browser.click(gear);
+			await browser.settled(settings);
+			assert.doesNotMatch(await browser.text(settings), /Disconnect and rotate|Confirm unpair/);
+			await browser.click(gear);
+			await browser.wait(`!document.querySelector("${settings}")`);
 			assert.equal((await call("health")).connected, false);
+
+			await call("snapshot", {
+				flights: [], roster: [], snapshot_at: Date.now(), freshness: { work: "stale" },
+				work: [{ id: "w1", project: "site", wish: "Ship the page", state: "running", news: "The **build** passed.", try: "pnpm dev" }],
+				mailbox: [{ item_id: "m1", revision: 1, kind: "decision", title: "Pick a colour", detail: { first_choice: "gold" } }],
+			});
+			const lists = "[data-pane=mission]";
+			await browser.wait(has(lists, "Pick a colour"));
+			const listed = await browser.text(lists);
+			assert.match(listed, /No agents are working[\s\S]*decision[\s\S]*Pick a colour[\s\S]*first choice gold[\s\S]*Dismiss[\s\S]*Snooze 1h/);
+			assert.match(listed, /stale[\s\S]*site[\s\S]*running[\s\S]*Ship the page[\s\S]*The build passed\.[\s\S]*pnpm dev/);
+			assert.doesNotMatch(listed, /[{}]|\*\*|first_choice/);
+			await browser.click(lists + " [role=group] button:nth-child(3)");
+			await browser.wait("!" + has(lists, "Ship the page"));
+			assert.match(await browser.text(lists), /Pick a colour/);
+
+			const last = "[role=log] article:last-of-type";
+			const count = (selector: string) =>
+				browser.evaluate<number>(`document.querySelectorAll(${JSON.stringify(last + " " + selector)}).length`);
+			const reply = [
+				"The **deploy** ran `pnpm test`.", "## Results", "1. First\n   - Nested\n2. Second", "> Quoted *words*",
+				"```sh\necho **raw**\n```", "[Site](https://example.com/a) and [Unsafe](javascript:alert(1))", "The final line.",
+			].join("\n\n");
+			await call("turn", { turn_id: "written", prompt: "How did it go?", reply });
+			await browser.wait(has(last, "deploy"));
+			assert.match(await browser.text(last), /How did it go\?[\s\S]*The deploy ran pnpm test\.Show details$/);
+			assert.equal(await browser.text(last + " strong"), "deploy");
+			assert.equal(await browser.text(last + " code"), "pnpm test");
+			await browser.click(last + " button[aria-expanded=false]");
+			await browser.wait(has(last, "The final line."));
+			assert.match(await browser.text(last), /Hide details[\s\S]*Results[\s\S]*First[\s\S]*Nested[\s\S]*Second[\s\S]*Quoted words/);
+			assert.equal(await browser.text(last + " pre code"), "echo **raw**");
+			assert.deepEqual([await count("ol > li"), await count("ol ul > li"), await count("blockquote em"), await count("a")], [2, 1, 1, 1]);
+			assert.deepEqual(await browser.evaluate(
+				`(({ href, rel, target }) => [href, rel, target])(document.querySelector(${JSON.stringify(last + " a")}))`,
+			), ["https://example.com/a", "noopener noreferrer", "_blank"]);
+			await browser.click(last + " button[aria-expanded=true]");
+			await browser.wait("!" + has(last, "The final line."));
+			await call("turn", { turn_id: "spoken", prompt: "And now?", reply: "Every check is green.", spoken: "All done." });
+			await browser.wait(has(last, "All done."));
+			assert.doesNotMatch(await browser.text(last), /Every check is green/);
+			await browser.click(last + " button[aria-expanded=false]");
+			await browser.wait(has(last, "Every check is green."));
+			await call("turn", { turn_id: "short", reply: "One short line." });
+			await browser.wait(has(last, "One short line."));
+			assert.equal(await count("button"), 0);
+
+			const ticker = "[data-action-ticker]";
+			const statuses = (selector: string) => browser.evaluate<string[]>(
+				`[...document.querySelectorAll(${JSON.stringify(selector)})].map(each => each.dataset.status)`);
+			const gap = () => browser.evaluate<number>(
+				"(log => log.scrollHeight - log.clientHeight - log.scrollTop)(document.querySelector('[role=log]'))");
+			const steps: object[] = [{ label: "Sending this to the Tech build thread." }];
+			await call("live", { state: "thinking", activity: steps });
+			await browser.wait(has(ticker, "Tech build thread"));
+			assert.deepEqual(await statuses(ticker), ["running"]);
+			const line = (await browser.box(ticker)).height;
+			steps.push({ label: "Running a command.", detail: "pnpm test" });
+			await call("live", { activity: steps });
+			await browser.wait(has(ticker, "Running a command."));
+			assert.match(await browser.text(ticker), /pnpm test/);
+			assert.doesNotMatch(await browser.text(ticker), /Tech build thread/);
+			assert.equal((await browser.box(ticker)).height, line);
+			assert.equal(await browser.evaluate("document.querySelector('[data-action-trail]')"), null);
+			await browser.click(ticker);
+			await browser.wait("document.querySelector('[data-action-trail]')");
+			assert.deepEqual(await statuses("[data-action-trail] li"), ["done", "running"]);
+			steps.push({ label: "Sending to Designer", status: "done" });
+			await call("live", { activity: steps });
+			await browser.wait(has(ticker, "Sending to Designer"));
+			assert.deepEqual(await statuses(ticker), ["done"]);
+			assert.match(await browser.text(ticker), /3 actions/);
+			assert.deepEqual(await statuses("[data-action-trail] li"), ["done", "done", "done"]);
+			assert.match(await browser.text("[data-action-trail]"),
+				/Tech build thread[\s\S]*Running a command\.[\s\S]*pnpm test[\s\S]*Sending to Designer/);
+			await browser.click(ticker);
+			await browser.wait("!document.querySelector('[data-action-trail]')");
+			await call("live", { activity: ["Reading the notes", { label: "Checking the page", status: "failed" }, "Writing"] });
+			await browser.wait(has(ticker, "Writing"));
+			await browser.click(ticker);
+			await browser.wait("document.querySelector('[data-action-trail]')");
+			assert.deepEqual(await statuses("[data-action-trail] li"), ["done", "error", "running"]);
+
+			const streamed = "[data-streaming]";
+			const written = ["The **build** ran `pnpm test`.", "- First\n- Second", ...Array(12).fill("Another paragraph.")].join("\n\n");
+			await call("live", { state: "speaking", draft: written + "\n\nThe newest words." });
+			await browser.wait(has(streamed, "The newest words."));
+			assert.deepEqual(await statuses("[data-action-trail] li"), ["done", "error", "done"]);
+			assert.equal(await browser.text(streamed + " strong"), "build");
+			assert.equal(await browser.text(streamed + " code"), "pnpm test");
+			assert.equal(await browser.evaluate(`document.querySelectorAll("${streamed} li").length`), 2);
+			assert.equal(await browser.evaluate(`document.querySelector("${streamed} button")`), null);
+			assert.ok(await gap() < 1);
+			await browser.evaluate(`new Promise(done => {
+				const log = document.querySelector("[role=log]");
+				log.addEventListener("scroll", () => requestAnimationFrame(done), { once: true });
+				log.scrollTop -= 200;
+			})`);
+			await call("live", { draft: written + "\n\nThe newest words.\n\nWords below the reader." });
+			await browser.wait(has(streamed, "Words below the reader."));
+			assert.ok(await gap() > 200);
+			await call("live", { state: "paused" });
+			await browser.wait(`!document.querySelector("${streamed}")`);
+			await call("live", { draft: "", activity: [] });
+			await browser.wait(`!document.querySelector("${ticker}")`);
+			await call("turn", { turn_id: "trailed", reply: "Sent.",
+				activity: ["Reading the notes", { label: "Sending it", status: "running" }] });
+			await browser.wait(has(last, "Sent."));
+			assert.match(await browser.text(last), /Sending it2 actionsSent\.$/);
+			await browser.click(last + " " + ticker);
+			await browser.wait(`document.querySelector("${last} [data-action-trail]")`);
+			assert.deepEqual(await statuses(last + " [data-action-trail] li"), ["done", "done"]);
+
 			await call("live", { state: "thinking" });
 			await browser.wait('document.querySelector("[data-pane=chat]").innerText.includes("Steer when busy")');
 			await call("live", { state: "speaking", busy_mode: "queue" });
@@ -233,6 +363,18 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			await until(held.widgetState!, value => value.revision >= before + 4, within("two page submissions", context));
 			assert.deepEqual(held.widgetState!.value.value, { keep: true });
 			held.release();
+			const near = async (pane: string, share: number) => {
+				const actual = (await browser.box(`[data-pane=${pane}]`)).width / DESKTOP.width;
+				assert.ok(Math.abs(actual - share) < 0.01, `${pane} takes ${actual} of the width`);
+			};
+			await near("focus", 0.46);
+			await near("mission", 0.27);
+			await near("chat", 0.27);
+			await call("focus", { focused_target: null });
+			await browser.wait('!document.querySelector("[data-pane=focus]")');
+			await near("mission", 0.56);
+			await near("chat", 0.44);
+			assert.equal((await browser.box("[data-pane=mission]")).x, 0);
 			await browser.leave();
 			assert.deepEqual(browser.errors, []);
 			assert.deepEqual(server.pageErrors, []);
