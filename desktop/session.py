@@ -25,6 +25,7 @@ import time
 from uuid import uuid4
 
 import ble_proximity
+import bonjour
 import desk
 import journal
 import local_tls
@@ -425,6 +426,7 @@ class PhoneSession:
         self._desktop_spoken_turns = deque(maxlen=64)  # Turns already spoken on Mac speakers: never replay on phone.
         self.proximity = ble_proximity.ProximityTracker()
         self.ble_scanner = None
+        self.bonjour_advertiser = None
 
     # Events.
     def add_bridge_listener(self, callback):
@@ -498,6 +500,7 @@ class PhoneSession:
                     self._phone_session_at = time.monotonic()
                 elif client_name == "desktop" and source_name in ("spoken", "typed"):
                     self._phone_session_at = None
+                    self.proximity.clear_stale_away()
             elif kind == "request" and data.get("state") == "answered" and turn:
                 route = self._event_route(turn, "request")
                 raw_answer = (data.get("answer") or data.get("spoken") or data.get("text") or "").strip()
@@ -590,17 +593,18 @@ class PhoneSession:
         return "phone" if self._desktop_away() else "desktop"
 
     def _desktop_idle_seconds(self):
-        """Return seconds since desktop input, preferring OS-wide HID idle time when available."""
+        """Return seconds since desktop input, preferring OS-wide HID input (keyboard, mouse, modifiers) when available."""
         candidates = []
         platform = getattr(desk, "PLATFORM", None)
-        hid_fn = getattr(platform, "seconds_since_key", None)
-        if callable(hid_fn):
-            try:
-                hid = hid_fn()
-                if isinstance(hid, (int, float)) and hid >= 0:
-                    candidates.append(float(hid))
-            except Exception:
-                pass
+        for attr in ("seconds_since_input", "seconds_since_key"):
+            fn = getattr(platform, attr, None)
+            if callable(fn):
+                try:
+                    hid = fn()
+                    if isinstance(hid, (int, float)) and hid >= 0:
+                        candidates.append(float(hid))
+                except Exception:
+                    pass
         last_key = getattr(self.c, "last_key", None)
         if isinstance(last_key, (int, float)) and last_key > 0:
             candidates.append(max(0.0, time.monotonic() - last_key))
@@ -1510,6 +1514,18 @@ class PhoneSession:
             scanner = ble_proximity.MacBleScanner(self.proximity)
             if scanner.start():
                 self.ble_scanner = scanner
+        if self.server:
+            adv_port, adv_scheme = None, "http"
+            if tls_extra and tls_extra.get("tls_bundle"):
+                adv_port = self.server.tls_port or tls_extra.get("tls_port")
+                adv_scheme = "https"
+            elif lan:
+                adv_port = self.server.lan_port or self.server.port
+                adv_scheme = "http"
+            if adv_port:
+                advertiser = bonjour.BonjourAdvertiser(adv_port, scheme=adv_scheme)
+                if advertiser.start():
+                    self.bonjour_advertiser = advertiser
         return self.server
 
     async def read_name(self):
@@ -1527,6 +1543,9 @@ class PhoneSession:
             self.c.loop.create_task(self.read_name())
 
     async def stop(self):
+        if self.bonjour_advertiser:
+            advertiser, self.bonjour_advertiser = self.bonjour_advertiser, None
+            advertiser.stop()
         if self.ble_scanner:
             scanner, self.ble_scanner = self.ble_scanner, None
             scanner.stop()
