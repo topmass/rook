@@ -479,9 +479,9 @@ ACTIVITY_FORMS = {"find_npc": "figure2_a", "find_quest": "exclaim2_a", "find_ite
                   "windows": "windows_v2", "service": "power2_a",
                   "tool": ("spinner2_b", "spinner2_c"),
                   "timer": "timer_cw", "background": ("spinner2_b", "spinner2_c")}
-# Finding something shows the prism. File search and search commands show it built, the inner crystal first and its
-# cage round it (prism3, icons_read.py, the owner's pick of 2026-12-01); a WoW waypoint keeps today's prism.
-ACTIVITY_FORMS.update(dict.fromkeys(pack_player.FIND_ACTIVITIES, "prism3"), waypoint="prism")
+# Finding something shows the prism. File search and search commands show the solid cut crystal (prism2, icons_read.py);
+# a WoW waypoint keeps today's prism.
+ACTIVITY_FORMS.update(dict.fromkeys(pack_player.FIND_ACTIVITIES, "prism2"), waypoint="prism")
 # The grocery tools, by the names their server gives them, and the render tools that put a slide on the desk.
 SHOPPING_ACTIVITIES = ("shopping", "search_products", "add_to_cart", "view_cart", "remove_from_cart",
                        "search_past_orders", "get_product_details")
@@ -5342,9 +5342,9 @@ class FlightsState:
             self.flock.expire_events(now)
             return
         peek_always = self.view == "peek" and bool(self.orbit_fit)
-        koi_handoff = scene._koi_handoff_active(now) and not staged and scene.game_origin is None
+        koi_handoff = scene._koi_handoff_active(now) and not staged
         out = (staged or hovered or fan or koi_handoff
-               or ((self.view == "always" or peek_always) and scene.game_origin is None)
+               or self.view == "always" or peek_always
                ) and (scene.engine is not None or want is self.flock.stage)
         # Peek can also paint the fitted flight rows in Cairo.
         resting = scene.home and (scene.engine is not None or scene.form == "loop") and not scene.dispatch_active(now)
@@ -5354,9 +5354,10 @@ class FlightsState:
         give = scene._flights_can_draw() and (
             (self.staged and scene.form not in ("render", "frame")) or resting or self._fan_at_loop(scene, now)
             or koi_handoff or scene._infold())  # The orrery spirals in after its send, not faded in place.
-        if always and scene.engine and scene.game_origin is None:  # The planets stay out through every state.
+        if always and scene.engine:  # The planets stay out through every state, including in-game, except card reads.
             give = (scene._flights_can_draw() and not scene.flights_hidden and not scene.flights_card
-                    and not scene.flights_panel and scene.state not in ("frame", "permission", "hidden"))
+                    and not scene.flights_panel and scene.form != "frame"
+                    and scene.state not in ("frame", "permission", "hidden"))
         if self.orbit_fit and not self.orbit_fit["open"]:
             out = give = False
         if not self.flock.bodies and not (self.staged and self.flock.landed):
@@ -5925,8 +5926,8 @@ class Scene:
             self.koi_handoffs.pop(next(iter(self.koi_handoffs)))
 
     def _flights_can_draw(self):
-        """Desktop sends keep their orbit through the open answer card, including while docked in the Panel."""
-        desktop_send = (self.dispatch is not None or self._koi_handoff_active()) and not self.flights_staged and self.game_origin is None
+        """Sends keep their orbit through the open answer card, including while docked in the Panel or in-game."""
+        desktop_send = (self.dispatch is not None or self._koi_handoff_active()) and not self.flights_staged
         return (not self.dark and self.view is None and (self.spring_gl or self.orbit_fit is not None)
                 and (not self.flights_panel or desktop_send))
 
@@ -23398,8 +23399,8 @@ def _check_render():
             clock[0] += TICK_MS / 1000
 
     # Finding shows the prism. Plain thinking never does. File search
-    # shows the built prism (prism3); a WoW waypoint keeps today's.
-    for tool, name in (("Grep", "prism3"), ("Glob", "prism3"), ("find", "prism3"), ("waypoint", "prism")):
+    # shows the solid cut crystal (prism2); a WoW waypoint keeps today's.
+    for tool, name in (("Grep", "prism2"), ("Glob", "prism2"), ("find", "prism2"), ("waypoint", "prism")):
         seeker = _simulate(_thinking_on(tool), 3.0, lift=0)[0]
         assert seeker.form == name and devs_pack.eval_targets(name, _form(name), seeker, 3.0) is not None, tool
     assert devs_pack.THINK_OTHERS == ("lattice", "astrolabe", "tesseract", "escapement", "spinner2_a")

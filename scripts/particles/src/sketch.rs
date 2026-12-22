@@ -24,6 +24,7 @@ pub const NAMES: &[&str] = &[
     "overlook3_d",
     "pickaxe3_e",
     "power2_a",
+    "prism2",
     "prism3",
     "prompt2_c",
     "read7_a",
@@ -546,6 +547,30 @@ fn sketch_frame(
             render(view(0., -0.3), &|r| graph.place(&r[3..]), &clear);
         }
         "pickaxe3_e" => pickaxe(t, lock, landing(2), render),
+        "prism2" => {
+            let m = mm(rx(0.06 * (TAU * t / 13.).sin()), ry(0.3 * t));
+            let v = view(0., -0.22);
+            let vm = mm(v, m);
+            let light = unit([-0.42, -0.62, 0.66]);
+            let half = unit([light[0], light[1], light[2] + 1.]);
+            let pose = Pose { mat: m, ..STILL };
+            render(
+                v,
+                &|r| {
+                    let g = &r[3..];
+                    let n = mv(vm, xyz(&g[3..]));
+                    let h = dot(n, half).max(0.).powi(10);
+                    let (p, nm, _) = pose.place(g);
+                    let glow = if r[1] != 0. {
+                        1. + 0.15 * h
+                    } else {
+                        (1. + 0.6 * h) * (0.3 + 0.7 * n[2].max(0.))
+                    };
+                    (p, nm, glow)
+                },
+                &clear,
+            );
+        }
         "prism3" => polished(t, render),
         "read7_a" => tome(t, lock, render),
         "read7_b" => spectacles(t, lock, render),

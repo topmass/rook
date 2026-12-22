@@ -12,6 +12,7 @@ from pathlib import Path
 from reference import ov, scene
 
 import devs_pack as dp
+import icons_sculpted as sculpted
 import icons_system2 as system
 import icons_wow2 as sketches
 import icons_writing as writing
@@ -20,8 +21,8 @@ import icons_writing as writing
 def names():
     forms = {name for value in ov.ACTIVITY_FORMS.values()
              for name in ((value,) if isinstance(value, str) else value)}
-    forms.add("spinner2_a")
-    return sorted(forms - set(dp.SEND_FORMS) - {"power", "prism", "hourglass"})
+    forms.update(("spinner2_a", "book2_a", "message2_c", "message3_a", "prism2", "prism3", "tiles2_a", "tiles2_c"))
+    return sorted(forms - set(dp.SEND_FORMS) - set(sculpted.NAMES) - {"power", "prism", "hourglass"})
 
 
 def encode_rows(rows, kinds):
