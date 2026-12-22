@@ -640,10 +640,12 @@ dependencies = [
 name = "rook-particles"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "bytemuck",
  "miniz_oxide",
  "pollster",
  "wgpu",
+ "wgpu-hal",
 ]
 
 [[package]]
