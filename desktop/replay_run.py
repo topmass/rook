@@ -753,4 +753,5 @@ for line in sys.stdin:
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--check"]:
+    desk.refuse_real_state()
     asyncio.run(_check())

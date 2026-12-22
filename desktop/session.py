@@ -451,7 +451,7 @@ class PhoneSession:
             self.bridge_listeners.discard(callback)
 
     def _notify_bridge(self, *event):
-        if not self.bridge_listeners:
+        if not getattr(self, "bridge_listeners", None):
             return
 
         def notify(callback):

@@ -10909,7 +10909,8 @@ class Companion:
     def plugin_event_tasks(self, on):
         """Only plugins that opt in keep running in the dark. Shutdown stops them all."""
         commands = plugin_loader.event_commands()
-        wanted = (commands if on else plugin_loader.event_commands(dark=True)) if not self.exit.is_set() else ()
+        exiting = bool((ev := getattr(self, "exit", None)) and ev.is_set())
+        wanted = (commands if on else plugin_loader.event_commands(dark=True)) if not exiting else ()
         for name in commands:
             key = f"plugin events {name}"
             task = self.tasks.get(key)
@@ -10920,7 +10921,8 @@ class Companion:
                     task.cancel()
             elif task and not task.done() and task.cancelling():
                 task.add_done_callback(
-                    lambda _: self.plugin_event_tasks(not self.gone_dark() and not self.exit.is_set()))
+                    lambda _: self.plugin_event_tasks(
+                        not self.gone_dark() and not bool((ev := getattr(self, "exit", None)) and ev.is_set())))
             elif not task or task.done():
                 self.keep(key, lambda name=name: self.plugin_events(name), optional=True)
 
@@ -18737,10 +18739,13 @@ class Companion:
         try:
             await self.exit.wait()
         finally:
-            self.phone.remove_bridge_listener(self.roam_changed)
-            for task in self.roam_tasks:
+            if remove := getattr(self.phone, "remove_bridge_listener", None):
+                remove(self.roam_changed)
+            roam_tasks = getattr(self, "roam_tasks", ())
+            for task in roam_tasks:
                 task.cancel()
-            await asyncio.gather(*self.roam_tasks, return_exceptions=True)
+            if roam_tasks:
+                await asyncio.gather(*roam_tasks, return_exceptions=True)
             if self.realtime_front is not None:
                 if self.realtime_backend_task:
                     self.realtime_backend_task.cancel()

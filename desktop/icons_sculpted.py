@@ -1316,6 +1316,8 @@ def _check(name, seconds=16.0, fps=60):
 
 
 if __name__ == "__main__":
+    import desk
+    desk.refuse_real_state()
     from concurrent.futures import ProcessPoolExecutor
     with ProcessPoolExecutor() as pool:
         trouble = [name for name, good in zip(NAMES, pool.map(_check, NAMES)) if not good]

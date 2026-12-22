@@ -1,16 +1,54 @@
 # Use a normal PowerShell window. Elevated CI runners can inspect the dry run.
+[CmdletBinding(PositionalBinding=$false)]
 param(
-    [Alias('-dry-run')][switch]$DryRun,
-    [Alias('-yes')][switch]$Yes,
-    [Alias('-service')][ValidateSet('yes','no')][string]$Service,
-    [Alias('-agent')][ValidateSet('claude','codex','pi')][string]$Agent,
-    [Alias('-prefix')][string]$Prefix,
-    [Alias('-source')][string]$Source,
-    [Alias('-helper-path')][string]$HelperPath,
-    [Alias('-build-helper')][switch]$BuildHelper,
-    [Alias('-upgrade')][switch]$Upgrade
+    [switch]$DryRun,
+    [switch]$Yes,
+    [ValidateSet('yes','no')][string]$Service,
+    [ValidateSet('claude','codex','pi')][string]$Agent,
+    [string]$Prefix,
+    [string]$Source,
+    [string]$HelperPath,
+    [switch]$BuildHelper,
+    [switch]$Upgrade,
+    [Parameter(ValueFromRemainingArguments=$true)][string[]]$ExtraArgs
 )
 $ErrorActionPreference = 'Stop'
+if ($ExtraArgs) {
+    for ($i = 0; $i -lt $ExtraArgs.Count; $i++) {
+        $arg = $ExtraArgs[$i]
+        switch ($arg) {
+            '--dry-run'      { $DryRun = $true }
+            '--yes'          { $Yes = $true }
+            '--build-helper' { $BuildHelper = $true }
+            '--upgrade'      { $Upgrade = $true }
+            '--service' {
+                if ($i + 1 -ge $ExtraArgs.Count) { throw 'Missing value for --service.' }
+                $val = $ExtraArgs[++$i]
+                if ($val -notin 'yes','no') { throw "Invalid --service value '$val'. Use yes or no." }
+                $Service = $val
+            }
+            '--agent' {
+                if ($i + 1 -ge $ExtraArgs.Count) { throw 'Missing value for --agent.' }
+                $val = $ExtraArgs[++$i]
+                if ($val -notin 'claude','codex','pi') { throw "Invalid --agent value '$val'. Use claude, codex, or pi." }
+                $Agent = $val
+            }
+            '--prefix' {
+                if ($i + 1 -ge $ExtraArgs.Count) { throw 'Missing value for --prefix.' }
+                $Prefix = $ExtraArgs[++$i]
+            }
+            '--source' {
+                if ($i + 1 -ge $ExtraArgs.Count) { throw 'Missing value for --source.' }
+                $Source = $ExtraArgs[++$i]
+            }
+            '--helper-path' {
+                if ($i + 1 -ge $ExtraArgs.Count) { throw 'Missing value for --helper-path.' }
+                $HelperPath = $ExtraArgs[++$i]
+            }
+            default { throw "Unknown argument: $arg" }
+        }
+    }
+}
 if ($env:OS -ne 'Windows_NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or
     [Environment]::OSVersion.Version.Build -lt 19041) { throw 'Use 64-bit PowerShell on Windows 10 version 2004 or later.' }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
