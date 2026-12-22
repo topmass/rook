@@ -61,8 +61,8 @@ MEDIUM_TEMPERATURE_BAND = (0.6, 1.1)
 MEDIUM_TEMPERATURE = (0.9, *MEDIUM_TEMPERATURE_BAND)
 # Seconds per reported speech level block.
 LEVEL_STEP = 0.05
-# Match pw-play's 40 ms PipeWire buffer so levels align with heard sound.
-PLAYBACK_LATENCY = 0.04
+# Match pw-play's 100 ms PipeWire buffer so levels align with heard sound.
+PLAYBACK_LATENCY = 0.10
 
 
 class LevelMeter:

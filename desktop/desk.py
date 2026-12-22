@@ -170,15 +170,42 @@ class _PlaybackStop(threading.Event):
         return super().is_set()
 
 
-# Trailing silence written to pw-play before EOF so downstream PipeWire filter chains and ALSA buffers finish playing
-# voices that end right after the final phoneme (such as Qwen3-TTS) without clipping the last syllable.
-LINUX_TAIL_PAD_SECONDS = 0.30
-# Linux pausable playback slices PCM into short chunks so Pause cuts cleanly within ~20 ms, with a small
-# conservative overlap on Resume so no syllable boundary is lost across the stream restart.
+# Trailing silence written to pw-play before EOF so downstream PipeWire filter chains, Bluetooth A2DP sinks,
+# and ALSA buffers finish playing voices that end right after the final phoneme without clipping the last syllable.
+LINUX_TAIL_PAD_SECONDS = 0.50
+# PipeWire stream buffer for spoken replies (large enough for Bluetooth A2DP and active game quanta without underruns).
+LINUX_PLAY_LATENCY = "100ms"
+# Linux pausable playback slices PCM into short chunks so Pause cuts cleanly within ~20 ms, with enough pacing
+# lead to keep PipeWire's 100 ms buffer fed and a conservative overlap on Resume so no syllable boundary is lost.
 LINUX_SLICE_SECONDS = 0.02
-LINUX_PACE_LEAD_SECONDS = 0.06
+LINUX_PACE_LEAD_SECONDS = 0.20
 LINUX_RESUME_OVERLAP_SECONDS = 0.04
 PLAYBACK_PARKED = "__parked__"
+
+
+def _drain_pw_stderr(proc):
+    """Forward non-empty pw-play stderr lines to sys.stderr so PipeWire diagnostics reach the service log."""
+    err = getattr(proc, "stderr", None)
+    if err is None:
+        return None
+
+    def _read():
+        try:
+            for raw in err:
+                line = (raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)).strip()
+                if line:
+                    print(f"pw-play: {line}", file=sys.stderr, flush=True)
+        except Exception:
+            pass
+        finally:
+            try:
+                err.close()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_read, daemon=True)
+    t.start()
+    return t
 
 
 class PlaybackPause:
@@ -797,10 +824,11 @@ class _Linux:
             error = None
             with subprocess.Popen(
                 ["pw-play", "--raw", "--rate", str(sample_rate),
-                 "--channels", "1", "--format", "s16", "--latency", "40ms",
+                 "--channels", "1", "--format", "s16", "--latency", LINUX_PLAY_LATENCY,
                  "--volume", str(volume), "-"],
-                stdin=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                stdin=subprocess.PIPE, stderr=subprocess.PIPE,
             ) as player:
+                _drain_pw_stderr(player)
                 def stop_player():
                     while player.poll() is None:
                         if stop.wait(0.01) or stop.is_set():
@@ -858,7 +886,9 @@ class _Linux:
                         player.stdin.write(tail)
                         player.stdin.flush()
                     player.stdin.close()
-                    if player.wait() and not stop.is_set():
+                    rc = player.wait()
+                    if rc and not stop.is_set():
+                        print(f"pw-play exited with code {rc}", file=sys.stderr, flush=True)
                         error = "PipeWire could not play the reply."
                 except BrokenPipeError:
                     # A terminated player can also reject the buffered writer's final flush.
@@ -867,6 +897,7 @@ class _Linux:
                     except BrokenPipeError:
                         pass
                     if not stop.is_set():
+                        print("pw-play: broken pipe during playback", file=sys.stderr, flush=True)
                         error = "PipeWire closed the audio stream."
                 finally:
                     if levels is not None:
@@ -876,7 +907,7 @@ class _Linux:
             return error
 
         # Pausable Linux path: producer streams uninterrupted into chunks while consumer paces 20 ms slices
-        # into pw-play, drops the 300 ms EOF tail pad on Pause, and parks once generation finishes.
+        # into pw-play, drops the EOF tail pad on Pause, and parks once generation finishes.
         chunks, made, finished, halt = queue.Queue(), [0, 0, 0], threading.Event(), threading.Event()
         producer_done = threading.Event()
 
@@ -916,7 +947,10 @@ class _Linux:
         slice_bytes = max(2, int(sample_rate * LINUX_SLICE_SECONDS) * 2)
         lead_frames = max(1, int(sample_rate * LINUX_PACE_LEAD_SECONDS))
         overlap_frames = max(0, int(sample_rate * LINUX_RESUME_OVERLAP_SECONDS))
-        history_cap = max(slice_bytes * 4, int(sample_rate * 0.4) * 2)
+        history_cap = max(
+            slice_bytes * 4,
+            int(sample_rate * max(0.5, LINUX_PACE_LEAD_SECONDS + LINUX_RESUME_OVERLAP_SECONDS + 0.25)) * 2,
+        )
         history = bytearray()
         player = None
         player_stop = None
@@ -944,6 +978,7 @@ class _Linux:
                     proc.terminate()
                 rc = proc.wait()
                 if drain_tail and rc and not stop.is_set():
+                    print(f"pw-play exited with code {rc}", file=sys.stderr, flush=True)
                     rc_err = "PipeWire could not play the reply."
             except BrokenPipeError:
                 try:
@@ -952,6 +987,7 @@ class _Linux:
                 except BrokenPipeError:
                     pass
                 if drain_tail and not stop.is_set():
+                    print("pw-play: broken pipe while draining playback", file=sys.stderr, flush=True)
                     rc_err = "PipeWire closed the audio stream."
             return rc_err
 
@@ -959,10 +995,11 @@ class _Linux:
             nonlocal player, player_stop, stream_start
             proc = subprocess.Popen(
                 ["pw-play", "--raw", "--rate", str(sample_rate),
-                 "--channels", "1", "--format", "s16", "--latency", "40ms",
+                 "--channels", "1", "--format", "s16", "--latency", LINUX_PLAY_LATENCY,
                  "--volume", str(volume), "-"],
-                stdin=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                stdin=subprocess.PIPE, stderr=subprocess.PIPE,
             )
+            _drain_pw_stderr(proc)
             ev = threading.Event()
             player, player_stop, stream_start = proc, ev, time.monotonic()
 
@@ -1061,10 +1098,14 @@ class _Linux:
                 if player is None:
                     open_player()
 
-                # Pace writes slightly ahead of real time so Pause stops cleanly with minimal buffered audio.
+                # Pace writes ahead of real time so Pause stops cleanly while keeping PipeWire's buffer fed.
                 while not stop.is_set() and not pause_ctrl.paused:
                     now = time.monotonic()
                     est_played = base_frames + int((now - stream_start) * sample_rate)
+                    if est_played > written_frames:
+                        # Playback drained during a producer stall; re-anchor so later slices pace smoothly.
+                        stream_start = now - (written_frames - base_frames) / sample_rate
+                        est_played = written_frames
                     if written_frames - est_played <= lead_frames:
                         break
                     with pause_ctrl.cond:
@@ -1083,6 +1124,7 @@ class _Linux:
                 except BrokenPipeError:
                     if pause_ctrl.paused or stop.is_set():
                         continue
+                    print("pw-play: broken pipe during playback", file=sys.stderr, flush=True)
                     error = "PipeWire closed the audio stream."
                     break
                 voiced(played, chunk)
@@ -5276,12 +5318,15 @@ elif args not in (["audio", "set-volume", "9", "32768"], ["media", "pause", "org
             assert stop.is_set() == (muted is None) and played[0] == 1200
 
     # Linux play_pcm appends a trailing silence drain pad to pw-play before EOF (and skips it when stopped).
-    written_lin = []
+    import io
+    written_lin, pw_cmds_lin = [], []
 
     class FakePwPlayer:
-        def __init__(self, *_a, **_k):
+        def __init__(self, cmd, *_a, **_k):
+            pw_cmds_lin.append(cmd)
             self.stdin = Mock()
             self.stdin.write.side_effect = written_lin.append
+            self.stderr = io.BytesIO(b"stream warning: xrun\n")
             self._rc = None
 
         def __enter__(self):
@@ -5300,18 +5345,27 @@ elif args not in (["audio", "set-volume", "9", "32768"], ["media", "pause", "org
         def terminate(self):
             self._rc = -15
 
-    with patch("subprocess.Popen", FakePwPlayer):
+    stderr_capture = io.StringIO()
+    with patch("subprocess.Popen", FakePwPlayer), patch("sys.stderr", stderr_capture):
         l_stop, l_played, l_started, l_lengths = threading.Event(), [0, 0, 0], [], []
         assert _Linux().play_pcm(24000, 0.5, lambda *_: [pcm], "Hi", l_stop, voiced,
                                  lambda: l_started.append(1), l_lengths.append, l_played) is None
         expected_pad = b"\x00\x00" * int(24000 * LINUX_TAIL_PAD_SECONDS)
         assert written_lin == [pcm, expected_pad] and l_played[0] == 1200 and l_lengths == [0.05], (written_lin, l_played, l_lengths)
+        assert "--latency" in pw_cmds_lin[0] and pw_cmds_lin[0][pw_cmds_lin[0].index("--latency") + 1] == LINUX_PLAY_LATENCY, pw_cmds_lin
+    # Wait briefly for the daemon stderr drain thread to flush the captured line.
+    for _ in range(50):
+        if "pw-play: stream warning: xrun" in stderr_capture.getvalue():
+            break
+        time.sleep(0.005)
+    assert "pw-play: stream warning: xrun" in stderr_capture.getvalue(), stderr_capture.getvalue()
 
     # Linux pausable play_pcm: pause drops tail pad, parks once producer finishes, and resume_parked() replays with overlap + EOF pad.
-    written_p, terminated_p = [], []
+    written_p, terminated_p, pw_cmds_p = [], [], []
 
     class FakePausablePwPlayer:
-        def __init__(self, *_a, **_k):
+        def __init__(self, cmd, *_a, **_k):
+            pw_cmds_p.append(cmd)
             self.stdin = Mock()
             self.stdin.closed = False
             self.stdin.write.side_effect = written_p.append
@@ -5354,14 +5408,50 @@ elif args not in (["audio", "set-volume", "9", "32768"], ["media", "pause", "org
         res = lin.play_pcm(24000, 0.5, gen_pause, "Pause me", p_stop, voiced, p_began.set, lambda _l: None,
                            p_played, pause_ctrl=p_ctrl)
         assert res == PLAYBACK_PARKED and p_ctrl.acked_paused and p_events == [("paused", 1, p_ctrl.frame, 24000)], (res, p_events)
-        assert expected_pad not in written_p, "Pause must drop the 300ms EOF tail pad"
+        assert expected_pad not in written_p, "Pause must drop the EOF tail pad"
         assert terminated_p, "Pause must terminate the active pw-play process"
+        assert "--latency" in pw_cmds_p[0] and pw_cmds_p[0][pw_cmds_p[0].index("--latency") + 1] == LINUX_PLAY_LATENCY, pw_cmds_p
         p_ctrl.request_resume(2)
         res2 = lin.resume_parked(p_ctrl.parked, p_stop, p_ctrl)
         assert res2 is None and not p_ctrl.acked_paused, (res2, p_ctrl.acked_paused)
         assert p_events[-1][0] == "resumed" and p_events[-1][1] == 2, p_events
-        assert written_p[-1] == expected_pad, "Normal EOF after resume must restore the 300ms tail pad"
+        assert written_p[-1] == expected_pad, "Normal EOF after resume must restore the EOF tail pad"
         close_parked(p_ctrl.parked)
+
+    # Linux pausable play_pcm re-anchors the pacing clock after a mid-stream producer stall so audio does not burst-dump.
+    stall_times = []
+
+    class FakeStallPwPlayer:
+        def __init__(self, *_a, **_k):
+            self.stdin = Mock()
+            self.stdin.closed = False
+            self.stdin.write.side_effect = lambda data: stall_times.append((time.monotonic(), len(data)))
+            self._rc = None
+
+        def poll(self):
+            return self._rc
+
+        def wait(self, timeout=None):
+            self._rc = 0
+            return 0
+
+        def terminate(self):
+            self._rc = -15
+
+    with patch("subprocess.Popen", FakeStallPwPlayer):
+        s_ctrl = PlaybackPause()
+        s_stop, s_played = threading.Event(), [0, 0, 0]
+
+        def gen_stall(_text, _stop):
+            yield b"\x00\x04" * 480  # 20 ms slice
+            time.sleep(0.18)          # producer stalls well past the 20 ms slice
+            yield b"\x00\x04" * 7200  # 300 ms burst (> 200 ms pace lead)
+
+        assert _Linux().play_pcm(24000, 0.5, gen_stall, "Stall", s_stop, voiced, lambda: None, lambda _l: None,
+                                 s_played, pause_ctrl=s_ctrl) is None
+        # Exclude the initial slice and final EOF pad; the 300 ms burst must be paced over > 0.05 s instead of dumped instantly.
+        burst_writes = [t for t, n in stall_times[1:-1] if n > 0]
+        assert len(burst_writes) >= 10 and (burst_writes[-1] - burst_writes[0]) >= 0.05, stall_times
 
     async def inbox_check(path):
         received = []
