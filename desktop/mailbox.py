@@ -658,9 +658,9 @@ def _source_key_and_flags(kind, *, summary, machine, thread, run, request_data, 
             raise ValueError("A pull request item requires owner/repo#number.")
         return f"pr:{pr_ref}", run, False
     if kind in ("update", "wish"):
-        # A replay of the same result keeps its row. Separate wishes can have the same words.
+        # One row per work item across follow-up runs and replays; separate work items stay distinct.
         identity = work_id or _norm_hash(summary)
-        event = run or ("" if work_id else observed_at)
+        event = "" if work_id else (run or observed_at)
         return f"{kind}:{machine or ''}:{thread or ''}:{event}:{identity}", run, False
     if kind == "reminder":
         day = datetime.fromtimestamp(observed_at).strftime("%Y-%m-%d")
@@ -910,6 +910,24 @@ def _observe_in_tx(
             return _row_to_item(active_q)
 
     existing = conn.execute("SELECT * FROM items WHERE source_key = ?", (source_key,)).fetchone()
+    if existing is None and kind in ("update", "review"):
+        # Update an active Mailbox item in place for the same work item or follow-up on the same thread,
+        # preserving its original created timestamp so its position in the feed never jumps.
+        # Keep held show media reviews separate from finish/status reviews on the same thread.
+        is_show = bool(stored_run and str(stored_run).startswith(("show:", "show-")))
+        if work_id is not None and not is_show:
+            existing = conn.execute(
+                "SELECT * FROM items WHERE kind IN ('update', 'review') AND work_id = ? "
+                "AND state IN ('open', 'snoozed') ORDER BY created ASC LIMIT 1",
+                (str(work_id),),
+            ).fetchone()
+        elif resolved_machine and clean_thread and not is_show:
+            existing = conn.execute(
+                "SELECT * FROM items WHERE kind = ? AND machine = ? AND thread = ? "
+                "AND work_id IS NULL AND coalesce(run, '') NOT LIKE 'show:%' AND coalesce(run, '') NOT LIKE 'show-%' "
+                "AND state IN ('open', 'snoozed') ORDER BY created ASC LIMIT 1",
+                (kind, resolved_machine, clean_thread),
+            ).fetchone()
     if existing is not None:
         if obs_at < existing["observed_at"]:
             return _row_to_item(existing)
@@ -2248,6 +2266,29 @@ def _run_check_body(root, now, relay_script):
             conn.execute("ALTER TABLE items DROP COLUMN kept")
         first = add("update", "Ready", work_id=1, path=linked)
         second = capture("update", "Ready", work_id="2", path=linked)
+        # Follow-up updates on the same work item or thread update in place and preserve original created time.
+        dedup_db = linked.with_name("dedup.db")
+        t0 = 1_700_000_000.0
+        u1 = observe("update", "Fix Pi Roam chat scroll", detail="First pass done.", machine="nobara-pc",
+                     thread="t-ui", run="run-1", work_id="1402", observed_at=t0, path=dedup_db)
+        u_newer = observe("update", "Fix CI runs", detail="CI green.", machine="nobara-pc",
+                          thread="t-ci", run="run-1", work_id="1407", observed_at=t0 + 60, path=dedup_db)
+        u1_followup = observe("update", "Fix Pi Roam chat scroll", detail="Follow-up nudge finished.",
+                              machine="nobara-pc", thread="t-ui", run="run-2", work_id="1402",
+                              observed_at=t0 + 120, path=dedup_db)
+        assert u1_followup["id"] == u1["id"] and u1_followup["created"] == u1["created"] == t0, (u1, u1_followup)
+        assert u1_followup["updated"] == t0 + 120 and u1_followup["detail"] == "Follow-up nudge finished."
+        # Thread follow-up review without a work_id updates in place with stable created time, keeping show reviews distinct.
+        r1 = observe("review", "Designer finished pass 1", detail="Pass 1", machine="nobara-pc",
+                     thread="t-rev", run="run-a", observed_at=t0 + 10, path=dedup_db)
+        r_show = observe("review", "Designer shows a picture: Chart.", detail="File: /x/chart.png", machine="nobara-pc",
+                         thread="t-rev", run="show:1", observed_at=t0 + 20, path=dedup_db)
+        r2 = observe("review", "Designer finished pass 2", detail="Pass 2", machine="nobara-pc",
+                     thread="t-rev", run="run-b", observed_at=t0 + 90, path=dedup_db)
+        assert r2["id"] == r1["id"] and r2["created"] == r1["created"] == t0 + 10 and r2["summary"] == "Designer finished pass 2"
+        assert r_show["id"] != r1["id"]
+        open_updates = [i for i in items(path=dedup_db) if i["id"] in (u1["id"], u_newer["id"])]
+        assert [i["id"] for i in open_updates] == [u1["id"], u_newer["id"]]  # Stable created order.
         wish = add("wish", "Make a preview", work_id=3, path=linked)
         assert not first["kept"] and keep(second["id"], path=linked)["kept"]
         assert not checkin(time.time() + 86400, path=linked)[0]

@@ -15971,7 +15971,8 @@ class Companion:
             if numbers is not None and entry["id"] not in numbers:
                 continue
             try:
-                item = mailbox.observe("update", work.line(entry, time.time()), detail=text, work_id=entry["id"],
+                item = mailbox.observe("update", work.mailbox_headline(entry),
+                                       detail=text or work.line(entry, time.time()), work_id=entry["id"],
                                        machine=entry["machine"], thread=entry["thread"], run=source.get("run"),
                                        project=entry.get("project"))
             except (mailbox.MailboxError, OSError) as exc:

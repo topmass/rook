@@ -242,6 +242,8 @@ DONE_MEANS = re.compile(r"\bDone means: ([^\n]+)")
 # work above.", answers it.
 NEW_REQUEST = re.compile(r"\bthis[ \t]+is[ \t]+a[ \t]+new[ \t]+request[ \t]+in[ \t]+this[ \t]+thread\b", re.I)
 SUPERSEDED = "answered, and later work on its thread carries it on"
+# Internal Rook nudges sent to a thread (never new owner work): join an unclosed entry on that thread.
+INTERNAL_NUDGE = re.compile(r"^\s*(?:nudge\s+from\s+rook|rook\s+internal\s+nudge)\b", re.I)
 # Boilerplate headers in handoff briefs that should never become the entry's displayed wish or title.
 BOILERPLATE_LINE = re.compile(
     r"^(?:"
@@ -290,6 +292,11 @@ def display_title(entry):
     if title and not is_boilerplate(title):
         return title
     return None if is_boilerplate(wish) else wish
+
+
+def mailbox_headline(entry):
+    """Clean short headline for a Mailbox card from a work entry: prefer its short task name over raw speech."""
+    return display_title(entry) or where(entry)
 
 
 def name_form(text):
@@ -344,6 +351,9 @@ def for_send(data, tool, machine, thread, title, message, key, by, now, project=
         entry = untaken[-1] if untaken else None
     else:
         if entry := next((e for e in reversed(mine) if is_open(e) and e["state"] in OPEN), None):
+            return entry
+        if INTERNAL_NUDGE.search(str(message or "")) and (
+                entry := next((e for e in reversed(mine) if is_open(e)), None)):
             return entry
     fields = {key_: value for key_, value in from_send(message).items() if value}
     if entry:
@@ -879,6 +889,17 @@ def check():
     assert for_send(data, "t3_thread_send", "oak", "t-5", None, brief, "call:1", "rook", now) is e  # The same call.
     assert for_send(data, "t3_thread_send", "oak", "t-5", None, "Follow-up from Test Owner: \"also cents\"", "call:2",
                     "rook", now) is e and len(data["entries"]) == 1  # A follow-up joins the open entry.
+    # A follow-up or nudge on a thread whose entry just finished (still unclosed) joins it instead of spawning a duplicate.
+    finished_follow = empty()
+    done_entry = for_send(finished_follow, "t3_thread_send", "oak", "t-live", None,
+                          "New work on Rook's list: Fix Pi Roam chat scroll.\n\nTest Owner said: \"it jumps around\"",
+                          "call:live1", "rook", now, "rook")
+    change(done_entry, {"state": "live"}, "thread t-live", now + 1)
+    nudge_entry = for_send(finished_follow, "t3_thread_send", "oak", "t-live", None,
+                           "Nudge from Rook (not Test Owner): Your background command sat for 30 minutes.",
+                           "call:live2", "rook", now + 2, "rook")
+    assert nudge_entry is done_entry and len(finished_follow["entries"]) == 1, finished_follow["entries"]
+    assert mailbox_headline(done_entry) == "Fix Pi Roam chat scroll", mailbox_headline(done_entry)
     second = for_send(data, "t3_thread_send", "oak", "t-5", None, brief.replace("export rounding", "tax"), "call:3",
                       "rook", now)
     assert second["id"] == 2 and second["name"] == "tax"  # New work to a busy thread: its own entry, never e's.

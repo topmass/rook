@@ -140,17 +140,21 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 		],
 		work: [], mailbox: [], roster: [],
 		prs: [
+			{ repo: "org/rook", number: 11, title: "Draft theme tweak", url: "https://github.com/org/rook/pull/11",
+				branch: "draft/theme", state: "draft", ci: "pending", project: "rook" },
 			{ repo: "org/rook", number: 42, title: "Fix chat", url: "https://github.com/org/rook/pull/42",
 				branch: "fix/chat", state: "ready", ci: "passing", thread: "Rook Tech", project: "rook" },
 			{ repo: "org/rook", number: 15, title: "Audit release", url: "https://github.com/org/rook/pull/15",
-				branch: "audit/release", state: "open",
+				branch: "audit/release", state: "open", ci: "failing", has_conflict: true,
 				thread: "From Rook: Neon Reviewer long multi-line handoff summary that would otherwise stretch the active pull request card vertically across many lines in Mission Control" },
+			{ repo: "org/rook", number: 28, title: "Needs review", url: "https://github.com/org/rook/pull/28",
+				branch: "feat/review", state: "open", ci: "passing", review_decision: "changes_requested", project: "rook" },
 		],
 		snapshot_at: Date.now(), freshness: { prs: "ok" },
 	});
-	await until(console.mission, value => value.flights.length === 2 && (value.prs?.length ?? 0) === 2,
+	await until(console.mission, value => value.flights.length === 2 && (value.prs?.length ?? 0) === 4,
 		within("new flights and prs", context));
-	assert.equal(console.mission.value.prs?.[0]?.number, 42);
+	assert.equal(console.mission.value.prs?.[1]?.number, 42);
 	assert.deepEqual(console.mission.value.focused_target, target);
 	await console.send({ kind: "chat_send", payload: { text: "Hello" } }, context);
 	await console.send({ kind: "chat_stop", payload: {} }, context);
@@ -211,16 +215,35 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			assert.match(await browser.text("body"), /Mission Control/);
 			const mission = await browser.text("[data-pane=mission]");
 			assert.match(mission, /Rook disconnected/);
-			assert.match(mission, /Build[\s\S]*working[\s\S]*local[\s\S]*Review[\s\S]*running/);
+			assert.match(mission, /Build[\s\S]*1 subagent[\s\S]*working[\s\S]*local[\s\S]*Review[\s\S]*running/);
 			assert.match(mission, /Deploy[\s\S]*Herdr[\s\S]*asking[\s\S]*remote/);
 			assert.ok((await browser.box("[data-pane=mission] header [data-infinity-mark]")).width > 0);
-			const pull = "[data-pull-request]";
-			assert.match(await browser.text(pull),
+			// PRs sort by action priority (failing/conflict -> review/changes -> ready -> draft) in a vertical stack.
+			const prOrder = await browser.evaluate<string[]>(
+				`[...document.querySelectorAll("[data-pr-feed] [data-pull-request]")].map(el => el.querySelector("code")?.textContent?.trim() ?? "")`);
+			assert.deepEqual(prOrder, ["#15", "#28", "#42", "#11"]);
+			const prSlot1 = await browser.box("[data-pr-feed] > div:nth-child(1)");
+			const prSlot2 = await browser.box("[data-pr-feed] > div:nth-child(2)");
+			assert.ok(prSlot1.y < prSlot2.y && Math.abs(prSlot1.x - prSlot2.x) < 2);
+			const pull42 = "[data-pr-feed] > div:nth-child(3) [data-pull-request]";
+			assert.match(await browser.text(pull42),
 				/#42[\s\S]*Fix chat[\s\S]*ready[\s\S]*CI passing[\s\S]*org\/rook[\s\S]*fix\/chat[\s\S]*Rook Tech/);
-			assert.equal(await browser.evaluate(`document.querySelector("${pull} a").href`), "https://github.com/org/rook/pull/42");
-			const longThread = await browser.box(`${pull}:nth-of-type(2) [data-pr-thread]`);
+			assert.equal(await browser.evaluate(`document.querySelector("${pull42} a").href`), "https://github.com/org/rook/pull/42");
+			const longThread = await browser.box("[data-pr-feed] > div:nth-child(1) [data-pr-thread]");
 			assert.ok(longThread.height <= 46, `clamped PR thread height was ${longThread.height}px`);
 			const tile = (index: number) => `[data-pane=mission] [role=group] button:nth-child(${index})`;
+			// Archiving a PR fades it out, updates the PRs metric count, persists, and can be unarchived cleanly.
+			assert.match(await browser.text(tile(3)), /^4\b/);
+			await browser.click(`${pull42} [data-pr-archive]`);
+			await browser.wait("document.querySelectorAll('[data-pr-feed] > div[class] [data-pull-request]').length === 3");
+			assert.match(await browser.text(tile(3)), /^3\b/);
+			assert.match(await browser.text("[data-pr-archived-toggle]"), /Show archived \(1\)/);
+			await browser.click("[data-pr-archived-toggle]");
+			await browser.wait("document.querySelector('[data-pr-archived-list]')");
+			assert.match(await browser.text("[data-pr-archived-list]"), /#42[\s\S]*Fix chat/);
+			await browser.click("[data-pr-archived-list] [data-pr-unarchive]");
+			await browser.wait("!document.querySelector('[data-pr-archived-toggle]')");
+			assert.match(await browser.text(tile(3)), /^4\b/);
 			const listed = () => browser.evaluate<string[]>(
 				"[...document.querySelectorAll('[data-section]')].map(each => each.dataset.section)");
 			assert.deepEqual(await listed(), ["flights", "prs", "mailbox", "work"]);
@@ -261,7 +284,10 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			const nowSec = Math.floor(Date.now() / 1000);
 			await call("snapshot", {
 				flights: [], roster: [], prs: [], snapshot_at: Date.now(), freshness: { work: "stale" },
-				work: [{ id: "w1", project: "site", wish: "Ship the page", state: "running", news: "The **build** passed.", try: "pnpm dev" }],
+				work: [
+					{ id: "101", project: "site", wish: "Older done task", state: "done", news: "Finished cleanup.", changed: nowSec - 3600 },
+					{ id: "102", project: "site", wish: "Ship the page", state: "running", news: "The **build** passed.", try: "pnpm dev", commit: "abcdef1234", changed: nowSec - 30 },
+				],
 				mailbox: [
 					{
 						item_id: "m1", revision: 1, kind: "update", project: "rook", machine: "desktop",
@@ -284,14 +310,57 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			await browser.wait(has(lists, "Pick a colour"));
 			const items = await browser.text(lists);
 			assert.match(items, /No agents are working[\s\S]*No unmerged PRs managed by Rook right now\.[\s\S]*decision[\s\S]*Pick a colour[\s\S]*Dismiss[\s\S]*Snooze 1h[\s\S]*Older build report/);
-			assert.match(items, /stale[\s\S]*site[\s\S]*running[\s\S]*Ship the page[\s\S]*The build passed\.[\s\S]*pnpm dev/);
+			assert.match(items, /stale[\s\S]*running[\s\S]*site[\s\S]*abcdef1[\s\S]*Ship the page[\s\S]*The build passed\./);
 			assert.doesNotMatch(items, /[{}]|\*\*|###|file:\/\/\/|\[id 1402\]|first_choice/);
-			// Vertical feed order: newest item (m2) sits directly above older item (m1), full-width.
+			// Work renders as a newest-first vertical ledger with click-to-expand details and live client-side search.
+			const workRow1 = await browser.box("[data-work-ledger] [data-work-row]:nth-of-type(1)");
+			const workRow2 = await browser.box("[data-work-ledger] [data-work-row]:nth-of-type(2)");
+			assert.ok(workRow1.y < workRow2.y && Math.abs(workRow1.x - workRow2.x) < 2);
+			assert.match(await browser.text("[data-work-row]:nth-of-type(1)"), /Ship the page/);
+			assert.match(await browser.text("[data-work-row]:nth-of-type(2)"), /Older done task/);
+			assert.equal(await browser.evaluate("document.querySelector('[data-work-detail]')"), null);
+			await browser.click("[data-work-row]:nth-of-type(1) [data-work-trigger]");
+			await browser.wait("document.querySelector('[data-work-detail]')");
+			assert.match(await browser.text("[data-work-detail]"), /The build passed\.[\s\S]*Try[\s\S]*pnpm dev/);
+			await browser.type("[data-work-search]", "Older done");
+			await browser.wait("document.querySelectorAll('[data-work-row]').length === 1");
+			assert.match(await browser.text("[data-work-row]"), /Older done task/);
+			await browser.click('button[aria-label="Clear work search"]');
+			await browser.wait("document.querySelectorAll('[data-work-row]').length === 2");
+			// Vertical feed order: newest-created item (m2) sits directly above older-created item (m1), full-width.
 			const topMail = await browser.box("[data-mail-card]:nth-of-type(1)");
 			const firstSlot = await browser.box("[data-mailbox-feed] > div:nth-child(1)");
 			const secondSlot = await browser.box("[data-mailbox-feed] > div:nth-child(2)");
 			assert.ok(firstSlot.y < secondSlot.y && Math.abs(firstSlot.x - secondSlot.x) < 2);
 			assert.ok(topMail.width > 180);
+			// Editing an older item in place (newer updated, same created) keeps it anchored below newer-created items.
+			await call("snapshot", {
+				flights: [], roster: [], prs: [], snapshot_at: Date.now(), freshness: { work: "stale" },
+				work: [
+					{ id: "101", project: "site", wish: "Older done task", state: "done", news: "Finished cleanup.", changed: nowSec - 3600 },
+					{ id: "102", project: "site", wish: "Ship the page", state: "running", news: "The **build** passed.", try: "pnpm dev", commit: "abcdef1234", changed: nowSec - 30 },
+				],
+				mailbox: [
+					{
+						item_id: "m1", revision: 2, kind: "update", project: "rook", machine: "desktop",
+						title: "Older build report (updated)", created: nowSec - 600, updated: nowSec,
+						detail: [
+							"### What changed",
+							"- Updated **scroll** in [web.tsx](file:///tmp/workspace/roam-plugin/web.tsx).",
+							"",
+							"Tell the owner what was done and what they have to decide, if anything. Do not act on it as new work.",
+						].join("\n"),
+					},
+					{
+						item_id: "m2", revision: 2, kind: "decision", project: "site",
+						title: "Pick a colour", created: nowSec - 60, updated: nowSec - 60,
+						detail: { first_choice: "gold" },
+					},
+				],
+			});
+			await browser.wait(has(lists, "Older build report (updated)"));
+			assert.match(await browser.text("[data-mailbox-feed] > div:nth-child(1)"), /Pick a colour/);
+			assert.match(await browser.text("[data-mailbox-feed] > div:nth-child(2)"), /Older build report \(updated\)/);
 			// Click-to-expand renders Markdown cleanly with basename file chips and strips watcher boilerplate.
 			assert.equal(await browser.evaluate("document.querySelector('[data-mail-detail]')"), null);
 			await browser.click("[data-mailbox-feed] > div:nth-child(2) [data-mail-trigger]");

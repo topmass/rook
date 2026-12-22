@@ -226,7 +226,8 @@ const TONES = {
 	working: ["working", "running", "active", "thinking", "speaking", "pending", "queued", "in progress"],
 	asking: ["asking", "waiting", "blocked", "permission", "failed", "failing", "failure", "error", "changes requested",
 		"conflicting", "conflicts"],
-	good: ["ready", "passing", "passed", "success", "approved", "mergeable"],
+	good: ["ready", "live", "passing", "passed", "success", "approved", "mergeable"],
+	info: ["done", "completed", "landed", "merged"],
 } as const;
 type Tone = keyof typeof TONES | "idle";
 const toneOf = new Map(Object.entries(TONES).flatMap(([tone, names]) =>
@@ -246,6 +247,18 @@ function flightSource(row: Row) {
 	return SOURCES[prose(row.source).toLowerCase()] ?? (id.includes("/") ? "T3" : "");
 }
 
+function countSubagents(row: Row): number {
+	const children = row.subagents ?? row.children;
+	if (!Array.isArray(children)) return 0;
+	let total = 0;
+	for (const child of children) {
+		if (child !== null && typeof child === "object" && !Array.isArray(child)) {
+			total += 1 + countSubagents(child);
+		}
+	}
+	return total;
+}
+
 function Flight({ row, nested }: { row: Row; nested?: boolean }) {
 	const children = row.subagents ?? row.children;
 	const source = nested ? "" : flightSource(row);
@@ -254,9 +267,13 @@ function Flight({ row, nested }: { row: Row; nested?: boolean }) {
 	const status = prose(row.status || row.state);
 	const subagents = Array.isArray(children) ? children.filter((child): child is Row =>
 		child !== null && typeof child === "object" && !Array.isArray(child)) : [];
+	const subCount = nested ? 0 : countSubagents(row);
 	return <article className={nested ? styles.flight : `${styles.panel} ${styles.flight}`}>
 		<div className={styles.titleRow}>
 			<strong>{title}</strong>
+			{subCount > 0 && <span className={styles.badge} data-subagent-count="">
+				{subCount} {subCount === 1 ? "subagent" : "subagents"}
+			</span>}
 			{source && <span className={styles.badge}>{source}</span>}
 			{status && <Status tone={tone(status)}>{status}</Status>}
 		</div>
@@ -280,7 +297,75 @@ function word(value: JsonValue | undefined): string {
 	return typeof value === "string" || typeof value === "number" ? String(value) : "";
 }
 
-function PullRequest({ row }: { row: Row }) {
+const ARCHIVED_PRS_KEY = "rook.roam.archivedPrs.v1";
+
+function loadArchivedPrs(): string[] {
+	try {
+		const raw = globalThis.localStorage?.getItem(ARCHIVED_PRS_KEY);
+		if (!raw) return [];
+		const parsed = JSON.parse(raw);
+		return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+	} catch {
+		return [];
+	}
+}
+
+function saveArchivedPrs(keys: readonly string[]) {
+	try {
+		globalThis.localStorage?.setItem(ARCHIVED_PRS_KEY, JSON.stringify(keys));
+	} catch {
+		// Ignore storage errors in restricted contexts.
+	}
+}
+
+function prKey(row: Row): string {
+	const repo = word(row.repo ?? row.project).toLowerCase();
+	const number = word(row.number);
+	if (repo && number) return `${repo}#${number}`;
+	const url = word(row.url);
+	if (url) return url.toLowerCase();
+	if (number) return `#${number}`;
+	return String(row.id ?? describe(row) ?? "");
+}
+
+function prTime(row: Row): number {
+	const raw = row.updated_at ?? row.updated ?? row.created_at ?? row.created;
+	if (typeof raw === "string") {
+		const parsed = Date.parse(raw);
+		return Number.isFinite(parsed) ? parsed : 0;
+	}
+	return epochMs(raw);
+}
+
+/** Priority tier for PRs: 0 = failing CI or conflicts, 1 = review/changes needed, 2 = ready/open, 3 = draft/waiting. */
+function prPriority(row: Row): number {
+	const state = word(row.state || row.status).toLowerCase().replaceAll("_", " ");
+	const checks = word(row.checks ?? row.ci).toLowerCase().replaceAll("_", " ");
+	const review = word(row.review ?? row.reviews ?? row.review_decision).toLowerCase().replaceAll("_", " ");
+	if (row.has_conflict === true || /fail|error/.test(checks)) return 0;
+	if (/changes requested|review required/.test(review) || row.upstream_feedback === true || state === "changes requested") return 1;
+	if (state === "draft" || row.draft === true || row.waiting_on_upstream === true) return 3;
+	return 2;
+}
+
+function prAccentTone(row: Row, archived?: boolean): Tone {
+	if (archived) return "idle";
+	const tier = prPriority(row);
+	if (tier === 0) return "asking";
+	if (tier === 1) return "working";
+	if (tier === 2) {
+		const state = word(row.state || row.status).toLowerCase();
+		const review = word(row.review ?? row.reviews ?? row.review_decision).toLowerCase();
+		if (state === "ready" || review === "approved") return "good";
+		return "info";
+	}
+	return "idle";
+}
+
+function PullRequestRow({ row, archived, exiting, onArchive, onUnarchive }: {
+	row: Row; archived?: boolean; exiting?: boolean;
+	onArchive?: () => void; onUnarchive?: () => void;
+}) {
 	const title = describe(row) || "Untitled pull request";
 	const address = webAddress(word(row.url));
 	const source = word(row.orchestrator || row.source || row.agent);
@@ -294,33 +379,193 @@ function PullRequest({ row }: { row: Row }) {
 	const number = word(row.number);
 	const thread = word(row.thread ?? row.flight);
 	const places = [row.repo ?? row.project, row.machine].map(word).filter(Boolean);
-	return <article className={styles.panel} data-pull-request="">
-		<div className={styles.titleRow}>
-			{number && <code className={styles.number}>#{number}</code>}
-			<strong>{address ? <a href={address} target="_blank" rel="noopener noreferrer">{title}</a> : title}</strong>
-			{source && <span className={styles.badge}>{SOURCES[source.toLowerCase()] ?? source}</span>}
+	const tier = prPriority(row);
+	return <div className={styles.feedSlot} data-exiting={exiting ? "" : undefined}>
+		<div className={styles.feedClip}>
+			<article className={`${styles.panel} ${styles.prRow}`} data-pull-request="" data-priority={tier}
+				data-archived={archived ? "" : undefined} data-tone={prAccentTone(row, archived)}>
+				<div className={styles.prMain}>
+					<div className={styles.titleRow}>
+						{number && <code className={styles.number}>#{number}</code>}
+						<strong>{address ? <a href={address} target="_blank" rel="noopener noreferrer">{title}</a> : title}</strong>
+						{source && <span className={styles.badge}>{SOURCES[source.toLowerCase()] ?? source}</span>}
+					</div>
+					{signals.length > 0 && <div className={styles.meta}>{signals.map(({ label, value }) =>
+						<Status key={label + value} tone={tone(value)}>{label}{value.replaceAll("_", " ").toLowerCase()}</Status>)}</div>}
+					{(branch || places.length > 0) && <div className={`${styles.meta} ${styles.places}`}>
+						{places.map((place, index) => <span key={index}>{place}</span>)}
+						{branch && <code>{branch}</code>}
+					</div>}
+					{thread && <p className={styles.prThread} data-pr-thread="" title={thread}>{thread}</p>}
+				</div>
+				<div className={styles.prActions}>
+					{archived ? <Button className={styles.button} hierarchy="tertiary" data-pr-unarchive=""
+						onClick={onUnarchive}>Unarchive</Button>
+						: <Button className={styles.button} hierarchy="tertiary" data-pr-archive="" disabled={exiting}
+							onClick={onArchive}>Archive</Button>}
+				</div>
+			</article>
 		</div>
-		{signals.length > 0 && <div className={styles.meta}>{signals.map(({ label, value }) =>
-			<Status key={label + value} tone={tone(value)}>{label}{value.replaceAll("_", " ").toLowerCase()}</Status>)}</div>}
-		{(branch || places.length > 0) && <div className={`${styles.meta} ${styles.places}`}>
-			{places.map((place, index) => <span key={index}>{place}</span>)}
-			{branch && <code>{branch}</code>}
+	</div>;
+}
+
+function PullRequestFeed({ rows, archivedKeys, snapshotAt, empty, onArchive, onUnarchive }: {
+	rows: readonly Row[]; archivedKeys: ReadonlySet<string>; snapshotAt: number; empty: string;
+	onArchive: (key: string) => void; onUnarchive: (key: string) => void;
+}) {
+	const [showArchived, setShowArchived] = useState(false);
+	const [exiting, setExiting] = useState<ReadonlySet<string>>(() => new Set());
+	const timers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+	useEffect(() => () => {
+		for (const timer of timers.current.values()) clearTimeout(timer);
+		timers.current.clear();
+	}, []);
+
+	const compare = (a: { row: Row; index: number }, b: { row: Row; index: number }) => {
+		const prio = prPriority(a.row) - prPriority(b.row);
+		if (prio !== 0) return prio;
+		const timeDiff = prTime(b.row) - prTime(a.row);
+		if (timeDiff !== 0) return timeDiff;
+		const numA = Number(a.row.number) || 0;
+		const numB = Number(b.row.number) || 0;
+		if (numA !== numB) return numB - numA;
+		return a.index - b.index;
+	};
+
+	const indexed = rows.map((row, index) => ({ key: prKey(row) || String(index), row, index }));
+	const active = indexed.filter(({ key }) => !archivedKeys.has(key)).sort(compare);
+	const archived = indexed.filter(({ key }) => archivedKeys.has(key)).sort(compare);
+
+	const startArchive = (key: string) => {
+		if (timers.current.has(key)) return;
+		setExiting(prev => new Set([...prev, key]));
+		const timer = setTimeout(() => {
+			timers.current.delete(key);
+			setExiting(prev => {
+				const next = new Set(prev);
+				next.delete(key);
+				return next;
+			});
+			onArchive(key);
+		}, 260);
+		timers.current.set(key, timer);
+	};
+
+	if (!active.length && !archived.length) {
+		return <p>{snapshotAt ? empty : "Waiting for Rook's first update."}</p>;
+	}
+	return <div className={styles.prFeed} data-pr-feed="">
+		{active.length > 0 ? active.map(({ key, row }) => <PullRequestRow key={key} row={row}
+			exiting={exiting.has(key)} onArchive={() => startArchive(key)} />)
+			: <p className={styles.quietNote}>All tracked PRs are archived.</p>}
+		{archived.length > 0 && <div className={styles.archivedWrap}>
+			<button type="button" className={styles.pill} data-pr-archived-toggle=""
+				aria-expanded={showArchived} onClick={() => setShowArchived(current => !current)}>
+				{showArchived ? `Hide archived (${archived.length})` : `Show archived (${archived.length})`}
+				<ChevronRightIcon aria-hidden />
+			</button>
+			{showArchived && <div className={styles.archivedList} data-pr-archived-list="">
+				{archived.map(({ key, row }) => <PullRequestRow key={key} row={row} archived
+					onUnarchive={() => onUnarchive(key)} />)}
+			</div>}
 		</div>}
-		{thread && <p className={styles.prThread} data-pr-thread="" title={thread}>{thread}</p>}
+	</div>;
+}
+
+/** Dated timestamp for ledger rows, such as "Today · 3:12 PM" or "Dec 21 · 4:05 PM". */
+function LedgerMoment({ at }: { at: number }) {
+	const ms = epochMs(at);
+	if (!ms) return null;
+	const date = new Date(ms);
+	const clock = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+	const now = new Date();
+	const today = date.toDateString() === now.toDateString();
+	const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).toDateString() === date.toDateString();
+	const day = today ? "Today" : yesterday ? "Yesterday"
+		: date.toLocaleDateString([], { month: "short", day: "numeric" });
+	return <time dateTime={date.toISOString()} title={date.toLocaleString()}>{day} · {clock}</time>;
+}
+
+function workTime(row: Row): number {
+	return epochMs(row.changed) || epochMs(row.live_at) || epochMs(row.finished)
+		|| epochMs(row.made) || epochMs(row.updated) || epochMs(row.created)
+		|| epochMs(row.updated_at) || epochMs(row.created_at);
+}
+
+function WorkRow({ row }: { row: Row }) {
+	const [open, setOpen] = useState(false);
+	const drawerId = useId();
+	const state = prose(row.state || row.status);
+	const stateKey = state.toLowerCase();
+	const title = mailHeadline(describe(row)) || "Untitled work";
+	const news = cleanMailBody(prose(row.news));
+	const tryCmd = cleanMailBody(prose(row.try));
+	const commit = word(row.commit);
+	const waitsOn = word(row.waits_on);
+	const stamp = workTime(row);
+	const hasDrawer = Boolean(news || tryCmd || waitsOn);
+	const preview = stateKey === "running" && news ? mailHeadline(news) : "";
+	return <article className={`${styles.panel} ${styles.workRow}`} data-work-row="" data-state={stateKey}
+		data-tone={tone(state)} data-open={open ? "" : undefined}>
+		<button type="button" className={styles.workTrigger} data-work-trigger=""
+			aria-expanded={hasDrawer ? open : undefined} aria-controls={hasDrawer ? drawerId : undefined}
+			onClick={() => hasDrawer && setOpen(current => !current)}>
+			<div className={styles.workMain}>
+				<div className={styles.workTop}>
+					{state && <Status tone={tone(state)}>{state}</Status>}
+					{row.project && <span className={styles.badge}>{prose(row.project)}</span>}
+					{row.machine && <span className={styles.badge}>{prose(row.machine)}</span>}
+					{commit && <code className={styles.commit}>{commit.slice(0, 7)}</code>}
+					{stamp > 0 && <span className={styles.workStamp}><LedgerMoment at={stamp} /></span>}
+				</div>
+				<strong className={styles.workTitle}>{title}</strong>
+				{preview && !open && <p className={styles.workPreview}>{preview}</p>}
+			</div>
+			{hasDrawer && <ChevronRightIcon className={styles.mailChevron} aria-hidden />}
+		</button>
+		{hasDrawer && <div id={drawerId} className={styles.mailDrawer} hidden={!open}>
+			{open && <div className={styles.mailBody} data-work-detail="">
+				{waitsOn && <p className={styles.waitsOn}>Waiting on <strong>{waitsOn}</strong></p>}
+				{news && <div className={styles.mailProse}><Markdown text={news} /></div>}
+				{tryCmd && <div className={styles.try}><span className={styles.label}>Try</span><Written quiet reply={tryCmd} /></div>}
+			</div>}
+		</div>}
 	</article>;
 }
 
-function Work({ row }: { row: Row }) {
-	const state = prose(row.state || row.status);
-	return <article className={styles.panel}>
-		{(row.project || state) && <div className={styles.itemHead}>
-			{row.project && <span className={styles.badge}>{prose(row.project)}</span>}
-			{state && <Status tone={tone(state)}>{state}</Status>}
-		</div>}
-		<strong>{describe(row) || "Untitled work"}</strong>
-		{row.news && <Written quiet reply={prose(row.news)} />}
-		{row.try && <div className={styles.try}><span className={styles.label}>Try</span><Written quiet reply={prose(row.try)} /></div>}
-	</article>;
+function WorkLedger({ rows, snapshotAt, empty }: { rows: readonly Row[]; snapshotAt: number; empty: string }) {
+	const [query, setQuery] = useState("");
+	const sorted = [...rows]
+		.map((row, index) => ({ key: String(row.id ?? row.item_id ?? index), row, index, time: workTime(row), numId: Number(row.id) || 0 }))
+		.sort((a, b) => (b.time - a.time) || (b.numId - a.numId) || (a.index - b.index));
+	const needle = query.trim().toLowerCase();
+	const filtered = needle ? sorted.filter(({ row }) => {
+		const haystack = [
+			describe(row), prose(row.project), prose(row.machine), prose(row.state || row.status),
+			prose(row.news), prose(row.try), word(row.commit), word(row.waits_on),
+		].join(" ").toLowerCase();
+		return haystack.includes(needle);
+	}) : sorted;
+
+	if (!sorted.length) return <p>{snapshotAt ? empty : "Waiting for Rook's first update."}</p>;
+	return <div className={styles.ledger} data-work-ledger="">
+		<div className={styles.searchBar}>
+			<svg className={styles.searchIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"
+				strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+				<circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" />
+			</svg>
+			<input type="search" className={styles.searchInput} data-work-search="" aria-label="Search work"
+				placeholder="Search work by title, project, status, or summary..." value={query}
+				onChange={event => setQuery(event.currentTarget.value)} />
+			{needle && <span className={styles.searchCount}>{filtered.length} of {sorted.length}</span>}
+			{query && <button type="button" className={styles.searchClear} aria-label="Clear work search"
+				onClick={() => setQuery("")}><CloseIcon /></button>}
+		</div>
+		{filtered.length > 0 ? <div className={styles.ledgerList}>
+			{filtered.map(({ key, row }) => <WorkRow key={key} row={row} />)}
+		</div> : <p className={styles.quietNote}>No work matches "{query.trim()}".</p>}
+	</div>;
 }
 
 /** Normalize Unix timestamps (seconds or milliseconds) to epoch milliseconds. */
@@ -369,7 +614,7 @@ function mailHeadline(text: string): string {
 }
 
 function mailTime(row: Row): number {
-	return epochMs(row.updated) || epochMs(row.created) || epochMs(row.updated_at) || epochMs(row.created_at) || epochMs(row.observed_at);
+	return epochMs(row.created) || epochMs(row.created_at) || epochMs(row.observed_at) || epochMs(row.updated) || epochMs(row.updated_at);
 }
 
 function mailTone(row: Row): Tone {
@@ -468,7 +713,7 @@ function MailCard({ row, send, entering, exiting, onDismissStart, onDismissFail 
 
 type MailEntry = { key: string; row: Row; entering?: boolean; exiting?: boolean };
 
-/** Durable vertical Mailbox feed: newest items enter at the top, and dismissed or resolved items fade and collapse out. */
+/** Durable vertical Mailbox feed: anchored to original created time so in-place edits never jump items to the top. */
 function MailboxFeed({ rows, snapshotAt, empty, send }: {
 	rows: readonly Row[]; snapshotAt: number; empty: string; send: Send;
 }) {
@@ -493,7 +738,7 @@ function MailboxFeed({ rows, snapshotAt, empty, send }: {
 		timers.current.set(key, timer);
 	};
 
-	const signature = sorted.map(({ key, row }) => `${key}:${String(row.revision ?? "")}:${String(row.state ?? "")}:${String(row.updated ?? "")}`).join("|");
+	const signature = sorted.map(({ key, row }) => `${key}:${String(row.revision ?? "")}:${String(row.state ?? "")}:${String(row.updated ?? "")}:${String(row.summary ?? row.title ?? "")}`).join("|");
 	useEffect(() => {
 		const liveKeys = new Set(sorted.map(item => item.key));
 		const initial = seen.current === null;
@@ -557,17 +802,38 @@ function MissionControl({ live, snapshot, settings, showChat, send }: {
 	live: Live; snapshot: Mission; settings: ReactNode; showChat: ReactNode; send: Send;
 }) {
 	const [shown, setShown] = useState<Source | "all">("all");
+	const [archivedList, setArchivedList] = useState<string[]>(loadArchivedPrs);
+	const archivedKeys = new Set(archivedList);
+	const archivePr = (key: string) => setArchivedList(current => {
+		if (current.includes(key)) return current;
+		const next = [...current, key];
+		saveArchivedPrs(next);
+		return next;
+	});
+	const unarchivePr = (key: string) => setArchivedList(current => {
+		const next = current.filter(each => each !== key);
+		saveArchivedPrs(next);
+		return next;
+	});
 	const { flights, mailbox, work } = snapshot;
+	const allPrs = snapshot.prs ?? [];
+	const activePrs = allPrs.filter(row => !archivedKeys.has(prKey(row)));
 	const rows: Record<Source, readonly Row[]> = {
-		flights, mailbox, work, prs: snapshot.prs ?? [],
+		flights, mailbox, work, prs: allPrs,
+	};
+	const counts: Record<Source, number> = {
+		flights: flights.length, prs: activePrs.length, mailbox: mailbox.length, work: work.length,
 	};
 	const stale = (source: Source) => {
 		const value = prose(snapshot.freshness[source]);
 		return value === "ok" || value === "fresh" ? "" : value;
 	};
 	const inFlight = flights.map(row => tone(prose(row.status || row.state)));
+	const prUrgent = activePrs.some(row => prPriority(row) === 0);
+	const prReview = activePrs.some(row => prPriority(row) === 1);
 	const pulse: Partial<Record<Source, Tone | false>> = {
 		flights: inFlight.includes("asking") ? "asking" : inFlight.includes("working") && "working",
+		prs: prUrgent ? "asking" : prReview && "working",
 		mailbox: mailbox.some(row => row.state !== "snoozed") && "asking",
 	};
 	return <section className={styles.column}>
@@ -586,7 +852,7 @@ function MissionControl({ live, snapshot, settings, showChat, send }: {
 			<button type="button" className={styles.all} aria-pressed={shown === "all"} onClick={() => setShown("all")}>All</button>
 			{sections.map(({ source, title }) => <button key={source} type="button" className={styles.metric}
 				aria-pressed={shown === source} onClick={() => setShown(shown === source ? "all" : source)}>
-				<b data-zero={rows[source].length ? undefined : ""}>{rows[source].length}</b>
+				<b data-zero={counts[source] ? undefined : ""}>{counts[source]}</b>
 				{" "}<span className={styles.label}>{title}</span>
 				{stale(source) ? <i className={styles.dot} data-stale="" title="This source is out of date" />
 					: pulse[source] && <i className={styles.dot} data-tone={pulse[source]} />}
@@ -599,14 +865,15 @@ function MissionControl({ live, snapshot, settings, showChat, send }: {
 					<h3 className={styles.label}>{heading}{stale(source) && <small>{stale(source)}</small>}</h3>
 					{source === "mailbox"
 						? <MailboxFeed rows={rows.mailbox} snapshotAt={snapshot.snapshot_at} empty={empty} send={send} />
-						: rows[source].length ? <div className={styles.cards}>{rows[source].map((row, index) => {
-							const key = String(row.item_id ?? row.id ?? row.url ?? index);
-							switch (source) {
-								case "flights": return <Flight key={key} row={row} />;
-								case "prs": return <PullRequest key={key} row={row} />;
-								case "work": return <Work key={key} row={row} />;
-							}
-						})}</div> : <p>{snapshot.snapshot_at ? empty : "Waiting for Rook's first update."}</p>}
+						: source === "prs"
+							? <PullRequestFeed rows={allPrs} archivedKeys={archivedKeys} snapshotAt={snapshot.snapshot_at}
+								empty={empty} onArchive={archivePr} onUnarchive={unarchivePr} />
+							: source === "work"
+								? <WorkLedger rows={rows.work} snapshotAt={snapshot.snapshot_at} empty={empty} />
+								: rows.flights.length ? <div className={styles.cards}>{rows.flights.map((row, index) => {
+									const key = String(row.item_id ?? row.id ?? row.url ?? index);
+									return <Flight key={key} row={row} />;
+								})}</div> : <p>{snapshot.snapshot_at ? empty : "Waiting for Rook's first update."}</p>}
 				</section>)}
 		</div>
 	</section>;
