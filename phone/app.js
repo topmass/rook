@@ -113,7 +113,7 @@ function inline(tag, text) {
   return el;
 }
 
-function renderAnswer(text, root) {
+function renderAnswer(text, root, markLead = true) {
   const lines = String(text).replace(/\r\n?/g, "\n").split("\n");
   const item = /^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/;
   let para = [];
@@ -147,7 +147,7 @@ function renderAnswer(text, root) {
     }
   }
   endPara();
-  root.firstElementChild?.classList.add("lead");
+  if (markLead) root.firstElementChild?.classList.add("lead");
 }
 
 function clock(at) {
@@ -283,6 +283,41 @@ function chevronPath() {
   return path;
 }
 
+function playGlyph(playing) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "pill-icon");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  const shape = document.createElementNS(ns, playing ? "rect" : "polygon");
+  if (playing) {
+    shape.setAttribute("x", "3.5");
+    shape.setAttribute("y", "3.5");
+    shape.setAttribute("width", "9");
+    shape.setAttribute("height", "9");
+    shape.setAttribute("rx", "1.5");
+  } else {
+    shape.setAttribute("points", "4,2.5 13.5,8 4,13.5");
+  }
+  svg.append(shape);
+  return svg;
+}
+
+const openDetails = new Set();  // Turns whose written details the owner expanded, kept across redraws.
+
+function splitAnswer(text) {
+  const trimmed = String(text || "").trim();
+  const match = /\r?\n[ \t]*\r?\n/.exec(trimmed);
+  if (!match) return { lead: trimmed, details: "" };
+  const lead = trimmed.slice(0, match.index).trim();
+  const details = trimmed.slice(match.index + match[0].length).trim();
+  return details ? { lead, details } : { lead: trimmed, details: "" };
+}
+
+function isPlayingTurn(turnId) {
+  return Boolean(turnId && voice.playing && voice.queue?.turn === turnId);
+}
+
 function drawBody(x, draft, steps) {
   if (x.phase === "failed") {
     return [make("p", "turn-note turn-error",
@@ -290,13 +325,59 @@ function drawBody(x, draft, steps) {
   }
   if (x.answer || draft) {
     const answer = make("div", x.answer ? "answer" : "answer draft");
-    renderAnswer(x.answer ?? draft, answer);
     if (!x.answer) {  // The answer so far ends in a glimmering grain, where the words are still arriving.
+      renderAnswer(draft, answer);
       let tail = answer.lastElementChild;
       while (tail && /^(UL|OL)$/.test(tail.tagName)) tail = tail.lastElementChild;
       (tail ?? answer).append(make("span", "draft-grain"));
+      return [answer];
     }
-    return [answer];
+    const { lead, details } = splitAnswer(x.answer);
+    const key = x.turn || x.key;
+    const expanded = openDetails.has(key);
+    renderAnswer(lead, answer);
+    let detailsEl = null;
+    if (details) {
+      detailsEl = make("div", "answer-details");
+      detailsEl.hidden = !expanded;
+      renderAnswer(details, detailsEl, false);
+      answer.append(detailsEl);
+    }
+    const nodes = [answer];
+    if (x.turn || details) {
+      const actions = make("div", "answer-actions");
+      if (x.turn) {
+        const playing = isPlayingTurn(x.turn);
+        const btn = make("button", playing ? "answer-pill answer-play is-playing" : "answer-pill answer-play");
+        btn.type = "button";
+        btn.setAttribute("aria-pressed", String(playing));
+        btn.setAttribute("aria-label", playing ? "Stop audio" : "Play audio");
+        btn.append(playGlyph(playing), make("span", "pill-label", playing ? "Stop" : "Play"));
+        btn.addEventListener("click", () => { toggleTurnAudio(x.turn); });
+        actions.append(btn);
+      }
+      if (details) {
+        const toggle = make("button", expanded ? "answer-pill answer-details-toggle is-open" : "answer-pill answer-details-toggle");
+        toggle.type = "button";
+        toggle.setAttribute("aria-expanded", String(expanded));
+        const label = make("span", "pill-label", expanded ? "Hide details" : "Details");
+        const chevron = icon("dot", "pill-chevron");
+        chevron.replaceChildren(chevronPath());
+        toggle.append(label, chevron);
+        toggle.addEventListener("click", () => {
+          const next = !openDetails.has(key);
+          if (next) openDetails.add(key);
+          else openDetails.delete(key);
+          if (detailsEl) detailsEl.hidden = !next;
+          toggle.classList.toggle("is-open", next);
+          toggle.setAttribute("aria-expanded", String(next));
+          label.textContent = next ? "Hide details" : "Details";
+        });
+        actions.append(toggle);
+      }
+      nodes.push(actions);
+    }
+    return nodes;
   }
   if (x.phase || IN_FLIGHT.has(x.state)) {
     if (steps.length && !x.phase) return [];  // The trail says what Rook is doing.
@@ -366,7 +447,8 @@ function drawExchange(x) {
   const sigs = {
     head: JSON.stringify([x.text, x.at, x.client, x.source, Boolean(x.cmd), Boolean(x.voice), x.images ?? 0]),
     trail: JSON.stringify([steps.length, steps.at(-1)?.n, done]),
-    body: JSON.stringify([x.state, x.answer, x.phase, x.error, draft, steps.length > 0]),
+    body: JSON.stringify([x.state, x.answer, x.phase, x.error, draft, steps.length > 0, isPlayingTurn(x.turn),
+                          openDetails.has(x.turn || x.key)]),
   };
   if (slot.sigs.head !== sigs.head) {
     slot.head.replaceChildren(...drawAskHead(x));
@@ -887,6 +969,7 @@ function speaking(on) {
   if (!on) speechLevelsOff();
   if (!on && voice.phase === "idle") keepAwake(false);
   renderPresence();
+  renderSoon();
 }
 
 function setupVoice() {
@@ -912,39 +995,57 @@ function setupVoice() {
   });
 }
 
-async function playTurnAudio(turnId) {
-  const walkaway = window.RookWalkaway;
-  if (!turnId || !walkaway || !walkaway.beginTurnAudio(turnId)) return false;
+async function startTurnAudioStream(turnId) {
   const url = `/speech/turn/${encodeURIComponent(turnId)}${PREFER_M4A ? "?format=m4a" : ""}`;
-  let played = false;
+  stopSpeech(false);
+  voice.queue = { turn: turnId, next: 0, pieces: new Map() };
+  const el = voice.els[voice.cur];
+  if (!el) return { ok: false, url };
+  el.src = url;
+  el.dataset.piece = `turn:${turnId}`;
+  voice.playing = true;
   try {
-    stopSpeech(false);
-    voice.queue = { turn: turnId, next: 0, pieces: new Map() };
-    const el = voice.els[voice.cur];
-    if (!el) return false;
-    el.src = url;
-    el.dataset.piece = `turn:${turnId}`;
-    voice.playing = true;
     await el.play();
-    played = true;
     speaking(true);
     if (typeof RookPresence !== "undefined") speechLevels(el);
-    return true;
+    return { ok: true, url };
   } catch (err) {
     voice.playing = false;
     voice.queue = null;
     speaking(false);
-    const el = voice.els[voice.cur];
-    if (el) {
-      el.pause();
-      el.removeAttribute("src");
-      el.load();
-      delete el.dataset.piece;
+    el.pause();
+    el.removeAttribute("src");
+    el.load();
+    delete el.dataset.piece;
+    return { ok: false, url, err };
+  }
+}
+
+async function toggleTurnAudio(turnId) {
+  if (!turnId) return false;
+  if (isPlayingTurn(turnId)) {
+    stopSpeech(false);
+    return true;
+  }
+  unlockAudio();
+  const res = await startTurnAudioStream(turnId);
+  if (!res.ok) {
+    note("Rook's voice could not play for that reply.");
+  }
+  return res.ok;
+}
+
+async function playTurnAudio(turnId) {
+  const walkaway = window.RookWalkaway;
+  if (!turnId || !walkaway || !walkaway.beginTurnAudio(turnId)) return false;
+  let played = false;
+  try {
+    const res = await startTurnAudioStream(turnId);
+    played = res.ok;
+    if (!res.ok && res.err && res.err.name === "NotAllowedError") {
+      walkaway.showPlayAudioBanner(turnId, res.url);
     }
-    if (err && err.name === "NotAllowedError") {
-      walkaway.showPlayAudioBanner(turnId, url);
-    }
-    return false;
+    return played;
   } finally {
     walkaway.finishTurnAudio(turnId, { played });
   }
@@ -1420,6 +1521,14 @@ function renderPhotos() {
   }
   list.hidden = !list.childElementCount;
   store.set("rook.tray", have);
+  updateSendState();
+}
+
+function updateSendState() {
+  const sendBtn = $("ask-send");
+  const textEl = $("ask-text");
+  if (!sendBtn || !textEl) return;
+  sendBtn.disabled = !(textEl.value.trim() || photos.tray.length > 0);
 }
 
 function crossPath() {
@@ -1807,7 +1916,7 @@ function start() {
   const text = $("ask-text");
   const ask = $("ask-form");
   text.addEventListener("input", () => {
-    $("ask-send").disabled = !text.value.trim();
+    updateSendState();
     renderStop();
   });
   $("ask-stop").addEventListener("click", stopTurn);
@@ -1838,15 +1947,17 @@ function start() {
   ask.addEventListener("submit", (e) => {
     e.preventDefault();
     const words = text.value.trim();
-    if (!words) return;
+    const hasPhotos = photos.tray.length > 0;
+    if (!words && !hasPhotos) return;
     if ($("ask-voice")?.getAttribute("aria-pressed") === "true") unlockAudio();
     if (photos.busy) {  // The request waits for its photos, so none is left behind for the next one.
       note("A photo is still being prepared. Send again in a moment.");
       return;
     }
+    const prompt = words || (photos.tray.length === 1 ? "Look at this photo." : "Look at these photos.");
     text.value = "";
-    $("ask-send").disabled = true;
-    send(words);
+    send(prompt);
+    updateSendState();
   });
   $("work-open").addEventListener("click", openWork);
   $("work-close").addEventListener("click", () => history.back());
