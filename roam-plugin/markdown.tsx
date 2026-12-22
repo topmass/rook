@@ -120,7 +120,7 @@ const INLINE = new RegExp([
 ].map(part => part.source).join("|"), "g");
 
 /** The address, only when it opens a web page. Any other scheme, such as javascript:, is never a link. */
-function webAddress(href: string) {
+export function webAddress(href: string) {
 	return /^https?:\/\//i.test(href) && URL.canParse(href) ? href : undefined;
 }
 

@@ -1,36 +1,44 @@
-/* Rook's workspace. The colours and type are the phone app's, in phone/app.css. */
+/* Rook's workspace: white type on obsidian. Gold marks what is live, chosen or primary, and nothing else. */
 
 /* Elanor's controls and the hosted views read the semantic tokens, so one scope dresses all of them.
    The popover renders outside the app, so it takes this class too. */
 .theme {
-	--rook-bg: oklch(15.5% 0.007 271);
-	--rook-fg: oklch(87.7% 0.021 92);
-	--rook-dim: oklch(64% 0.011 286);
-	--rook-ivory: oklch(96.5% 0.039 86);
-	--rook-amber: oklch(80.6% 0.141 77);
-	--rook-pale-gold: oklch(94.2% 0.075 90);
-	--rook-gold-mid: color-mix(in oklch, var(--rook-amber), var(--rook-pale-gold));
-	--rook-code: oklch(87% 0.045 250);
-	--rook-garnet: oklch(72% 0.11 28);
-	--rook-surface: color-mix(in oklch, var(--rook-bg), var(--rook-pale-gold) 4%);
-	--rook-soft: color-mix(in oklch, var(--rook-fg) 80%, var(--rook-bg));
-	--rook-hairline: color-mix(in oklch, var(--rook-amber) 16%, transparent);
-	--rook-edge: color-mix(in oklch, var(--rook-amber) 34%, transparent);
-	--rook-wash: color-mix(in oklch, var(--rook-amber) 9%, transparent);
-	--rook-wash-strong: color-mix(in oklch, var(--rook-amber) 18%, transparent);
-	--rook-serif: ui-serif, "Noto Serif", "New York", Georgia, serif;
-	--rook-mono: ui-monospace, "JetBrains Mono", "JetBrainsMono Nerd Font", "SF Mono", Menlo, "Noto Sans Mono", monospace;
+	--rook-bg: oklch(12.5% 0.007 265);
+	--rook-surface: oklch(16.5% 0.008 265);
+	--rook-surface-2: oklch(20% 0.009 265);
+	--rook-white: oklch(97.5% 0.003 260);
+	--rook-lead: oklch(96% 0.003 260);
+	--rook-fg: oklch(88% 0.005 260);
+	--rook-label: oklch(70% 0.01 265);
+	--rook-dim: oklch(65% 0.01 265);
+	--rook-amber: oklch(81% 0.145 78);
+	--rook-emerald: oklch(74% 0.14 155);
+	--rook-garnet: oklch(68% 0.16 24);
+	--rook-ice: oklch(82% 0.08 245);
+	--rook-hairline: oklch(100% 0 none / 0.085);
+	--rook-edge: oklch(100% 0 none / 0.15);
+	--rook-wash: oklch(100% 0 none / 0.06);
+	--rook-wash-strong: oklch(100% 0 none / 0.11);
+	--rook-sans: var(--semantic-font-family-ui, "Niphra Sans", "Inter", "Noto Sans", system-ui, -apple-system, sans-serif);
+	--rook-mono: var(--semantic-font-family-mono, "Niphra Mono", "JetBrains Mono", ui-monospace, monospace);
 	--rook-ease: cubic-bezier(0.16, 1, 0.3, 1);
 	--rook-gutter: 1.25rem;
+	--rook-measure: 90rem;
+	--tone: var(--rook-dim);
+
+	/* A hosted document is set in the brand's serif unless its tokens say otherwise. */
+	--semantic-font-family-prose: var(--rook-sans);
+	--semantic-typography-prose-primary-font-family: var(--rook-sans);
+	--semantic-typography-prose-secondary-font-family: var(--rook-sans);
 
 	--semantic-color-background-canvas: var(--rook-bg);
 	--semantic-color-background-surface: var(--rook-surface);
-	--semantic-color-background-fill-primary: color-mix(in oklch, var(--rook-amber) 88%, var(--rook-pale-gold));
-	--semantic-color-background-fill-primary-hover: var(--rook-gold-mid);
-	--semantic-color-background-fill-primary-active: var(--rook-amber);
-	--semantic-color-background-fill-secondary: var(--rook-surface);
-	--semantic-color-background-fill-secondary-hover: var(--rook-wash);
-	--semantic-color-background-fill-secondary-active: var(--rook-wash-strong);
+	--semantic-color-background-fill-primary: var(--rook-amber);
+	--semantic-color-background-fill-primary-hover: color-mix(in oklch, var(--rook-amber), white 18%);
+	--semantic-color-background-fill-primary-active: color-mix(in oklch, var(--rook-amber), black 10%);
+	--semantic-color-background-fill-secondary: var(--rook-surface-2);
+	--semantic-color-background-fill-secondary-hover: color-mix(in oklch, var(--rook-surface-2), white 6%);
+	--semantic-color-background-fill-secondary-active: color-mix(in oklch, var(--rook-surface-2), white 11%);
 	--semantic-color-background-fill-ghost-hover: var(--rook-wash);
 	--semantic-color-background-fill-ghost-active: var(--rook-wash-strong);
 	--semantic-color-background-fill-ghost-neutral-hover: var(--rook-wash);
@@ -39,14 +47,14 @@
 	--semantic-color-background-fill-ghost-negative-active: color-mix(in oklch, var(--rook-garnet) 22%, transparent);
 	--semantic-color-background-fill-selected: var(--rook-amber);
 	--semantic-color-text-primary: var(--rook-fg);
-	--semantic-color-text-secondary: color-mix(in oklch, var(--rook-fg), var(--rook-dim) 60%);
-	--semantic-color-text-information: var(--rook-pale-gold);
+	--semantic-color-text-secondary: var(--rook-dim);
+	--semantic-color-text-information: var(--rook-ice);
 	--semantic-color-text-negative: var(--rook-garnet);
 	--semantic-color-text-on-primary-fill: var(--rook-bg);
-	--semantic-color-text-link: var(--rook-code);
-	--semantic-color-text-code: var(--rook-code);
-	--semantic-color-icon-primary: var(--rook-pale-gold);
-	--semantic-color-icon-secondary: color-mix(in oklch, var(--rook-pale-gold) 66%, transparent);
+	--semantic-color-text-link: var(--rook-ice);
+	--semantic-color-text-code: var(--rook-ice);
+	--semantic-color-icon-primary: var(--rook-label);
+	--semantic-color-icon-secondary: var(--rook-dim);
 	--semantic-color-border-primary: var(--rook-edge);
 	--semantic-color-border-secondary: var(--rook-hairline);
 	--semantic-color-border-edge: var(--rook-hairline);
@@ -64,7 +72,7 @@
 
 	color-scheme: dark;
 	color: var(--rook-fg);
-	font-family: var(--rook-serif);
+	font-family: var(--rook-sans);
 	font-size: 0.9375rem;
 	line-height: 1.5;
 	font-synthesis: none;
@@ -77,19 +85,15 @@
 
 .theme ::selection {
 	background: color-mix(in oklch, var(--rook-amber) 35%, transparent);
-	color: var(--rook-ivory);
+	color: var(--rook-white);
 }
 
-/* No weight, so every rule below can set its own margin. */
-:where(.theme) :where(h2, h3, p, dl, dd, ul, ol) {
+/* No weight, so every rule below can set its own margin. A hosted document keeps its own spacing. */
+:where(.theme :is(h2, h3, p, dl, dd, ul, ol):not(.canvas *)) {
 	margin: 0;
 }
 
-.app, .pairStage {
-	background:
-		radial-gradient(120% 60% at 50% -10%, color-mix(in oklch, var(--rook-amber) 7%, transparent), transparent 70%),
-		var(--rook-bg);
-}
+.app, .pairStage { background: var(--rook-bg); }
 
 .app, .column, .canvas {
 	display: flex;
@@ -105,15 +109,17 @@
 }
 
 /* The phone's chips. */
+.app [data-pane-chip] { border-radius: 999px; }
+
 .app [data-pane-chip] button {
 	border: 0;
 	background: none;
-	font: 600 0.8125rem/1.5 var(--rook-serif);
-	color: var(--semantic-color-text-secondary);
+	font: 600 0.8125rem/1.5 var(--rook-sans);
+	color: var(--rook-label);
 }
 
 .app [data-pane-chip][data-active] { background: var(--rook-wash-strong); }
-.app [data-pane-chip][data-active] button { color: var(--rook-pale-gold); }
+.app [data-pane-chip][data-active] button { color: var(--rook-white); }
 
 .column {
 	block-size: 100%;
@@ -136,11 +142,11 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	font-size: 1.1875rem;
-	font-weight: 600;
+	font-size: 1.125rem;
+	font-weight: 700;
 	line-height: 1.3;
-	letter-spacing: -0.005em;
-	color: var(--rook-ivory);
+	letter-spacing: -0.02em;
+	color: var(--rook-white);
 }
 
 .head:has(> small) h2 { flex-shrink: 0; }
@@ -153,56 +159,36 @@
 	font-size: 0.75rem;
 	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
-	color: var(--semantic-color-text-secondary);
+	color: var(--rook-dim);
 }
 
-.gear {
-	margin-inline-end: -0.375rem;
-	color: var(--semantic-color-icon-secondary);
-}
-
-.head .gear, .popover .gear {
+.gear, .tools {
 	flex: none;
+	margin-inline-end: -0.375rem;
 }
 
-.dust {
+.tools { display: flex; }
+
+.infinity {
 	display: block;
 	flex: none;
-	inline-size: 1.75rem;
-	block-size: 1.75rem;
-	margin-inline-start: -0.25rem;
-	overflow: visible;
-	fill: var(--rook-amber);
+	inline-size: 30px;
+	block-size: 17px;
 }
 
-.dust circle:nth-child(3n) { fill: var(--rook-pale-gold); }
-.dust circle:nth-child(3n + 1) { fill: var(--rook-gold-mid); }
-.dust g { transform-origin: 50px 50px; }
-
-.dust[data-large] {
-	inline-size: 8.25rem;
-	block-size: 8.25rem;
-	margin-inline-start: 0;
+.infinity[data-large] {
+	inline-size: 128px;
+	block-size: 72px;
 }
 
-/* Small caps for the names of things, set as the desktop sets them. */
-.label, .micro, .tag {
+/* The names of things. */
+.label {
 	font-size: 0.6875rem;
-	font-weight: 800;
+	font-weight: 700;
 	line-height: 1.3;
-	letter-spacing: 0.16em;
+	letter-spacing: 0.1em;
 	text-transform: uppercase;
-	color: var(--rook-amber);
-}
-
-.micro {
-	color: var(--semantic-color-text-secondary);
-}
-
-/* What an item is. It stays quieter than the amber section titles. */
-.tag {
-	font-weight: 600;
-	color: var(--rook-gold-mid);
+	color: var(--rook-label);
 }
 
 .hidden {
@@ -214,46 +200,53 @@
 	white-space: nowrap;
 }
 
-.chip {
+/* What a state looks like. A nested thing sets its own tone, so none leaks in from its parent. */
+[data-tone="idle"] { --tone: var(--rook-dim); }
+[data-tone="working"] { --tone: var(--rook-amber); }
+[data-tone="asking"], [data-stale] { --tone: var(--rook-garnet); }
+[data-tone="good"] { --tone: var(--rook-emerald); }
+
+.chip, .badge {
 	display: inline-flex;
 	flex: none;
 	align-items: center;
 	gap: 0.375rem;
+	max-inline-size: 100%;
 	padding: 0.0625rem 0.5rem;
+	border: 1px solid var(--rook-hairline);
 	border-radius: 999px;
 	background: var(--rook-wash);
 	font-size: 0.75rem;
+	font-weight: 600;
 	line-height: 1.5;
-	color: var(--rook-gold-mid);
+	color: var(--rook-label);
 }
 
-/* The state of a thing. The word beside a dot always says the same, so colour is never the only sign. */
+/* The mixes cross from a warm or green hue to white, so they run in oklab, where the hue cannot swing. */
+.chip[data-tone]:not([data-tone="idle"]) {
+	border-color: color-mix(in oklch, var(--tone) 26%, transparent);
+	background: color-mix(in oklch, var(--tone) 11%, transparent);
+	color: color-mix(in oklab, var(--tone), var(--rook-white) 22%);
+}
+
+.badge {
+	border-radius: 0.3125rem;
+	padding-inline: 0.375rem;
+	font-weight: 500;
+}
+
+/* The word beside a dot always says the same, so colour is never the only sign. */
 .dot {
 	display: inline-block;
 	flex: none;
 	inline-size: 0.4375rem;
 	block-size: 0.4375rem;
 	border-radius: 50%;
-	background: var(--rook-dim);
-}
-
-[data-tone="working"] > .dot, [data-tone="working"] .chip > .dot {
-	background: var(--rook-amber);
-	animation: ember 1.8s ease-in-out infinite alternate;
-}
-
-[data-tone="asking"] > .dot, [data-tone="asking"] .chip > .dot, .dot[data-stale] {
-	background: var(--rook-garnet);
-	animation: ember 1.1s ease-in-out infinite alternate;
-}
-
-.dot[data-stale] {
-	animation: none;
+	background: var(--tone);
 }
 
 @keyframes ember {
-	from { opacity: 0.4; }
-	to { box-shadow: 0 0 0.5rem 0.0625rem color-mix(in oklch, currentColor 45%, transparent); }
+	from { opacity: 0.35; }
 }
 
 .stale {
@@ -262,61 +255,86 @@
 	border-block-end: 1px solid color-mix(in oklch, var(--rook-garnet) 30%, transparent);
 	background: color-mix(in oklch, var(--rook-garnet) 10%, transparent);
 	font-size: 0.875rem;
-	color: color-mix(in oklch, var(--rook-garnet), var(--rook-ivory) 45%);
+	color: color-mix(in oklab, var(--rook-garnet), var(--rook-white) 45%);
 }
 
-/* The overview, which is also the filter. */
+/* The overview, which is also the filter. It scrolls nothing, and keeps the list's gutter so their edges line up. */
 .strip {
 	display: grid;
 	flex: none;
-	grid-template-columns: auto repeat(3, 1fr);
+	grid-template-columns: auto repeat(4, minmax(0, 1fr));
+	align-items: stretch;
+	gap: 0.5rem;
+	padding-block: 0.875rem;
 	border-block-end: 1px solid var(--rook-hairline);
 }
 
+.strip, .scroll.board {
+	overflow-x: hidden;
+	scrollbar-gutter: stable;
+	padding-inline: max(var(--rook-gutter), (100% - var(--rook-measure)) / 2);
+}
+
 .strip button {
-	display: flex;
-	align-items: baseline;
-	justify-content: center;
-	gap: 0.5rem;
-	min-block-size: 2.75rem;
 	min-inline-size: 0;
-	padding: 0.5rem 0.625rem;
-	border: 0;
-	background: none;
-	font: 600 0.8125rem/1.4 var(--rook-serif);
-	color: var(--semantic-color-text-secondary);
+	border: 1px solid var(--rook-hairline);
+	background: var(--rook-surface);
+	font-family: inherit;
+	text-align: start;
+	color: var(--rook-label);
 	cursor: pointer;
 }
 
-.strip button + button {
-	border-inline-start: 1px solid var(--rook-hairline);
+.all {
+	align-self: center;
+	block-size: 2.25rem;
+	padding-inline: 1rem;
+	border-radius: 999px;
+	font-size: 0.8125rem;
+	font-weight: 700;
 }
 
-.strip button:first-child {
-	padding-inline: var(--rook-gutter);
-	align-items: center;
+.metric {
+	position: relative;
+	display: grid;
+	gap: 0.375rem;
+	padding: 0.75rem 0.875rem 0.6875rem;
+	border-radius: 10px;
+	box-shadow: inset 0 1px oklch(100% 0 none / 0.04);
 }
 
-.strip b {
-	font-size: 1.1875rem;
-	font-weight: 600;
+.metric b {
+	font-size: 1.375rem;
+	font-weight: 700;
+	line-height: 1;
+	letter-spacing: -0.02em;
 	font-variant-numeric: tabular-nums lining-nums;
-	color: var(--rook-ivory);
+	color: var(--rook-white);
+}
+
+.metric b[data-zero] { color: var(--rook-dim); }
+
+.metric > .dot {
+	position: absolute;
+	inset-block-start: 0.875rem;
+	inset-inline-end: 0.875rem;
 }
 
 .strip button[aria-pressed="true"] {
-	background: var(--rook-wash);
-	box-shadow: inset 0 -1px var(--rook-amber);
-	color: var(--rook-pale-gold);
+	border-color: color-mix(in oklch, var(--rook-amber) 70%, transparent);
+	background: color-mix(in oklab, var(--rook-surface), var(--rook-amber) 7%);
+	color: var(--rook-white);
 }
 
-.strip button:active, .pill:active {
-	background: var(--rook-wash-strong);
-}
+.metric[aria-pressed="true"] { box-shadow: inset 0 -2px var(--rook-amber); }
+.metric[aria-pressed="true"] .label { color: var(--rook-white); }
+
+.strip button:active { background: var(--rook-surface-2); }
+.pill:active { background: var(--rook-wash-strong); }
 
 .strip button:focus-visible, .pill:focus-visible {
 	outline: 2px solid var(--rook-amber);
-	outline-offset: -2px;
+	outline-offset: 2px;
 }
 
 .scroll {
@@ -327,181 +345,227 @@
 	padding: 1.25rem var(--rook-gutter) 2rem;
 }
 
-.scroll > * {
+.scroll:not(.board) > * {
 	max-inline-size: 46rem;
 	margin-inline: auto;
 }
 
-.section + .section {
-	margin-block-start: 2.25rem;
-}
+.section + .section { margin-block-start: 1.75rem; }
 
 .section > h3 {
 	display: flex;
-	font-size: 0.75rem;
 	align-items: baseline;
-	justify-content: space-between;
-	padding-block-end: 0.5rem;
-	border-block-end: 1px solid var(--rook-hairline);
+	gap: 0.625rem;
+	margin-block-end: 0.625rem;
+	font-size: 0.75rem;
+	letter-spacing: 0.12em;
 }
 
 .section > h3 small {
 	font-size: 0.75rem;
-	font-weight: 400;
+	font-weight: 500;
 	letter-spacing: 0;
 	text-transform: none;
 	color: var(--rook-garnet);
 }
 
-.empty {
-	padding-block: 0.875rem;
-	font-size: 0.9375rem;
-	font-style: italic;
-	color: var(--semantic-color-text-secondary);
+/* A stream with nothing in it takes one quiet line. */
+.section[data-empty] {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	column-gap: 0.75rem;
+	padding: 0.5rem 0.875rem;
+	border: 1px dashed var(--rook-edge);
+	border-radius: 10px;
+	font-size: 0.875rem;
+	color: var(--rook-dim);
 }
 
-.flight, .item {
+.section[data-empty] > h3 { margin: 0; font-size: 0.6875rem; }
+.section[data-empty] + .section[data-empty] { margin-block-start: 0.5rem; }
+
+.empty {
+	padding-block: 0.875rem;
+	color: var(--rook-dim);
+}
+
+/* As many cards to a row as fit, and the last row fills. A flight with subagents takes a row of its own. */
+.cards {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.625rem;
+}
+
+.cards > * { flex: 1 1 min(100%, 21rem); }
+.cards > :has(> .branch) { flex-basis: 100%; }
+
+.panel {
+	min-inline-size: 0;
+	padding: 0.875rem 1rem;
+	border: 1px solid var(--rook-hairline);
+	border-radius: 10px;
+	background: var(--rook-surface);
+	box-shadow: inset 0 1px oklch(100% 0 none / 0.04), 0 0.5rem 1.25rem -0.75rem oklch(0% 0 none / 0.6);
 	-webkit-user-select: text;
 	user-select: text;
 }
 
-.flight strong, .item > strong {
-	display: block;
-	font-size: 1rem;
-	font-weight: 600;
+.panel strong {
+	font-weight: 700;
 	line-height: 1.4;
-	color: var(--rook-ivory);
+	letter-spacing: -0.005em;
+	color: var(--rook-lead);
 }
 
-.section > .flight, .item {
-	padding-block: 0.875rem;
-	border-block-end: 1px solid color-mix(in oklch, var(--rook-amber) 8%, transparent);
+.panel > strong { display: block; }
+
+.titleRow {
+	display: flex;
+	align-items: flex-start;
+	gap: 0.5rem;
 }
 
-.flight {
-	display: grid;
-	grid-template-columns: 0.4375rem 1fr;
-	column-gap: 0.875rem;
-}
-
-.flight > .dot {
-	margin-block-start: 0.5rem;
-}
-
-.flight .body {
-	position: relative;
+.titleRow > strong {
+	flex: 1;
 	min-inline-size: 0;
 }
 
-.flight:has(> .branch) > .body::before {
-	content: "";
-	position: absolute;
-	inset-block: 1.25rem 0;
-	inset-inline-start: -1.125rem;
-	border-inline-start: 1px solid var(--rook-edge);
+.titleRow a {
+	color: inherit;
+	text-decoration: underline 1px transparent;
+	text-underline-offset: 0.2em;
 }
 
-.flight p {
+.titleRow a:active { color: var(--rook-ice); }
+
+.panel a:focus-visible {
+	outline: 2px solid var(--rook-amber);
+	outline-offset: 2px;
+	border-radius: 0.1875rem;
+}
+
+.number {
+	flex: none;
+	padding: 0.0625rem 0.375rem;
+	border-radius: 0.3125rem;
+	background: var(--rook-surface-2);
+	font: 600 0.8125rem/1.5 var(--rook-mono);
+	color: var(--rook-label);
+}
+
+.flight > p {
+	margin-block-start: 0.125rem;
 	font-size: 0.875rem;
-	color: var(--rook-soft);
+	color: var(--rook-fg);
 }
 
 .meta {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
-	column-gap: 0.625rem;
-	row-gap: 0.125rem;
-	margin-block-start: 0.125rem;
+	gap: 0.375rem;
+	margin-block-start: 0.5rem;
 	font-size: 0.8125rem;
 	font-variant-numeric: tabular-nums;
-	color: var(--semantic-color-text-secondary);
+	color: var(--rook-dim);
 }
 
-.state { color: var(--rook-soft); }
-[data-tone="working"] > .body .state { color: var(--rook-gold-mid); }
-[data-tone="asking"] > .body .state { color: var(--rook-garnet); }
+.places { column-gap: 0.875rem; }
+.places > * { min-inline-size: 0; overflow-wrap: anywhere; }
+.places code { font: 500 0.75rem/1.5 var(--rook-mono); }
 
-/* Subagents hang from the flight's dot on a gold hairline. */
+/* Subagents hang inside their flight's card, on a rail of their own. */
 .branch {
-	grid-column: 1 / -1;
-	margin-inline-start: 0.1875rem;
-	padding: 0;
+	--rail: oklch(38% 0.008 265);
+
+	margin-block-start: 0.75rem;
+	padding: 0.625rem 0 0 0.375rem;
+	border-block-start: 1px solid var(--rook-hairline);
 	list-style: none;
 }
 
 .branch > li {
 	position: relative;
-	padding-block-start: 0.625rem;
-	padding-inline-start: 1.125rem;
+	padding-inline-start: 1.25rem;
 }
+
+.branch > li + li { padding-block-start: 0.5rem; }
 
 .branch > li::before {
 	content: "";
 	position: absolute;
-	inset-block-start: 0;
+	inset-block-start: -0.25rem;
 	inset-inline-start: 0;
 	inline-size: 0.75rem;
-	block-size: 1.3125rem;
-	border: solid var(--rook-edge);
+	block-size: 1rem;
+	border: solid var(--rail);
 	border-width: 0 0 1px 1px;
 	border-end-start-radius: 0.375rem;
 }
+
+.branch > li + li::before { block-size: 1.5rem; }
 
 .branch > li:not(:last-child)::after {
 	content: "";
 	position: absolute;
 	inset-block: 0;
 	inset-inline-start: 0;
-	border-inline-start: 1px solid var(--rook-edge);
+	border-inline-start: 1px solid var(--rail);
 }
 
 .branch strong {
-	font-size: 0.9375rem;
-	font-weight: 500;
-	color: var(--rook-fg);
+	font-size: 0.875rem;
+	font-weight: 600;
 }
+
+.branch .flight > p { font-size: 0.8125rem; color: var(--rook-dim); }
 
 .itemHead {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
-	column-gap: 0.75rem;
-	min-block-size: 1.25rem;
-	margin-block-end: 0.25rem;
+	gap: 0.25rem 0.75rem;
+	margin-block-end: 0.375rem;
 }
 
-.itemHead .meta {
-	margin-block-start: 0;
+.itemHead .meta { column-gap: 0.625rem; margin-block-start: 0; }
+
+.mail {
+	position: relative;
+	padding-inline-start: 1.25rem;
 }
 
-.item [data-quiet] {
-	margin-block-start: 0.375rem;
+.mail::before {
+	content: "";
+	position: absolute;
+	inset-block: 0.875rem;
+	inset-inline-start: 0;
+	inline-size: 3px;
+	border-start-end-radius: 3px;
+	border-end-end-radius: 3px;
+	background: var(--tone);
 }
 
-.item .actions {
-	margin-block-start: 0.625rem;
-}
+.panel > [data-quiet] { margin-block-start: 0.375rem; }
+.panel > .actions { margin-block-start: 0.75rem; }
 
 .try {
 	display: flex;
 	align-items: baseline;
-	gap: 0.625rem;
-	margin-block-start: 0.375rem;
-	font-size: 0.8125rem;
-	color: var(--semantic-color-text-secondary);
+	gap: 0.75rem;
+	margin-block-start: 0.75rem;
+	padding: 0.5rem 0.75rem;
+	border: 1px solid var(--rook-hairline);
+	border-radius: 0.5rem;
+	background: var(--rook-bg);
 }
 
-.item .try [data-quiet] {
-	margin-block-start: 0;
+.try > [data-quiet] {
 	min-inline-size: 0;
-}
-
-.item .try .markdown {
-	font-family: var(--rook-mono);
-	font-size: 0.8125rem;
-	color: var(--rook-code);
+	font: 500 0.8125rem/1.5 var(--rook-mono);
+	color: var(--rook-ice);
 }
 
 .actions {
@@ -515,17 +579,24 @@
 	min-block-size: 2rem;
 	padding: 0.25rem 0.875rem;
 	border-radius: 0.5rem;
-	font: 600 0.875rem/1.4 var(--rook-serif);
+	font: 600 0.8125rem/1.4 var(--rook-sans);
 }
 
-.button[data-hierarchy="tertiary"] {
-	font-weight: 500;
-	color: var(--rook-soft);
+.button[data-hierarchy="primary"] { font-weight: 700; }
+.button[data-hierarchy="secondary"]:not([data-semantic="negative"]) { color: var(--rook-lead); }
+.button[data-hierarchy="tertiary"] { color: var(--rook-label); }
+
+.showChat {
+	flex: none;
+	padding-inline: 0.625rem 0.75rem;
 }
+
+.showChat svg { inline-size: 1.125rem; block-size: 1.125rem; margin-inline-end: 0.375rem; vertical-align: -0.25rem; }
+.showChat .dot { margin-inline-start: 0.5rem; vertical-align: 0.0625rem; }
 
 /* Written words, in chat and in the lists. */
 .markdown {
-	font-size: 1rem;
+	font-size: 0.9375rem;
 	line-height: 1.6;
 	color: var(--rook-fg);
 	-webkit-user-select: text;
@@ -535,7 +606,6 @@
 .markdown[data-quiet] {
 	font-size: 0.875rem;
 	line-height: 1.55;
-	color: var(--rook-soft);
 }
 
 .markdown :where(p, ul, ol, pre, blockquote, hr, h3, h4, h5, h6, .table) {
@@ -547,38 +617,44 @@
 }
 
 .markdown p { white-space: pre-line; }
-.markdown strong { font-weight: 600; color: var(--rook-pale-gold); }
+.markdown strong { font-weight: 700; color: var(--rook-lead); }
 
 .markdown:not([data-quiet]) > .lead > p {
+	font-size: 1rem;
 	font-weight: 600;
-	color: var(--rook-ivory);
+	line-height: 1.5;
+	letter-spacing: -0.005em;
+	color: var(--rook-lead);
 }
 
 .markdown :is(h3, h4, h5, h6) {
-	font-size: 1.0625em;
-	font-weight: 600;
+	font-size: 1em;
+	font-weight: 700;
 	line-height: 1.35;
-	color: var(--rook-ivory);
+	letter-spacing: -0.01em;
+	color: var(--rook-white);
 }
 
 .markdown h3 { font-size: 1.1875em; }
+.markdown h4 { font-size: 1.0625em; }
 .markdown * + :is(h3, h4, h5, h6) { margin-block-start: 1.25em; }
 .markdown :is(h3, h4, h5, h6) + * { margin-block-start: 0.4em; }
 .markdown :is(ul, ol) { padding-inline-start: 1.375em; }
 .markdown li + li, .markdown li > * + :is(ul, ol) { margin-block-start: 0.3em; }
-.markdown li::marker { font-variant-numeric: tabular-nums; color: var(--rook-amber); }
+.markdown li::marker { font-variant-numeric: tabular-nums; color: var(--rook-dim); }
 
 .markdown code {
 	font-family: var(--rook-mono);
-	font-size: 0.86em;
-	color: var(--rook-code);
+	font-size: 0.875em;
+	font-weight: 500;
+	color: var(--rook-ice);
 	overflow-wrap: anywhere;
 }
 
 .markdown :not(pre) > code {
 	padding: 0.1em 0.35em;
 	border-radius: 0.3125rem;
-	background: color-mix(in oklch, var(--rook-pale-gold) 7%, transparent);
+	background: color-mix(in oklch, var(--rook-ice) 11%, transparent);
 	-webkit-box-decoration-break: clone;
 	box-decoration-break: clone;
 }
@@ -586,20 +662,21 @@
 .markdown pre {
 	overflow-x: auto;
 	padding: 0.75rem 0.875rem;
-	border-radius: 0.625rem;
-	background: color-mix(in oklch, var(--rook-pale-gold) 5.5%, transparent);
+	border: 1px solid var(--rook-hairline);
+	border-radius: 0.5rem;
+	background: var(--rook-surface);
 	line-height: 1.5;
 }
 
 .markdown pre code { overflow-wrap: normal; }
 
 .markdown a {
-	color: var(--rook-code);
+	color: var(--rook-ice);
 	text-decoration: underline 1px color-mix(in oklch, currentColor 45%, transparent);
 	text-underline-offset: 0.2em;
 }
 
-.markdown a:active { color: var(--rook-pale-gold); }
+.markdown a:active { color: var(--rook-white); }
 
 .markdown a:focus-visible {
 	outline: 2px solid var(--rook-amber);
@@ -610,8 +687,7 @@
 .markdown blockquote {
 	padding-inline-start: 1rem;
 	border-inline-start: 1px solid var(--rook-edge);
-	font-style: italic;
-	color: var(--rook-soft);
+	color: var(--rook-label);
 }
 
 .markdown hr {
@@ -634,21 +710,27 @@
 	vertical-align: top;
 }
 
-.table th { font-weight: 600; color: var(--rook-pale-gold); }
+.table th { font-weight: 700; color: var(--rook-lead); }
+
+/* The bar holds one command, so its code needs no pill of its own. */
+.try .markdown code {
+	padding: 0;
+	background: none;
+	font-size: 1em;
+}
 
 .pill {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.25rem;
-	min-block-size: 1.875rem;
+	min-block-size: 1.75rem;
 	margin-block-start: 0.625rem;
-	padding: 0.25rem 0.75rem;
-	border: 1px solid color-mix(in oklch, var(--rook-amber) 22%, transparent);
+	padding: 0.1875rem 0.75rem;
+	border: 1px solid var(--rook-hairline);
 	border-radius: 999px;
 	background: var(--rook-wash);
-	font: 600 0.75rem/1.4 var(--rook-serif);
-	letter-spacing: 0.03em;
-	color: var(--rook-gold-mid);
+	font: 600 0.75rem/1.4 var(--rook-sans);
+	color: var(--rook-label);
 	cursor: pointer;
 }
 
@@ -673,22 +755,20 @@
 	border-block-start: 1px solid var(--rook-hairline);
 }
 
-/* The conversation. The owner's words are typed, so they are monospace. Rook's answers are prose. */
+/* The conversation. The owner's words sit on a card. Rook's answers are set on the ground. */
 .status {
 	display: flex;
 	flex: 1;
-	align-items: center;
-	justify-content: flex-end;
-	gap: 0.625rem;
 	min-inline-size: 0;
-	font-size: 0.75rem;
-	color: var(--semantic-color-text-secondary);
 }
 
-.status[data-offline] > span:first-child { color: var(--rook-garnet); }
+.status > .chip {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+}
 
 .turn, .live {
-	padding-block: 1.375rem;
+	padding-block: 1.25rem;
 }
 
 .scroll > .turn:first-child { padding-block-start: 0; }
@@ -697,34 +777,41 @@
 	border-block-start: 1px solid var(--rook-hairline);
 }
 
-.askMeta {
+.by {
 	display: flex;
 	align-items: baseline;
 	justify-content: space-between;
+	margin-block-end: 0.25rem;
 	font-size: 0.75rem;
 	font-variant-numeric: tabular-nums;
-	color: var(--semantic-color-text-secondary);
+	color: var(--rook-dim);
 }
 
 .ask {
-	margin-block: 0.375rem 1rem;
-	font-family: var(--rook-mono);
-	font-size: 0.875rem;
-	line-height: 1.55;
-	white-space: pre-wrap;
-	color: color-mix(in oklch, var(--rook-pale-gold) 82%, var(--rook-fg));
+	margin-block-end: 0.875rem;
+	padding: 0.625rem 0.875rem 0.75rem;
+	border: 1px solid var(--rook-hairline);
+	border-radius: 10px;
+	background: var(--rook-surface-2);
 	-webkit-user-select: text;
 	user-select: text;
+}
+
+.ask > p {
+	font-weight: 500;
+	line-height: 1.5;
+	white-space: pre-wrap;
+	color: var(--rook-lead);
 }
 
 /* Rook's actions. One line holds the step that matters now, and the trail under it holds every step. */
 .ticker {
 	border: 1px solid var(--rook-hairline);
-	border-radius: 0.625rem;
-	background: color-mix(in oklch, var(--rook-pale-gold) 3%, transparent);
+	border-radius: 10px;
+	background: var(--rook-surface);
 	font-size: 0.875rem;
 	line-height: 1.4;
-	color: var(--semantic-color-text-secondary);
+	color: var(--rook-label);
 }
 
 .ticker > button {
@@ -757,7 +844,7 @@
 	inline-size: 1rem;
 	block-size: 1rem;
 	rotate: 90deg;
-	color: var(--semantic-color-icon-secondary);
+	color: var(--rook-dim);
 }
 
 .ticker > button[aria-expanded="true"] > svg { rotate: -90deg; }
@@ -790,9 +877,9 @@
 }
 
 /* The action gives up its room last, so a long path never pushes it out. */
-.action { flex: 0 1 auto; color: var(--rook-soft); }
+.action { flex: 0 1 auto; font-weight: 600; color: var(--rook-fg); }
 .now small { flex: 0 1000 auto; min-inline-size: 3rem; }
-[data-status="running"] .action { color: var(--rook-ivory); }
+[data-status="running"] .action { color: var(--rook-lead); }
 
 .ticker small {
 	font-family: var(--rook-mono);
@@ -806,7 +893,7 @@
 	color: var(--rook-dim);
 }
 
-[data-status="running"] > .outcome { color: var(--rook-gold-mid); }
+[data-status="running"] > .outcome { color: var(--rook-amber); }
 [data-status="error"] > .outcome { color: var(--rook-garnet); }
 
 .trail:not([hidden]) {
@@ -833,23 +920,22 @@
 
 .trail li:first-child { padding-block-start: 0.5rem; box-shadow: inset 0 1px var(--rook-hairline); }
 .trail li:last-child { padding-block-end: 0.625rem; }
-.trail li[data-status="running"] { color: var(--rook-ivory); }
+.trail li[data-status="running"] { color: var(--rook-lead); }
 .trail .mark { margin-block-start: 0.175rem; }
 .trail .outcome { line-height: 1.225rem; }
 
 /* The trail of a turn that has ended is a footnote, so it has no surface of its own. */
 .ticker[data-quiet] {
-	margin-block-end: 0.5rem;
+	margin-block-end: 0.375rem;
 	border-color: transparent;
 	background: none;
 	font-size: 0.8125rem;
 }
 
 .ticker[data-quiet] > button, .ticker[data-quiet] li { padding-inline: 0; }
-.ticker[data-quiet] .action { color: inherit; }
+.ticker[data-quiet] .action { font-weight: 500; color: inherit; }
 
 .ticker + .draft { margin-block-start: 0.875rem; }
-.draft .markdown { color: var(--rook-soft); }
 
 /* The cursor follows the last word, also when that word is in a list or in code. */
 .draft[data-streaming] .markdown > :is(
@@ -859,13 +945,12 @@
 )::after {
 	content: "";
 	display: inline-block;
-	inline-size: 0.375rem;
-	block-size: 0.375rem;
+	inline-size: 0.4375rem;
+	block-size: 0.4375rem;
 	margin-inline-start: 0.375rem;
 	border-radius: 50%;
-	vertical-align: 0.12em;
+	vertical-align: 0.08em;
 	background: var(--rook-amber);
-	animation: ember 0.9s ease-in-out infinite alternate;
 }
 
 .dock {
@@ -883,11 +968,13 @@
 	gap: 0.75rem;
 	margin-block-end: 0.75rem;
 	padding: 1rem;
-	border: 1px solid var(--rook-edge);
-	border-radius: 0.875rem;
-	background: var(--rook-surface);
+	border: 1px solid color-mix(in oklch, var(--tone) 45%, transparent);
+	border-radius: 10px;
+	background: var(--rook-surface-2);
 	box-shadow: 0 0.625rem 1.75rem -0.75rem oklch(0% 0 none / 0.7);
 }
+
+.card > .label { color: color-mix(in oklab, var(--tone), var(--rook-white) 22%); }
 
 .card p, .card ul {
 	max-block-size: 28dvh;
@@ -895,13 +982,14 @@
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 	font-size: 1rem;
-	color: var(--rook-ivory);
+	font-weight: 600;
+	color: var(--rook-lead);
 	-webkit-user-select: text;
 	user-select: text;
 }
 
-.card ul { padding-inline-start: 1.25rem; font-size: 0.875rem; }
-.card small { font-size: 0.875rem; color: var(--semantic-color-text-secondary); }
+.card ul { padding-inline-start: 1.25rem; font-size: 0.875rem; font-weight: 400; }
+.card small { font-size: 0.875rem; color: var(--rook-label); }
 
 .answers {
 	display: grid;
@@ -914,8 +1002,8 @@
 /* The shell is the field the reader sees, so the text area inside it is bare. */
 .composer {
 	border: 1px solid var(--rook-edge);
-	border-radius: 1rem;
-	background: color-mix(in oklch, var(--rook-surface), var(--rook-bg) 30%);
+	border-radius: 0.875rem;
+	background: var(--rook-surface);
 	box-shadow: 0 0.5rem 1.5rem -0.75rem oklch(0% 0 none / 0.6);
 }
 
@@ -933,13 +1021,13 @@
 	border: 0;
 	background: none;
 	resize: none;
-	font: 400 0.875rem/1.55 var(--rook-mono);
-	color: color-mix(in oklch, var(--rook-pale-gold) 82%, var(--rook-fg));
+	font: 400 0.9375rem/1.55 var(--rook-sans);
+	color: var(--rook-lead);
 }
 
 .composer textarea:focus-visible { outline: 2px solid transparent; }
-.composer textarea::placeholder { color: var(--semantic-color-text-secondary); }
-.composer .actions { padding: 0.375rem 0.5rem 0.5rem 1rem; }
+.composer textarea::placeholder { color: var(--rook-dim); }
+.composer .actions { flex-wrap: nowrap; padding: 0.375rem 0.5rem 0.5rem 1rem; }
 
 /* Stop rests while Rook does. It still works, so it is never disabled. */
 .composer:not([data-busy]) .stop:not(:focus-visible, :active) { opacity: 0.72; }
@@ -947,7 +1035,7 @@
 .composer .actions > small {
 	margin-inline-end: auto;
 	font-size: 0.75rem;
-	color: var(--semantic-color-text-secondary);
+	color: var(--rook-dim);
 }
 
 .composer[data-inline] {
@@ -978,7 +1066,7 @@
 
 .canvas[data-kind="widget"] iframe {
 	box-sizing: border-box;
-	border: 1px solid var(--rook-hairline);
+	border: 1px solid var(--rook-edge);
 	border-radius: 10px;
 }
 
@@ -1000,23 +1088,23 @@
 }
 
 .pairStage h2 {
-	margin-block-start: 1rem;
-	font-size: 1.75rem;
-	font-weight: 600;
-	line-height: 1.2;
-	letter-spacing: -0.01em;
-	color: var(--rook-ivory);
+	margin-block-start: 1.25rem;
+	font-size: 2rem;
+	font-weight: 700;
+	line-height: 1.15;
+	letter-spacing: -0.02em;
+	color: var(--rook-white);
 }
 
 .pairStage > p {
 	max-inline-size: 24rem;
 	margin-block-end: 1rem;
-	font-size: 1.0625rem;
+	font-size: 1rem;
 	text-wrap: balance;
-	color: var(--rook-soft);
+	color: var(--rook-fg);
 }
 
-.pairStage > .button { min-block-size: 2.75rem; padding-inline: 1.5rem; font-size: 1rem; }
+.pairStage > .button { min-block-size: 2.75rem; padding-inline: 1.5rem; font-size: 0.9375rem; }
 
 .code {
 	display: grid;
@@ -1027,15 +1115,15 @@
 .code code {
 	padding: 0.875rem 1.25rem;
 	border: 1px solid var(--rook-edge);
-	border-radius: 0.75rem;
+	border-radius: 10px;
 	background: var(--rook-surface);
 	font: 600 1.25rem/1.4 var(--rook-mono);
 	letter-spacing: 0.04em;
 	overflow-wrap: anywhere;
-	color: var(--rook-ivory);
+	color: var(--rook-white);
 }
 
-.code span { font-size: 0.875rem; font-variant-numeric: tabular-nums; color: var(--semantic-color-text-secondary); }
+.code span { font-size: 0.875rem; font-variant-numeric: tabular-nums; color: var(--rook-dim); }
 
 .popover {
 	inline-size: 21rem;
@@ -1052,8 +1140,9 @@
 }
 
 .popover h2 {
-	font: 600 1.0625rem/1.3 var(--rook-serif);
-	color: var(--rook-ivory);
+	font: 700 1.0625rem/1.3 var(--rook-sans);
+	letter-spacing: -0.02em;
+	color: var(--rook-white);
 }
 
 .popover dl {
@@ -1069,9 +1158,9 @@
 	align-items: baseline;
 }
 
-.popover dt { color: var(--semantic-color-text-secondary); }
+.popover dt { color: var(--rook-dim); }
 .popover dd { min-inline-size: 0; overflow-wrap: anywhere; }
-.popover code { font-family: var(--rook-mono); font-size: 0.75rem; color: var(--rook-code); }
+.popover code { font-family: var(--rook-mono); font-size: 0.75rem; color: var(--rook-fg); }
 
 .danger {
 	display: grid;
@@ -1080,50 +1169,80 @@
 	border-block-start: 1px solid color-mix(in oklch, var(--rook-garnet) 30%, transparent);
 }
 
-.danger p { font-size: 0.875rem; color: var(--rook-soft); }
+.danger p { font-size: 0.875rem; color: var(--rook-fg); }
 .danger .actions { justify-content: flex-end; }
+
+/* With room to spare, a subagent reads as one line: its name, what it does, its state. */
+@container (inline-size >= 40rem) {
+	.branch .flight { display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr) auto; align-items: start; column-gap: 1rem; }
+	.branch .titleRow { display: contents; }
+	.branch .titleRow > .chip { grid-column: 3; }
+	.branch .flight > p { grid-area: 1 / 2; margin: 0; }
+	.branch .flight > :is(.meta, .branch) { grid-column: 1 / -1; }
+}
+
+/* The bar's button needs the room that the word beside the dot takes. The word stays for a screen reader. */
+@container (inline-size < 38rem) {
+	.head:has(.showChat) > .chip { padding: 0.25rem; font-size: 0; gap: 0; }
+}
 
 /* A pane beside the stage is narrow, so its bars tighten before anything is cut. */
 @container (inline-size < 28rem) {
-	.theme .strip button { gap: 0.3125rem; padding-inline: 0.375rem; }
-	.theme .strip button:first-child { padding-inline: 0.875rem; }
+	.column { --rook-gutter: 0.875rem; }
+	.strip { gap: 0.375rem; padding-block: 0.75rem; }
+	.strip .all { padding-inline: 0.6875rem; }
+	.metric { padding: 0.625rem 0.5rem 0.5625rem; }
+	.metric .label { font-size: 0.625rem; letter-spacing: 0.04em; }
+	.metric > .dot { inset-block-start: 0.625rem; inset-inline-end: 0.5rem; }
 	.head { gap: 0.5rem; }
 	.head h2 { font-size: 1.0625rem; }
-	.head > small { font-size: 0.6875rem; }
-
-	/* The word stays for a screen reader. Chat's bar shows it too. */
-	.head > .chip { padding: 0; background: none; font-size: 0; }
+	.head > .chip { padding: 0.25rem; font-size: 0; gap: 0; }
+	.head > small > span { display: none; }
 }
 
+/* Too narrow for four figures in a row, or for a title beside its badges. */
 @container (inline-size < 22rem) {
-	.head > .dust { display: none; }
+	.strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.strip .all { grid-column: 1 / -1; justify-self: start; block-size: 1.75rem; }
+	.metric { display: flex; align-items: baseline; }
+	.metric b { font-size: 1.125rem; }
+	.metric > .dot { position: static; align-self: center; margin-inline-start: auto; }
+	.titleRow { flex-wrap: wrap; }
+	.titleRow > strong { flex-basis: 100%; }
+	.number ~ strong { order: 1; }
+	.flight > p { margin-block-start: 0.375rem; }
+	.head:has(.gear) > small { display: none; }
 }
 
 @media (pointer: coarse) {
 	.composer textarea { font-size: max(16px, 1rem); }
 	.composer[data-inline] textarea { min-block-size: 3.5rem; padding-block: 0.9375rem; }
-	.button { min-block-size: 2.75rem; }
+	.button, .all { min-block-size: 2.75rem; }
 	.pill { min-block-size: 2.25rem; }
 	.ticker > button { block-size: 2.75rem; }
 }
 
 @media (hover: hover) and (pointer: fine) {
-	.strip button:hover { color: var(--rook-pale-gold); }
+	.strip button:not([aria-pressed="true"]):hover { border-color: var(--rook-edge); background: var(--rook-surface-2); }
 	.composer .actions .stop:hover { opacity: 1; }
-	.ticker > button:hover :is(.action, svg) { color: var(--rook-pale-gold); }
-	.markdown a:hover { text-decoration-color: currentColor; }
-
-	.pill:hover {
-		border-color: color-mix(in oklch, var(--rook-amber) 42%, transparent);
-		color: var(--rook-pale-gold);
-	}
+	.ticker > button:hover :is(.action, svg) { color: var(--rook-white); }
+	.markdown a:hover, .titleRow a:hover { text-decoration-color: currentColor; }
+	.pill:hover { border-color: var(--rook-edge); color: var(--rook-white); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-	.dust[data-large] g { animation: turn 90s linear infinite; }
+	/* Only what is live now breathes. The state of a pull request holds still. */
+	.chip:is([data-tone="working"], [data-tone="asking"]) > .dot, .dot[data-tone],
+	.mark[data-tone] > .dot:not([data-stale]), .draft[data-streaming] .markdown ::after {
+		animation: ember 1.2s ease-in-out infinite alternate;
+	}
+
+	[data-pull-request] .chip > .dot { animation: none; }
+
 	.pill svg, .ticker > button > svg { transition: rotate 180ms var(--rook-ease); }
-	.pill:active, .button:active { scale: 0.98; }
+	.pill:active, .button:active, .strip button:active { scale: 0.98; }
 	.pill, .button { transition: scale 140ms var(--rook-ease); }
+	.strip button { transition: border-color 160ms var(--rook-ease), background-color 160ms var(--rook-ease), scale 140ms var(--rook-ease); }
 	.stop { transition: opacity 160ms var(--rook-ease), scale 140ms var(--rook-ease); }
 	.composer { transition: border-color 160ms var(--rook-ease), box-shadow 160ms var(--rook-ease); }
 	.details:not([hidden]) { animation: unfold 220ms var(--rook-ease); }
@@ -1135,7 +1254,7 @@
 	}
 
 	.ticker > button[data-status="running"] .action {
-		background: linear-gradient(100deg, var(--rook-soft) 40%, var(--rook-ivory) 47%, var(--rook-pale-gold) 53%, var(--rook-soft) 60%)
+		background: linear-gradient(100deg, var(--rook-fg) 40%, var(--rook-white) 46%, var(--rook-amber) 50%, var(--rook-white) 54%, var(--rook-fg) 60%)
 			100% 0 / 250% 100%;
 		-webkit-background-clip: text;
 		background-clip: text;
@@ -1144,11 +1263,6 @@
 	}
 }
 
-@media (prefers-reduced-motion: reduce) {
-	.dot, .draft .markdown ::after { animation: none !important; }
-}
-
-@keyframes turn { to { rotate: 1turn; } }
 @keyframes unfold { from { opacity: 0; translate: 0 -0.25rem; } }
 @keyframes tickerRoll { from { opacity: 0; transform: translateY(8px); } }
 @keyframes sweep { to { background-position-x: 0; } }

@@ -195,6 +195,26 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			assert.match(mission, /Rook disconnected/);
 			assert.match(mission, /Build[\s\S]*working[\s\S]*local[\s\S]*Review[\s\S]*running/);
 			assert.match(mission, /Deploy[\s\S]*Herdr[\s\S]*asking[\s\S]*remote/);
+			assert.ok((await browser.box("[data-pane=mission] header [data-infinity-mark]")).width > 0);
+			const pull = "[data-pull-request]";
+			assert.match(await browser.text(pull),
+				/#42[\s\S]*Fix chat[\s\S]*ready[\s\S]*CI passing[\s\S]*org\/rook[\s\S]*Rook Tech[\s\S]*fix\/chat/);
+			assert.equal(await browser.evaluate(`document.querySelector("${pull} a").href`), "https://github.com/org/rook/pull/42");
+			const tile = (index: number) => `[data-pane=mission] [role=group] button:nth-child(${index})`;
+			const listed = () => browser.evaluate<string[]>(
+				"[...document.querySelectorAll('[data-section]')].map(each => each.dataset.section)");
+			assert.deepEqual(await listed(), ["flights", "prs", "mailbox", "work"]);
+			await browser.click(tile(3));
+			await browser.wait("document.querySelectorAll('[data-section]').length === 1");
+			assert.deepEqual(await listed(), ["prs"]);
+			assert.equal(await browser.evaluate(`document.querySelector("${tile(3)}").getAttribute("aria-pressed")`), "true");
+			await browser.click(tile(3));
+			await browser.wait("document.querySelectorAll('[data-section]').length === 4");
+			// No text in the workspace falls back to a serif.
+			const stacks = await browser.evaluate<string[]>(`[...new Set([...document.querySelectorAll("[data-pane-layout] *")]
+				.map(each => getComputedStyle(each).fontFamily))]`);
+			assert.ok(stacks.length > 0);
+			assert.deepEqual(stacks.filter(stack => /(?<!sans-)serif|georgia|times/i.test(stack)), []);
 			assert.doesNotMatch(await browser.text("body"), /Rotate code|Unpair/);
 			const has = (selector: string, words: string) =>
 				`document.querySelector(${JSON.stringify(selector)})?.innerText.includes(${JSON.stringify(words)})`;
@@ -219,17 +239,17 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			assert.equal((await call("health")).connected, false);
 
 			await call("snapshot", {
-				flights: [], roster: [], snapshot_at: Date.now(), freshness: { work: "stale" },
+				flights: [], roster: [], prs: [], snapshot_at: Date.now(), freshness: { work: "stale" },
 				work: [{ id: "w1", project: "site", wish: "Ship the page", state: "running", news: "The **build** passed.", try: "pnpm dev" }],
 				mailbox: [{ item_id: "m1", revision: 1, kind: "decision", title: "Pick a colour", detail: { first_choice: "gold" } }],
 			});
 			const lists = "[data-pane=mission]";
 			await browser.wait(has(lists, "Pick a colour"));
-			const listed = await browser.text(lists);
-			assert.match(listed, /No agents are working[\s\S]*decision[\s\S]*Pick a colour[\s\S]*first choice gold[\s\S]*Dismiss[\s\S]*Snooze 1h/);
-			assert.match(listed, /stale[\s\S]*site[\s\S]*running[\s\S]*Ship the page[\s\S]*The build passed\.[\s\S]*pnpm dev/);
-			assert.doesNotMatch(listed, /[{}]|\*\*|first_choice/);
-			await browser.click(lists + " [role=group] button:nth-child(3)");
+			const items = await browser.text(lists);
+			assert.match(items, /No agents are working[\s\S]*No unmerged PRs managed by Rook right now\.[\s\S]*decision[\s\S]*Pick a colour[\s\S]*first choice gold[\s\S]*Dismiss[\s\S]*Snooze 1h/);
+			assert.match(items, /stale[\s\S]*site[\s\S]*running[\s\S]*Ship the page[\s\S]*The build passed\.[\s\S]*pnpm dev/);
+			assert.doesNotMatch(items, /[{}]|\*\*|first_choice/);
+			await browser.click(tile(4));
 			await browser.wait("!" + has(lists, "Ship the page"));
 			assert.match(await browser.text(lists), /Pick a colour/);
 
@@ -368,18 +388,38 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			await until(held.widgetState!, value => value.revision >= before + 4, within("two page submissions", context));
 			assert.deepEqual(held.widgetState!.value.value, { keep: true });
 			held.release();
+			const left = async (pane: string) => (await browser.box(`[data-pane=${pane}]`)).x;
 			const near = async (pane: string, share: number) => {
 				const actual = (await browser.box(`[data-pane=${pane}]`)).width / DESKTOP.width;
 				assert.ok(Math.abs(actual - share) < 0.01, `${pane} takes ${actual} of the width`);
 			};
-			await near("focus", 0.46);
-			await near("mission", 0.27);
-			await near("chat", 0.27);
+			await near("focus", 0.48);
+			await near("mission", 0.26);
+			await near("chat", 0.26);
+			assert.ok(await left("chat") < await left("focus") && await left("focus") < await left("mission"));
 			await call("focus", { focused_target: null });
 			await browser.wait('!document.querySelector("[data-pane=focus]")');
-			await near("mission", 0.56);
-			await near("chat", 0.44);
-			assert.equal((await browser.box("[data-pane=mission]")).x, 0);
+			await near("mission", 0.62);
+			await near("chat", 0.38);
+			assert.ok(await left("chat") < await left("mission"));
+			await browser.click('button[aria-label="Move chat to right"]');
+			await browser.wait(`document.querySelector('button[aria-label="Move chat to left"]')`);
+			assert.ok(await left("chat") > await left("mission"));
+			await near("chat", 0.38);
+			await browser.click('button[aria-label="Collapse chat"]');
+			await browser.wait('!document.querySelector("[data-pane=chat]")');
+			await near("mission", 1);
+			await browser.reload();
+			const show = 'button[aria-label="Show chat"]';
+			await browser.wait(`document.querySelector('${show}')`);
+			assert.equal(await browser.evaluate('document.querySelector("[data-pane=chat]")'), null);
+			await browser.click(show);
+			await browser.wait(`document.querySelector('${input}')?.value === 'Unsent'`);
+			assert.ok(await left("chat") > await left("mission"));
+			await browser.click('button[aria-label="Move chat to left"]');
+			await browser.wait(`document.querySelector('button[aria-label="Move chat to right"]')`);
+			assert.ok(await left("chat") < await left("mission"));
+			assert.equal(await browser.evaluate(`document.querySelector('${input}').value`), "Unsent");
 			await browser.leave();
 			assert.deepEqual(browser.errors, []);
 			assert.deepEqual(server.pageErrors, []);

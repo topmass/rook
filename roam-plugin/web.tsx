@@ -2,19 +2,23 @@ import { Button, CopyButton, IconButton, TextArea } from "@earendil-works/elanor
 import { defineFacet, str, Translations, type JsonValue } from "@earendil-works/pi-roam/v1";
 import {
 	appView, ChatBubbleIcon, CheckIcon, ChevronRightIcon, CloseIcon, ErrorLine, HostedView, NotAvailable, plugin, Popover,
-	SettingsIcon, useAction, useHeld, usePageSlot, usePopup, workspacePage, type Action, type AppProps, type Held,
+	SettingsIcon, useAction, useHeld, useNarrowViewport, usePageSlot, usePopup, workspacePage, type Action, type AppProps,
+	type Held,
 } from "@earendil-works/pi-roam/v1/web";
 import {
-	applyPaneEdit, PaneLayout, paneTree, splitPane, type Pane, type PaneId, type PaneNode,
+	applyPaneEdit, groupOf, PaneLayout, paneTree, splitPane, type Pane, type PaneId, type PaneNode,
 } from "@earendil-works/pi-roam/v1/web/layout";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Console, Desk, Pairing, type Binding, type Live, type Mission, type OwnerEvent } from "./contract.ts";
-import { Markdown, Written } from "./markdown.tsx";
+import { Markdown, webAddress, Written } from "./markdown.tsx";
 import { rook, RookApp } from "./plugin.ts";
 import styles from "./rook.module.css";
 
 const messages = rook.messages({ en: { title: "Rook" } });
-const Draft = plugin("rook.bridge").pageSlot("draft", { initial: "", stored: { version: 1, schema: str() } });
+const bridge = plugin("rook.bridge");
+const Draft = bridge.pageSlot("draft", { initial: "", stored: { version: 1, schema: str() } });
+const ChatSide = bridge.pageSlot("chat-side", { initial: "left", stored: { version: 1, schema: str() } });
+const ChatFold = bridge.pageSlot("chat-fold", { initial: "open", stored: { version: 1, schema: str() } });
 const chat = "chat" as PaneId;
 const focus = "focus" as PaneId;
 const mission = "mission" as PaneId;
@@ -42,21 +46,47 @@ function RookView(_props: AppProps) {
 	}}</Pair>;
 }
 
-/** Rook's emblem: gold grains in a loose ring, sown as the phone app sows them. */
-const grains = Array.from({ length: 64 }, (_, index) => {
-	const noise = (salt: number) => Math.abs(Math.sin((index + 1) * salt) * 43758.5453) % 1;
-	const angle = (index / 64) * Math.PI * 2 + noise(12.9898) * 0.3;
-	const radius = 36 + (noise(78.233) - 0.5) * 11;
-	return {
-		cx: (50 + Math.cos(angle) * radius).toFixed(2), cy: (50 + Math.sin(angle) * radius).toFixed(2),
-		r: 1.3 + noise(37.719) * 1.9, opacity: (0.45 + noise(93.989) * 0.55).toFixed(2),
-	};
-});
+const LOOP = "M32 18C25.5 9.5 20.5 6 15.5 6 9 6 4.5 11.4 4.5 18S9 30 15.5 30C20.5 30 25.5 26.5 32 18S43.5 6 48.5 6"
+	+ "C55 6 59.5 11.4 59.5 18S55 30 48.5 30C43.5 30 38.5 26.5 32 18Z";
+const FRONT = "M15.5 30C20.5 30 25.5 26.5 32 18S43.5 6 48.5 6";
+/** The middle of FRONT, where the two strands cross. */
+const CROSSING = "M23.19 27.19C25.88 25.25 28.75 22.25 32 18S38.13 10.75 40.81 8.81";
 
-function Dust({ large }: { large?: boolean }) {
-	return <svg className={styles.dust} data-large={large} viewBox="0 0 100 100" aria-hidden="true">
-		<g>{grains.map((grain, index) => large || index % 2 === 0
-			? <circle key={index} {...grain} r={(grain.r * (large ? 1 : 1.9)).toFixed(2)} /> : null)}</g>
+/** Rook's emblem: one gold loop that passes over itself. The mask opens the gap where the back strand goes under. */
+function InfinityMark({ large }: { large?: boolean }) {
+	const id = useId();
+	const strand = (d: string) => <>
+		<path d={d} stroke={`url(#${id}gold)`} strokeWidth="6.5" strokeLinecap="butt" />
+		<path d={d} stroke="#fdebb4" strokeWidth="1.1" transform="translate(-0.5 -1.4)" />
+	</>;
+	return <svg className={styles.infinity} data-infinity-mark="" data-large={large} viewBox="0 0 64 36" fill="none"
+		strokeLinecap="round" aria-hidden="true">
+		<defs>
+			<linearGradient id={`${id}gold`} gradientUnits="userSpaceOnUse" x1="8" y1="2" x2="54" y2="34">
+				<stop stopColor="#fde293" /><stop offset="0.5" stopColor="#ebb341" /><stop offset="1" stopColor="#c98822" />
+			</linearGradient>
+			<mask id={`${id}under`} maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="36">
+				<path d="M0 0h64v36H0z" fill="#fff" />
+				<path d={CROSSING} stroke="#000" strokeWidth="11.5" strokeLinecap="butt" />
+			</mask>
+		</defs>
+		<g mask={`url(#${id}under)`}>{strand(LOOP)}</g>
+		{strand(FRONT)}
+	</svg>;
+}
+
+type Side = "left" | "right";
+
+/** A window with Chat's pane on `side`: filled for a move there, or with an arrow for folding the pane away. */
+function DockIcon({ side, fold }: { side: Side; fold?: boolean }) {
+	return <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"
+		strokeLinejoin="round" aria-hidden="true">
+		<g transform={side === "right" ? "matrix(-1 0 0 1 20 0)" : undefined}>
+			<rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2.5" />
+			<path d="M8 3.75v12.5" />
+			{fold ? <path d="M13.75 7.75 11.5 10l2.25 2.25" />
+				: <path d="M8 3.75H5.25a2.5 2.5 0 0 0-2.5 2.5v7.5a2.5 2.5 0 0 0 2.5 2.5H8z" fill="currentColor" />}
+		</g>
 	</svg>;
 }
 
@@ -80,7 +110,7 @@ function Pair({ held, children }: {
 		if (pair) setMinted(null);
 	}, [pair?.installation_id]);
 	if (!pair) return <section className={`${styles.theme} ${styles.pairStage}`}>
-		<Dust large />
+		<InfinityMark large />
 		<h2>Pair Rook</h2>
 		<p>Enter the one-time code on the device running Rook. The code expires in ten minutes.</p>
 		<output className={styles.code}>{minted && <>
@@ -156,14 +186,26 @@ function PairingSettings({ pair, action, rotate, unpair }: {
 	</Popover.Root>;
 }
 
-/** One tree, so a pane keeps its place and its state, with the widths for each arrangement. */
-function layouts(): { plain: PaneNode; staged: PaneNode } {
-	const initial = paneTree([focus, mission, chat]);
-	const split = splitPane(initial, chat, initial.paneGroup, "right");
-	const tree = splitPane(split, mission, initial.paneGroup, "right");
-	if (tree.kind !== "split") return { plain: tree, staged: tree };
-	// The stage has no pane while nothing is focused, and the other two share the width by their own sizes.
-	return { plain: { ...tree, sizes: [0.46, 0.56 * 0.54, 0.44 * 0.54] }, staged: { ...tree, sizes: [0.46, 0.27, 0.27] } };
+type Arrangement = `${"plain" | "staged"}-${Side}` | "collapsed-plain" | "collapsed-staged";
+
+/** The widths for each arrangement. All of them place the same three groups, so a pane keeps its state as it moves. */
+function layouts(): Record<Arrangement, PaneNode> {
+	const initial = paneTree([chat, focus, mission]);
+	const split = splitPane(initial, mission, initial.paneGroup, "right");
+	const tree = splitPane(split, focus, initial.paneGroup, "right");
+	const row = (...shares: [PaneId, number][]): PaneNode => ({
+		kind: "split", direction: "row",
+		children: shares.map(([pane]) => groupOf(tree, pane)!), sizes: shares.map(([, share]) => share),
+	});
+	return {
+		"plain-left": row([chat, 0.38], [mission, 0.62]),
+		"plain-right": row([mission, 0.62], [chat, 0.38]),
+		"staged-left": row([chat, 0.26], [focus, 0.48], [mission, 0.26]),
+		"staged-right": row([mission, 0.26], [focus, 0.48], [chat, 0.26]),
+		// A collapsed Chat has no pane. The layout gives its share to the others by their own sizes.
+		"collapsed-plain": row([chat, 0.38], [mission, 0.62]),
+		"collapsed-staged": row([chat, 0.26], [focus, 0.74 * 0.62], [mission, 0.74 * 0.38]),
+	};
 }
 
 /** A value as Markdown, so structured data reads as a list and never as raw JSON. */
@@ -180,46 +222,102 @@ function describe(row: Row) {
 	return prose(row.title || row.wish || row.name || row.question || row.text || row.summary || row.label);
 }
 
-const WORKING: ReadonlySet<string> = new Set(["working", "running", "active", "thinking", "speaking"]);
-const ASKING: ReadonlySet<string> = new Set(["asking", "waiting", "blocked", "permission"]);
-const tone = (status: string) => WORKING.has(status) ? "working" : ASKING.has(status) ? "asking" : "idle";
+const TONES = {
+	working: ["working", "running", "active", "thinking", "speaking", "pending", "queued", "in progress"],
+	asking: ["asking", "waiting", "blocked", "permission", "failed", "failing", "failure", "error", "changes requested",
+		"conflicting", "conflicts"],
+	good: ["ready", "passing", "passed", "success", "approved", "mergeable"],
+} as const;
+type Tone = keyof typeof TONES | "idle";
+const toneOf = new Map(Object.entries(TONES).flatMap(([tone, names]) =>
+	names.map((name): [string, Tone] => [name, tone as Tone])));
+const tone = (status: string) => toneOf.get(status.toLowerCase().replaceAll("_", " ")) ?? "idle";
 
-function Flight({ row }: { row: Row }) {
+function Status({ tone, children }: { tone: Tone; children: ReactNode }) {
+	return <span className={styles.chip} data-tone={tone}><i className={styles.dot} aria-hidden="true" />{children}</span>;
+}
+
+const SOURCES: Partial<Record<string, string>> = { herdr: "Herdr", t3: "T3" };
+
+/** Where a flight runs. A flight from T3 has the id machine/thread. */
+function flightSource(row: Row) {
+	const id = String(row.id ?? "");
+	if (row.agent === "herdr" || id.startsWith("herdr:")) return "Herdr";
+	return SOURCES[prose(row.source).toLowerCase()] ?? (id.includes("/") ? "T3" : "");
+}
+
+function Flight({ row, nested }: { row: Row; nested?: boolean }) {
 	const children = row.subagents ?? row.children;
-	const herdr = row.source === "herdr" || row.agent === "herdr" || String(row.id).startsWith("herdr:");
+	const source = nested ? "" : flightSource(row);
 	const title = prose(row.title || row.name || row.doing || row.id) || "Untitled flight";
 	const doing = prose(row.doing);
 	const status = prose(row.status || row.state);
-	const nested = Array.isArray(children) ? children.filter((child): child is Row =>
+	const subagents = Array.isArray(children) ? children.filter((child): child is Row =>
 		child !== null && typeof child === "object" && !Array.isArray(child)) : [];
-	return <article className={styles.flight} data-tone={tone(status)}>
-		<span className={styles.dot} aria-hidden="true" />
-		<div className={styles.body}>
+	return <article className={nested ? styles.flight : `${styles.panel} ${styles.flight}`}>
+		<div className={styles.titleRow}>
 			<strong>{title}</strong>
-			{doing && doing !== title && <p>{doing}</p>}
-			<div className={styles.meta}>
-				{herdr && <span className={styles.chip}>Herdr</span>}
-				{status && <span className={styles.state}>{status}</span>}
-				{row.machine && <span>{prose(row.machine)}</span>}
-				{row.project && <span>{prose(row.project)}</span>}
-			</div>
+			{source && <span className={styles.badge}>{source}</span>}
+			{status && <Status tone={tone(status)}>{status}</Status>}
 		</div>
-		{nested.length > 0 && <ul className={styles.branch}>
-			{nested.map((child, index) => <li key={String(child.id ?? index)}><Flight row={child} /></li>)}
+		{doing && doing !== title && <p>{doing}</p>}
+		{(row.machine || row.project) && <div className={styles.meta}>
+			{row.machine && <span className={styles.badge}>{prose(row.machine)}</span>}
+			{row.project && <span className={styles.badge}>{prose(row.project)}</span>}
+		</div>}
+		{subagents.length > 0 && <ul className={styles.branch}>
+			{subagents.map((child, index) => <li key={String(child.id ?? index)}><Flight row={child} nested /></li>)}
 		</ul>}
+	</article>;
+}
+
+/** A field of a pull request in words. The sources send plain text, an object or a list of objects. */
+function word(value: JsonValue | undefined): string {
+	if (Array.isArray(value)) return [...new Set(value.map(word).filter(Boolean))].join(", ");
+	if (value && typeof value === "object") {
+		return word(value.state ?? value.status ?? value.conclusion ?? value.title ?? value.name ?? value.ref);
+	}
+	return typeof value === "string" || typeof value === "number" ? String(value) : "";
+}
+
+function PullRequest({ row }: { row: Row }) {
+	const title = describe(row) || "Untitled pull request";
+	const address = webAddress(word(row.url));
+	const source = word(row.orchestrator || row.source || row.agent);
+	const signals = [
+		{ label: "", value: word(row.state || row.status) },
+		{ label: "CI ", value: word(row.checks ?? row.ci) },
+		{ label: "", value: word(row.review ?? row.reviews ?? row.review_decision) },
+		{ label: "", value: row.has_conflict === true ? "conflicts" : "" },
+	].filter(({ value }) => value && value !== "none");
+	const branch = word(row.branch ?? row.head ?? row.head_ref);
+	const number = word(row.number);
+	const places = [row.repo ?? row.project, row.thread ?? row.flight, row.machine].map(word).filter(Boolean);
+	return <article className={styles.panel} data-pull-request="">
+		<div className={styles.titleRow}>
+			{number && <code className={styles.number}>#{number}</code>}
+			<strong>{address ? <a href={address} target="_blank" rel="noopener noreferrer">{title}</a> : title}</strong>
+			{source && <span className={styles.badge}>{SOURCES[source.toLowerCase()] ?? source}</span>}
+		</div>
+		{signals.length > 0 && <div className={styles.meta}>{signals.map(({ label, value }) =>
+			<Status key={label + value} tone={tone(value)}>{label}{value.replaceAll("_", " ").toLowerCase()}</Status>)}</div>}
+		{(branch || places.length > 0) && <div className={`${styles.meta} ${styles.places}`}>
+			{places.map((place, index) => <span key={index}>{place}</span>)}
+			{branch && <code>{branch}</code>}
+		</div>}
 	</article>;
 }
 
 function Work({ row }: { row: Row }) {
 	const state = prose(row.state || row.status);
-	return <article className={styles.item} data-tone={tone(state)}>
-		<div className={styles.itemHead}>
-			{row.project && <span className={styles.tag}>{prose(row.project)}</span>}
-			{state && <span className={styles.chip}><i className={styles.dot} aria-hidden="true" />{state}</span>}
-		</div>
+	return <article className={styles.panel}>
+		{(row.project || state) && <div className={styles.itemHead}>
+			{row.project && <span className={styles.badge}>{prose(row.project)}</span>}
+			{state && <Status tone={tone(state)}>{state}</Status>}
+		</div>}
 		<strong>{describe(row) || "Untitled work"}</strong>
 		{row.news && <Written quiet reply={prose(row.news)} />}
-		{row.try && <div className={styles.try}><span>Try</span><Written quiet reply={prose(row.try)} /></div>}
+		{row.try && <div className={styles.try}><span className={styles.label}>Try</span><Written quiet reply={prose(row.try)} /></div>}
 	</article>;
 }
 
@@ -232,9 +330,9 @@ function Mail({ row, send }: { row: Row; send: Send }) {
 	});
 	const summary = describe(row);
 	const detail = prose(row.detail);
-	return <article className={styles.item}>
+	return <article className={`${styles.panel} ${styles.mail}`} data-tone={row.state === "snoozed" ? "idle" : "asking"}>
 		<div className={styles.itemHead}>
-			<span className={styles.tag}>{prose(row.kind) || "Item"}</span>
+			<span className={styles.label}>{prose(row.kind) || "Item"}</span>
 			<div className={styles.meta}>
 				{row.state === "snoozed" && <span>snoozed{typeof row.snoozed_until === "number" && <>
 					{" until "}<Moment at={row.snoozed_until * 1000} /></>}</span>}
@@ -252,49 +350,66 @@ function Mail({ row, send }: { row: Row; send: Send }) {
 }
 
 const sections = [
-	{ source: "flights", title: "Flights", empty: "No agents are working right now." },
-	{ source: "mailbox", title: "Mailbox", empty: "Nothing is waiting for you." },
-	{ source: "work", title: "Work", empty: "No work is open. Ask Rook in Chat to add some." },
+	{ source: "flights", title: "Flights", heading: "Flights", empty: "No agents are working right now." },
+	{ source: "prs", title: "PRs", heading: "Active PRs", empty: "No unmerged PRs managed by Rook right now." },
+	{ source: "mailbox", title: "Mailbox", heading: "Mailbox", empty: "All clear. Nothing waiting for you." },
+	{ source: "work", title: "Work", heading: "Work", empty: "No work is open. Ask Rook in Chat to add some." },
 ] as const;
+type Source = (typeof sections)[number]["source"];
 
-function MissionControl({ live, snapshot, settings, send }: {
-	live: Live; snapshot: Mission; settings: ReactNode; send: Send;
+function MissionControl({ live, snapshot, settings, showChat, send }: {
+	live: Live; snapshot: Mission; settings: ReactNode; showChat: ReactNode; send: Send;
 }) {
-	const [shown, setShown] = useState<(typeof sections)[number]["source"] | "all">("all");
-	const stale = (source: string) => {
+	const [shown, setShown] = useState<Source | "all">("all");
+	const { flights, mailbox, work } = snapshot;
+	const rows: Record<Source, readonly Row[]> = {
+		flights, mailbox, work, prs: snapshot.prs ?? [],
+	};
+	const stale = (source: Source) => {
 		const value = prose(snapshot.freshness[source]);
 		return value === "ok" || value === "fresh" ? "" : value;
 	};
+	const inFlight = flights.map(row => tone(prose(row.status || row.state)));
+	const pulse: Partial<Record<Source, Tone | false>> = {
+		flights: inFlight.includes("asking") ? "asking" : inFlight.includes("working") && "working",
+		mailbox: mailbox.some(row => row.state !== "snoozed") && "asking",
+	};
 	return <section className={styles.column}>
 		<header className={styles.head}>
-			<Dust />
+			<InfinityMark />
 			<h2>Mission Control</h2>
-			{live.connected && <span className={styles.chip} data-tone="working">
-				<i className={styles.dot} aria-hidden="true" />Connected</span>}
-			<small>{snapshot.snapshot_at ? <>Updated <Moment at={snapshot.snapshot_at} /></> : "Waiting for an update"}</small>
+			{live.connected && <Status tone="good">Connected</Status>}
+			<small>{snapshot.snapshot_at ? <><span>Updated </span><Moment at={snapshot.snapshot_at} /></>
+				: "Waiting for an update"}</small>
+			{showChat}
 			{settings}
 		</header>
 		{!live.connected && <p className={styles.stale} role="status">
 			Rook disconnected. These details may be out of date.</p>}
 		<div className={styles.strip} role="group" aria-label="Show in Mission Control">
-			<button type="button" aria-pressed={shown === "all"} onClick={() => setShown("all")}>All</button>
-			{sections.map(({ source, title }) => <button key={source} type="button" aria-pressed={shown === source}
-				onClick={() => setShown(shown === source ? "all" : source)}>
-				<b>{snapshot[source].length}</b> {title}
-				{stale(source) && <i className={styles.dot} data-stale="" title="This source is out of date" />}
+			<button type="button" className={styles.all} aria-pressed={shown === "all"} onClick={() => setShown("all")}>All</button>
+			{sections.map(({ source, title }) => <button key={source} type="button" className={styles.metric}
+				aria-pressed={shown === source} onClick={() => setShown(shown === source ? "all" : source)}>
+				<b data-zero={rows[source].length ? undefined : ""}>{rows[source].length}</b>
+				{" "}<span className={styles.label}>{title}</span>
+				{stale(source) ? <i className={styles.dot} data-stale="" title="This source is out of date" />
+					: pulse[source] && <i className={styles.dot} data-tone={pulse[source]} />}
 			</button>)}
 		</div>
-		<div className={styles.scroll}>
-			{sections.filter(({ source }) => shown === "all" || shown === source).map(({ source, title, empty }) =>
-				<section key={source} className={styles.section}>
-					<h3 className={styles.label}>{title}{stale(source) && <small>{stale(source)}</small>}</h3>
-					{!snapshot[source].length && <p className={styles.empty}>
-						{snapshot.snapshot_at ? empty : "Waiting for Rook's first update."}</p>}
-					{snapshot[source].map((row, index) => {
-						const key = String(row.item_id ?? row.id ?? index);
-						return source === "flights" ? <Flight key={key} row={row} />
-							: source === "work" ? <Work key={key} row={row} /> : <Mail key={key} row={row} send={send} />;
-					})}
+		<div className={`${styles.scroll} ${styles.board}`}>
+			{sections.filter(({ source }) => shown === "all" || shown === source).map(({ source, heading, empty }) =>
+				<section key={source} className={styles.section} data-section={source}
+					data-empty={rows[source].length ? undefined : ""}>
+					<h3 className={styles.label}>{heading}{stale(source) && <small>{stale(source)}</small>}</h3>
+					{rows[source].length ? <div className={styles.cards}>{rows[source].map((row, index) => {
+						const key = String(row.item_id ?? row.id ?? row.url ?? index);
+						switch (source) {
+							case "flights": return <Flight key={key} row={row} />;
+							case "prs": return <PullRequest key={key} row={row} />;
+							case "mailbox": return <Mail key={key} row={row} send={send} />;
+							case "work": return <Work key={key} row={row} />;
+						}
+					})}</div> : <p>{snapshot.snapshot_at ? empty : "Waiting for Rook's first update."}</p>}
 				</section>)}
 		</div>
 	</section>;
@@ -361,13 +476,15 @@ function Turn({ payload }: { payload: Row }) {
 	// Nothing runs in a turn that has ended, whatever its last update said.
 	const steps = Array.isArray(activity) ? trail(activity, true).map((step): Step =>
 		step.status === "running" ? { ...step, status: "done" } : step) : [];
+	const asked = typeof payload.prompt === "string" && payload.prompt.trim() ? payload.prompt : "";
+	const tag = typeof payload.label === "string" && payload.label.trim() ? `Rook · ${payload.label.trim()}` : "Rook";
+	const by = (name: string) => <div className={styles.by}><span className={styles.label}>{name}</span>
+		{typeof payload.created_at === "number" && <Moment at={payload.created_at} />}</div>;
 	return <article className={styles.turn}>
-		{typeof payload.prompt === "string" && <>
-			<div className={styles.askMeta}><span className={styles.micro}>You</span>
-				{typeof payload.created_at === "number" && <Moment at={payload.created_at} />}</div>
-			<p className={styles.ask}>{payload.prompt}</p>
-		</>}
-		<span className={styles.hidden}>Rook</span>
+		{asked ? <>
+			<div className={styles.ask}>{by("You")}<p>{asked}</p></div>
+			<span className={styles.hidden}>Rook</span>
+		</> : by(tag)}
 		<ActionTicker steps={steps} quiet />
 		{reply === undefined || reply === null
 			? typeof payload.prompt === "string" ? <p className={styles.empty}>Rook left no written reply.</p>
@@ -380,7 +497,7 @@ function Card({ card, send }: { card: Row; send: Send }) {
 	const id = card.card_id ?? card.id;
 	if (typeof id !== "string" && typeof id !== "number") return null;
 	const options = Array.isArray(card.options) ? card.options.map(option => prose(option)).filter(Boolean) : [];
-	return <section className={styles.card} aria-label="Rook needs an answer">
+	return <section className={styles.card} data-tone="asking" aria-label="Rook needs an answer">
 		<span className={styles.label}>Rook needs an answer</span>
 		<p>{describe(card) || prose(card.tool)}</p>
 		{options.length > 0 && <ul>{options.map((option, index) => <li key={index}>{option}</li>)}</ul>}
@@ -403,7 +520,15 @@ const kinds = { board: "Board", widget: "Widget", doc: "Doc" } as const;
 function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof Console, typeof read>; settings: ReactNode }) {
 	const { live, mission: snapshot, turns } = held.data;
 	const target = snapshot.focused_target;
-	const arrangement = target ? "staged" : "plain";
+	const narrow = useNarrowViewport();
+	const [savedSide, setSide] = usePageSlot(ChatSide, pair.installation_id);
+	const [fold, setFold] = usePageSlot(ChatFold, pair.installation_id);
+	const side: Side = savedSide === "right" ? "right" : "left";
+	const other: Side = side === "left" ? "right" : "left";
+	// A phone shows one pane at a time, so Chat always keeps its tab there.
+	const folded = fold === "collapsed" && !narrow;
+	const stage = target ? "staged" : "plain";
+	const arrangement: Arrangement = folded ? `collapsed-${stage}` : `${stage}-${side}`;
 	const [trees, setTrees] = useState(layouts);
 	const [active, setActive] = useState(chat);
 	const [draft, setDraft] = usePageSlot(Draft, pair.installation_id);
@@ -411,6 +536,7 @@ function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof C
 	const [note, setNote] = useState("");
 	const log = useRef<HTMLDivElement>(null);
 	const pinned = useRef(true);
+	const readAt = useRef(0);
 	const action = useAction(held);
 	const send = (event: OwnerEvent) => action.run(ctx => held.plain.send(event, ctx));
 	useEffect(() => {
@@ -424,6 +550,10 @@ function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof C
 	useLayoutEffect(() => {
 		if (log.current && pinned.current) log.current.scrollTop = log.current.scrollHeight;
 	}, [live.draft, live.activity.length]);
+	// A pane that moves in the page loses its scroll position.
+	useLayoutEffect(() => {
+		if (log.current) log.current.scrollTop = pinned.current ? log.current.scrollHeight : readAt.current;
+	}, [arrangement]);
 	const busy = live.state === "thinking" || live.state === "speaking";
 	const mode = live.busy_mode === "queue" ? "Queue" : "Steer";
 	async function sendDraft() {
@@ -461,21 +591,41 @@ function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof C
 	}
 	panes.push({
 		pane: mission, title: "Mission Control", closable: false,
-		content: <MissionControl live={live} snapshot={snapshot} settings={settings} send={send} />,
-	}, {
+		content: <MissionControl live={live} snapshot={snapshot} settings={settings} send={send} showChat={folded && <Button
+			className={`${styles.button} ${styles.showChat}`} hierarchy="secondary" aria-label="Show chat"
+			title={live.card ? "Rook needs an answer" : busy ? `Rook is ${live.state}` : undefined}
+			onClick={() => {
+				setFold("open");
+				setActive(chat);
+			}}>
+			<DockIcon side={side} />Show Chat
+			{(live.card || busy) && <i className={styles.dot} data-tone={live.card ? "asking" : "working"} />}
+		</Button>} />,
+	});
+	if (!folded) panes.push({
 		pane: chat, title: "Chat", closable: false, keepMounted: true,
 		content: <section className={styles.column}>
 			<header className={styles.head}>
 				<h2>Chat</h2>
-				<div className={styles.status} role="status" data-offline={live.connected ? undefined : ""}>
-					<span>{live.connected ? "Connected" : "Disconnected · Updates paused"}</span>
-					<span className={styles.chip} data-tone={live.connected ? tone(live.state) : "idle"}>
-						<i className={styles.dot} aria-hidden="true" />{live.state}</span>
+				<div className={styles.status} role="status">
+					{live.connected ? <Status tone={tone(live.state)}>{live.state}</Status>
+						: <Status tone="asking">Disconnected · Updates paused</Status>}
 				</div>
+				{!narrow && <div className={styles.tools}>
+					<IconButton density="default" aria-label={`Move chat to ${other}`} title={`Move chat to ${other}`}
+						onClick={({ currentTarget: button }) => {
+							setSide(other);
+							// The move takes the focus off the button, so give it back.
+							requestAnimationFrame(() => button.focus({ preventScroll: true }));
+						}}><DockIcon side={other} /></IconButton>
+					<IconButton density="default" aria-label="Collapse chat" title="Collapse chat"
+						onClick={() => setFold("collapsed")}><DockIcon side={side} fold /></IconButton>
+				</div>}
 			</header>
 			<div ref={log} className={styles.scroll} role="log" data-selectable=""
 				onScroll={({ currentTarget: el }) => {
 					pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 72;
+					readAt.current = el.scrollTop;
 				}}>
 				{turns.moreAfter && <button type="button" className={styles.pill} data-center=""
 					onClick={() => action.run(ctx => held.plain.more(ctx))}>Earlier turns</button>}
@@ -505,9 +655,10 @@ function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof C
 			</div>
 		</section>,
 	});
+	const shown = panes.some(({ pane }) => pane === active) ? active : folded ? mission : chat;
 	return <div className={`${styles.theme} ${styles.app}`}>
 		<ErrorLine text={action.error} />
-		<PaneLayout panes={panes} tree={trees[arrangement]} focused={active === focus && !target ? chat : active}
+		<PaneLayout panes={panes} tree={trees[arrangement]} focused={shown}
 			onFocus={setActive} onClose={() => {}}
 			onChange={edit => setTrees(current => ({ ...current, [arrangement]: applyPaneEdit(current[arrangement], edit) }))} />
 	</div>;
