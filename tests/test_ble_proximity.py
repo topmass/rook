@@ -598,6 +598,72 @@ class PhoneSessionProximityTests(unittest.TestCase):
             self.assertEqual(ps._event_route("t-watch-whole", "request"), "desktop")
             self.assertFalse(ps._should_send_web_push("t-watch-whole"))
 
+    def test_proactive_delivers_to_phone_when_mac_locked_or_idle_while_muting_desktop(self):
+        import rook
+        import session
+
+        comp = rook.Companion.__new__(rook.Companion)
+        comp.last_key = 0.0
+        comp.last_request = 0.0
+        comp.turn_source = "watch"
+        ps = session.PhoneSession(comp)
+        comp.phone = ps
+
+        # 1. Locked Mac with NO paired SSE client and NO Web Push sub: stays held ("away").
+        ps.server = types.SimpleNamespace(_streams_by_device={})
+        ps.push_subs = types.SimpleNamespace(list=lambda: [])
+        self.assertFalse(comp.matt_here(True))
+        self.assertFalse(comp.proactive_reachable("watch", True))
+        self.assertEqual(rook.delivery("watch", away=not comp.proactive_reachable("watch", True)), ("hold", "away"))
+
+        # 2. Locked Mac + active phone SSE stream: startup, watch & timer all deliver (no startup HOL block), desktop stays muted!
+        ps.server = types.SimpleNamespace(
+            _streams_by_device={"dev-iphone": [types.SimpleNamespace(closed=False)]}
+        )
+        self.assertTrue(comp.proactive_reachable("startup", True))
+        self.assertTrue(comp.proactive_reachable("watch", True))
+        self.assertTrue(comp.proactive_reachable("timer", True))
+        self.assertEqual(rook.delivery("startup", away=not comp.proactive_reachable("startup", True)), ("deliver", None))
+        self.assertEqual(rook.delivery("watch", away=not comp.proactive_reachable("watch", True)), ("deliver", None))
+        with mock.patch.object(session.desk.PLATFORM, "screen_locked", return_value=True, create=True):
+            self.assertTrue(ps.is_away_routed())
+            self.assertTrue(comp._away_routed_proactive())
+            self.assertEqual(ps._event_route("t-watch-sse", "request"), "phone")
+
+        # 2b. Native iOS briefly drops SSE in background during an active phone session (no Web Push sub):
+        # proactive updates still deliver for SSE reconnect replay and keep desktop speakers muted!
+        ps.server = types.SimpleNamespace(_streams_by_device={})
+        ps.push_subs = types.SimpleNamespace(list=lambda: [])
+        ps._phone_session_at = time.monotonic() - 30.0
+        with mock.patch.object(session.desk.PLATFORM, "screen_locked", return_value=True, create=True), \
+             mock.patch.object(session.desk.PLATFORM, "seconds_since_key", return_value=60.0, create=True), \
+             mock.patch.object(session.desk.PLATFORM, "seconds_since_input", return_value=60.0, create=True):
+            self.assertTrue(ps.can_deliver_away())
+            self.assertTrue(comp.proactive_reachable("watch", True))
+            self.assertTrue(ps.is_away_routed())
+            self.assertTrue(comp._away_routed_proactive())
+            self.assertEqual(ps._event_route("t-watch-bg-ios", "request"), "phone")
+        ps._phone_session_at = None
+
+        # 3. Locked Mac + Web Push subscription ONLY (no open SSE): watch delivers, Mac stays muted, Web Push fires!
+        ps.server = types.SimpleNamespace(_streams_by_device={})
+        ps.push_subs = types.SimpleNamespace(list=lambda: [{"endpoint": "https://web.push.apple.com/sub-1"}])
+        self.assertTrue(comp.proactive_reachable("watch", True))
+        with mock.patch.object(session.desk.PLATFORM, "screen_locked", return_value=True, create=True):
+            self.assertTrue(ps.is_away_routed())
+            self.assertTrue(comp._away_routed_proactive())
+            self.assertEqual(ps._event_route("t-watch-push", "request"), "phone")
+            self.assertTrue(ps._should_send_web_push("t-watch-push", "request"))
+
+        # 4. Unlocked Mac idle past PRESENCE_SECONDS + Web Push: watch delivers & desktop speakers stay muted.
+        with mock.patch.object(session.desk.PLATFORM, "screen_locked", return_value=False, create=True), \
+             mock.patch.object(session.desk.PLATFORM, "seconds_since_key", return_value=900.0, create=True), \
+             mock.patch.object(session.desk.PLATFORM, "seconds_since_input", return_value=900.0, create=True):
+            self.assertFalse(comp.matt_here(False))
+            self.assertTrue(comp.proactive_reachable("watch", False))
+            self.assertTrue(comp._away_routed_proactive())
+            self.assertEqual(ps._event_route("t-watch-idle", "request"), "phone")
+
 
 if __name__ == "__main__":
     unittest.main()
