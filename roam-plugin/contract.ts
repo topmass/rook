@@ -27,6 +27,7 @@ export const Live = obj({
 export type Live = Static<typeof Live>;
 export const Mission = obj({
 	flights: arr(Fields), work: arr(Fields), mailbox: arr(Fields), roster: arr(Fields),
+	prs: opt(arr(Fields)),
 	focused_target: Focus, snapshot_at: int(), freshness: Fields,
 });
 export type Mission = Static<typeof Mission>;

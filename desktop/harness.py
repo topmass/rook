@@ -639,6 +639,15 @@ class Harness(ABC):
         agent's. A cancel kills the process and still deletes the copy."""
         return None
 
+    def compile_ready(self):
+        """Whether compile_once can run a short, tool-free one-shot compilation pass without touching the live session."""
+        return self.fork_ready()
+
+    async def compile_once(self, text, cwd=None, env=None, timeout=60.0):
+        """Run a short, tool-free one-shot compilation pass without altering the live session. Return the text answer,
+        or None when compilation is unavailable or fails."""
+        return await self.fork_once(text, cwd=cwd, env=env, timeout=timeout)
+
     def signin_status(self, env=None):
         """Whether the agent is signed in, by the tool's own status command run with env (Rook's own environment when
         None): ("in" | "out" | "unknown", the sentence for "out" or None). A tool with no status command, or one that
@@ -881,6 +890,40 @@ class Claude(Harness):
                 if re.fullmatch(r"[\w-]+", name):
                     (folder / f"{name}.jsonl").unlink(missing_ok=True)
                     shutil.rmtree(folder / name, ignore_errors=True)
+
+    def compile_ready(self):
+        """Live replay compilation forks a kept Claude session when available, or runs a standalone tool-free pass."""
+        return bool(self.fork_ready() or plugin_loader.cli("claude"))
+
+    async def compile_once(self, text, cwd=None, env=None, timeout=60.0):
+        """Run live replay compilation via fork_once when available, or a standalone tool-free claude -p pass."""
+        if self.fork_ready():
+            return await self.fork_once(text, cwd=cwd, env=env, timeout=timeout)
+        if not plugin_loader.cli("claude", env):
+            return None
+        settings_path = claude_runtime_dir() / "settings.json"
+        argv = ["claude", "-p", "--model", self.model, "--effort", self.effort,
+                "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
+                *(["--settings", str(settings_path)] if settings_path.is_file() else []),
+                "--output-format", "json"]
+        process = None
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *native_argv(argv, env), cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, **desk.subprocess_kwargs())
+            out, _ = await asyncio.wait_for(process.communicate(text.encode()), timeout=timeout)
+            try:
+                data = json.loads(out)
+            except ValueError:
+                return None
+            if not isinstance(data, dict) or data.get("is_error") or not isinstance(data.get("result"), str):
+                return None
+            return data["result"]
+        finally:
+            if process and process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
 
     def refresh_skills(self):
         if self.rendered_skills:  # Only Rook's runtime copy is rendered; a start without one reads the repository.

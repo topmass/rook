@@ -5748,6 +5748,9 @@ class Scene:
         self.thinking_since = None  # When plain thinking began, for its turns between the lattice and the rook.
         self.think_plan = None  # A debug replay's thinking: (seconds per form, which other form), until the next state.
         self.replay_pulse_at = -math.inf  # When the debug replay was armed, for the loop's faint pulse.
+        self.replay_compiling = False  # True while live replay compilation is running: orbiting spark around the ring.
+        self.replay_compile_at = -math.inf  # Start time for smooth orbiting spark phase.
+        self.replay_armed = False  # True while a replay is armed: steady glowing bead parked at 12 o'clock.
         self.label_anchor = None
         self.label_offset = None  # On the companion stage: where the label's middle goes about the working centre.
         self.label_fade = 1.0  # On the companion stage: how much of the label shows (see CompanionStage.label_fade).
@@ -6744,6 +6747,67 @@ class Scene:
                 if abs(d) < REPLAY_PULSE_WIDTH:
                     w = fade * (0.5 + 0.5 * math.cos(math.pi * d / REPLAY_PULSE_WIDTH))
                     tb[i] += (lit[i] * (1 + REPLAY_PULSE_GAIN) - tb[i]) * w
+
+    def draw_replay_cue(self, cr, cx, cy, now):
+        """Draw the ring visual cue for live/quick replay on the resting loop (works over native GPU and Cairo).
+        While compiling: a single bright spark orbits smoothly around the ring.
+        Once compiled and armed: one steady glowing bead parked cleanly at 12 o'clock."""
+        if not (self.replay_compiling or self.replay_armed):
+            return
+        if self.view is not None or self.read_mix > 0.5:
+            return
+        rcx, rcy = cx, cy + self.rest_y_offset()
+        r = 34.0
+        cr.save()
+        if self.replay_compiling:
+            # Subtle guide ring so the orbiting spark reads immediately as a loading loop.
+            cr.set_source_rgba(*PALE_GOLD, 0.18)
+            cr.set_line_width(1.2)
+            cr.arc(rcx, rcy, r, 0, 2 * math.pi)
+            cr.stroke()
+            elapsed = max(0.0, now - self.replay_compile_at)
+            angle = -math.pi / 2.0 + 2.0 * math.pi * ((elapsed / 1.25) % 1.0)
+            # Soft luminous tail trailing ~65 degrees behind the orbiting spark.
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            segments, span = 8, 1.15
+            for seg in range(segments):
+                t0 = seg / segments
+                t1 = (seg + 1) / segments
+                a0 = angle - span * (1.0 - t0)
+                a1 = angle - span * (1.0 - t1)
+                cr.set_source_rgba(*PALE_GOLD, 0.52 * (t1 ** 1.6))
+                cr.set_line_width(1.2 + 1.5 * t1)
+                cr.new_sub_path()
+                cr.arc(rcx, rcy, r, a0, a1)
+                cr.stroke()
+            sx, sy = rcx + r * math.cos(angle), rcy + r * math.sin(angle)
+            halo = cairo.RadialGradient(sx, sy, 0.8, sx, sy, 10.0)
+            halo.add_color_stop_rgba(0.0, 1.0, 0.96, 0.84, 0.92)
+            halo.add_color_stop_rgba(0.38, *PALE_GOLD, 0.62)
+            halo.add_color_stop_rgba(1.0, *PALE_GOLD, 0.0)
+            cr.set_source(halo)
+            cr.arc(sx, sy, 10.0, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(1.0, 0.98, 0.92, 0.98)
+            cr.arc(sx, sy, 3.0, 0, 2 * math.pi)
+            cr.fill()
+        else:
+            # Armed: steady glowing bead parked cleanly at 12 o'clock on the ring.
+            bx, by = rcx, rcy - r
+            halo = cairo.RadialGradient(bx, by, 0.8, bx, by, 10.5)
+            halo.add_color_stop_rgba(0.0, 1.0, 0.96, 0.84, 0.94)
+            halo.add_color_stop_rgba(0.42, *PALE_GOLD, 0.66)
+            halo.add_color_stop_rgba(1.0, *PALE_GOLD, 0.0)
+            cr.set_source(halo)
+            cr.arc(bx, by, 10.5, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(*PALE_GOLD, 0.98)
+            cr.arc(bx, by, 3.5, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(1.0, 0.99, 0.95, 0.96)
+            cr.arc(bx, by, 1.6, 0, 2 * math.pi)
+            cr.fill()
+        cr.restore()
 
     def scatter(self):
         """Appearing: the grains start as loose dust around the canvas and drift in."""
@@ -7819,6 +7883,7 @@ class Scene:
             self.draw_guide(cr, cx, cy + self.rest_y_offset() + GUIDE_REST_DY, True)
             if self.render is not None and self.form == "render":
                 self._render_labels(cr, cx, cy)
+            self.draw_replay_cue(cr, cx, cy, now)
 
     def _paint_grains_fast(self, cr, cx, cy, zoom, now=0.0, streak=None):
         """Fast C-native Cairo fallback (< 1 ms/frame) for dark/light themes, flights, and reader box.
@@ -15500,7 +15565,9 @@ class Overlay(Gtk.Application):
             render = None  # A constellation's names are textures of their own (below), not part of this layer.
         dispatch = scene.dispatch if scene.dispatch_active(scene.last) else None
         guide = scene.guide_key() if scene.guide_shown and scene.guide_shown[2] else None
-        if state is not None or render is not None or guide is not None:
+        replay = (("compiling", round(scene.last, 3)) if scene.replay_compiling else
+                  "armed" if scene.replay_armed else None)
+        if state is not None or render is not None or guide is not None or replay is not None:
             fading = render is not None and (scene.last - render["at"] < 0.5 + scenes.LABELS_AFTER
                                              or scene.render_end is not None)
             key = (state, round(scene.label_alpha, 3),
@@ -15509,7 +15576,7 @@ class Overlay(Gtk.Application):
                    round(cx, 1), scale, None if render is None else (id(scene.render_form), repr(render["lit"]),
                                                                       render["dy"], render["bottom"],
                                                                       scene._render_labels_moment(scene.last)
-                                                                      if fading else None), guide)
+                                                                      if fading else None), guide, replay)
             if self._labels is None or self._labels[0] != key:
                 image = cairo.ImageSurface(cairo.FORMAT_ARGB32, math.ceil(w * scale), math.ceil(h * scale))
                 image.set_device_scale(scale, scale)
@@ -15518,6 +15585,7 @@ class Overlay(Gtk.Application):
                 scene.draw_guide(cr, cx, cy + scene.rest_y_offset() + GUIDE_REST_DY, True)
                 if render is not None:
                     scene._render_labels(cr, cx, cy)
+                scene.draw_replay_cue(cr, cx, cy, scene.last)
                 image.flush()
                 texture = Gdk.MemoryTexture.new(image.get_width(), image.get_height(),
                                                 Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED,
@@ -16401,8 +16469,14 @@ class Overlay(Gtk.Application):
             self._show_media(msg["show"])
         if "render" in msg:
             self._handle_render(msg["render"])
-        if msg.get("replay_armed") is True:
-            self.scene.replay_pulse_at = time.monotonic()
+        if isinstance(msg.get("replay_compiling"), bool):
+            if msg["replay_compiling"] and not self.scene.replay_compiling:
+                self.scene.replay_compile_at = time.monotonic()
+            self.scene.replay_compiling = msg["replay_compiling"]
+        if isinstance(msg.get("replay_armed"), bool):
+            self.scene.replay_armed = msg["replay_armed"]
+            if msg["replay_armed"]:
+                self.scene.replay_pulse_at = time.monotonic()
         if isinstance(msg.get("debug_replay"), bool):
             self.replay_on = msg["debug_replay"]
         if isinstance(msg.get("shift"), bool):
@@ -18004,12 +18078,7 @@ class Overlay(Gtk.Application):
                     and abs(y - (RAIL_TOP + self._form_y())) <= LOOP_HIT[1] / 2):
                 self._toggle_answer()
             return
-        if self.replay_on and self._on_loop(x, y):
-            # Rook reads Shift from the keyboard, as in _replay_clicked, and answers a plain click with the toggle.
-            self._emit({"event": "loop_click",
-                        "alt": bool(gesture and gesture.get_current_event_state() & Gdk.ModifierType.ALT_MASK),
-                        "shift": bool(gesture and gesture.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK)})
-        elif self._on_loop(x, y, busy=True):  # While Rook works too, and with no answer yet: the box is there.
+        if self._on_loop(x, y, busy=True):  # Plain left click always toggles the answer panel cleanly.
             self._toggle_answer()
         elif self._on_guide(x, y):
             self.scene.dismiss_guide()
@@ -18338,7 +18407,7 @@ class Overlay(Gtk.Application):
         scene = self.scene
         if self._clock_on is self.viewer_area:
             return VIEW_GL_FPS
-        if self.flight is not None or self.carry or self._settle or scene.last - scene.shimmer_at < 0.4:
+        if self.flight is not None or self.carry or self._settle or scene.last - scene.shimmer_at < 0.4 or scene.replay_compiling:
             return VIEW_GL_FPS
         if scene.idx is scene.rest_idx:
             return GAME_CLOCK_FPS if self.game_focused or self.in_game else REST_CLOCK_FPS
@@ -18494,8 +18563,11 @@ class Overlay(Gtk.Application):
             # Only the text is GTK's now: draw the window again when the text it shows changes.
             scene = self.scene
             key = (scene.label, round(scene.label_alpha, 3), scene.rest_hint, scene.guide_key(),
-                   now if (scene.render is not None and scene.form == "render") or scene.dispatch_active(now) or (
-                       scene.flights is not None and scene.flights.spots) else None)
+                   scene.replay_compiling, scene.replay_armed,
+                   now if (scene.replay_compiling
+                           or (scene.render is not None and scene.form == "render")
+                           or scene.dispatch_active(now)
+                           or (scene.flights is not None and scene.flights.spots)) else None)
             if key != self._text_key:
                 self._text_key = key
                 self.area.queue_draw()
@@ -21068,8 +21140,7 @@ def _check_placement():
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
-    # A left click on the resting loop. With debug_replay off, the default, it toggles the panel here, answer or not, and
-    # tells Rook nothing. On, it goes to Rook, and Rook's toggle_answer toggles the panel.
+    # A left click on the resting loop always toggles the answer panel directly, even when debug_replay is on.
     ov = types.SimpleNamespace(wow=False, replay_on=False, emitted=[], toggled=[], dark=False, stage_on=False,
                                scene=Scene(0.0), _staged=None, opacity=1.0, face=None, spoken="", details="", details_replayed=False,
                                area=types.SimpleNamespace(queue_draw=lambda: None))
@@ -21080,12 +21151,34 @@ def _check_placement():
         ov.answer, ov.emitted[:], ov.toggled[:] = answer, [], []
         Overlay.handle(ov, {"debug_replay": on})
         Overlay._carry_click(ov, None, 10.0, 10.0)
-        assert ov.emitted == ([{"event": "loop_click", "shift": False, "alt": False}] if on else []), (answer, on, ov.emitted)
+        assert ov.emitted == [], (answer, on, ov.emitted)
         # With no answer too: the card opens empty, with its box to type to Rook.
-        assert ov.toggled == ([] if on else [True]), (answer, on, ov.toggled)
+        assert ov.toggled == [True], (answer, on, ov.toggled)
         ov.toggled[:] = []
         Overlay.handle(ov, {"toggle_answer": True})
         assert ov.toggled == [True], (answer, on, ov.toggled)
+    # Ring visual cue: orbiting spark while compiling, steady glowing bead at 12 o'clock when armed, blank when cleared.
+    Overlay.handle(ov, {"replay_compiling": True, "replay_armed": False})
+    assert ov.scene.replay_compiling is True and ov.scene.replay_armed is False
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 200, 140)
+    ov.scene.lift, ov.scene.rest_pad = 0.0, 48.0
+    ov.scene.draw_replay_cue(cairo.Context(surf), 100.0, ORB / 2.0, ov.scene.replay_compile_at + 0.3)
+    assert any(surf.get_data()), "compiling spark should draw visible pixels"
+    Overlay.handle(ov, {"replay_compiling": False, "replay_armed": True})
+    assert ov.scene.replay_compiling is False and ov.scene.replay_armed is True
+    surf_armed = cairo.ImageSurface(cairo.FORMAT_ARGB32, 200, 140)
+    ov.scene.draw_replay_cue(cairo.Context(surf_armed), 100.0, ORB / 2.0, ov.scene.replay_compile_at + 1.0)
+    # Check pixel right at 12 o'clock of the resting ring: (100, 48 - 34) = (100, 14) when lift==0, rest_y_offset()==0 -> cy=88 -> (100, 54).
+    ov.scene.lift = 20.0
+    surf_top = cairo.ImageSurface(cairo.FORMAT_ARGB32, 200, 140)
+    ov.scene.draw_replay_cue(cairo.Context(surf_top), 100.0, 20.0 + ORB / 2.0, ov.scene.replay_compile_at + 1.0)
+    stride = surf_top.get_stride()
+    pixel = bytes(surf_top.get_data())[14 * stride + 100 * 4:14 * stride + 100 * 4 + 4]
+    assert pixel[3] > 200, f"expected bright 12 o'clock armed bead at (100, 14), got {pixel!r}"
+    Overlay.handle(ov, {"replay_compiling": False, "replay_armed": False})
+    surf_off = cairo.ImageSurface(cairo.FORMAT_ARGB32, 200, 140)
+    ov.scene.draw_replay_cue(cairo.Context(surf_off), 100.0, 20.0 + ORB / 2.0, ov.scene.replay_compile_at + 1.5)
+    assert not any(surf_off.get_data()), "cleared replay cue should draw nothing"
     _check_particle_snapshots()
     _check_answer_while_busy()
     _check_links()

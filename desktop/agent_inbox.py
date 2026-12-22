@@ -752,6 +752,130 @@ def check_thread_state(machine, thread_id, *, machines=None, run_cmd=None, timeo
     return thread if isinstance(thread, dict) else None
 
 
+PR_URL_RE = re.compile(r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)", re.I)
+PR_REF_RE = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b")
+DEFAULT_BRANCHES = frozenset({"main", "master", "dev", "develop", "trunk"})
+
+
+def _extract_pr_refs(text):
+    """Extract normalized 'owner/repo#number' references from PR URLs or owner/repo#N mentions."""
+    if not isinstance(text, str) or not text:
+        return []
+    found = []
+    for repo, num in PR_URL_RE.findall(text):
+        found.append(f"{repo.lower()}#{int(num)}")
+    for repo, num in PR_REF_RE.findall(text):
+        found.append(f"{repo.lower()}#{int(num)}")
+    return list(dict.fromkeys(found))
+
+
+def tracked_pull_requests(
+    work_entries=(),
+    roster_rows=(),
+    flights=(),
+    *,
+    now=None,
+    timeout=TIMEOUT_SECONDS,
+    run_cmd=None,
+):
+    """Return (prs, error) containing ONLY open/unmerged PRs linked to Rook's T3 or Herdr work/threads."""
+    now = time.time() if now is None else float(now)
+    run_cmd = _run_cmd if run_cmd is None else run_cmd
+    ref_to_meta = {}
+    branch_to_meta = {}
+    work_by_thread = {}
+
+    for entry in work_entries or ():
+        if not isinstance(entry, dict):
+            continue
+        state = entry.get("state")
+        if state == "dropped":
+            continue
+        finished = entry.get("finished")
+        if state in work.FINISHED and isinstance(finished, (int, float)) and now - finished > work.WEEK:
+            continue
+        tid = entry.get("thread")
+        if isinstance(tid, str) and tid:
+            work_by_thread.setdefault(tid, entry)
+        orch = "herdr" if isinstance(tid, str) and tid.startswith("herdr:") else "t3"
+        meta = {
+            "thread": work.display_title(entry) or entry.get("name") or (tid or ""),
+            "thread_id": tid or None,
+            "project": entry.get("project") or "",
+            "machine": entry.get("machine") or "",
+            "orchestrator": orch,
+            "work_id": entry.get("id"),
+        }
+        for field in ("pr_url", "pr", "news", "wish", "brief", "waits_on", "name"):
+            for ref in _extract_pr_refs(entry.get(field)):
+                ref_to_meta.setdefault(ref, meta)
+
+    for source_rows in (roster_rows or (), flights or ()):
+        for row in source_rows:
+            if not isinstance(row, dict):
+                continue
+            tid = row.get("id") or row.get("thread") or row.get("thread_id") or ""
+            orch = row.get("orchestrator") or ("herdr" if str(tid).startswith("herdr:") else "t3")
+            w_entry = work_by_thread.get(tid) if isinstance(tid, str) else None
+            meta = {
+                "thread": (row.get("title") or row.get("name") or (w_entry and work.display_title(w_entry)) or str(tid)).strip(),
+                "thread_id": tid or None,
+                "project": row.get("project") or (w_entry.get("project") if w_entry else "") or "",
+                "machine": row.get("machine") or (w_entry.get("machine") if w_entry else "") or "",
+                "orchestrator": orch,
+                "work_id": w_entry.get("id") if w_entry else None,
+            }
+            for raw_url in row.get("pr_urls") or ():
+                for ref in _extract_pr_refs(raw_url):
+                    ref_to_meta.setdefault(ref, meta)
+            for key in ("linkedPullRequest", "pr_url"):
+                val = row.get(key)
+                url = val.get("url") if isinstance(val, dict) else val
+                for ref in _extract_pr_refs(url):
+                    ref_to_meta.setdefault(ref, meta)
+            branch = (row.get("branch") or row.get("gitBranch") or "").strip()
+            if branch and branch.lower() not in DEFAULT_BRANCHES:
+                branch_to_meta.setdefault(branch, meta)
+
+    if not ref_to_meta and not branch_to_meta:
+        return [], None
+
+    deadline = time.monotonic() + timeout
+    prs, pr_err = _fetch_prs(run_cmd, deadline, now)
+    if pr_err:
+        return [], pr_err
+
+    matched = []
+    for pr in prs:
+        ref = pr_ref_of(pr)
+        branch = (pr.get("head_ref") or "").strip()
+        meta = ref_to_meta.get(ref) or (branch_to_meta.get(branch) if branch and branch.lower() not in DEFAULT_BRANCHES else None)
+        if meta is None:
+            continue
+        matched.append({
+            "repo": pr["repo"],
+            "number": pr["number"],
+            "title": pr["title"],
+            "url": pr["url"],
+            "branch": branch,
+            "state": pr["state"],
+            "draft": pr["draft"],
+            "ci": pr["ci"],
+            "review_decision": pr.get("review_decision"),
+            "has_conflict": pr.get("has_conflict", False),
+            "updated_at": pr.get("updated_at") or "",
+            "age": pr.get("age") or "",
+            "thread": meta["thread"],
+            "thread_id": meta["thread_id"],
+            "project": meta["project"],
+            "machine": meta["machine"],
+            "orchestrator": meta["orchestrator"],
+            "work_id": meta["work_id"],
+        })
+    matched.sort(key=_pr_sort_key)
+    return matched, None
+
+
 def pr_ref_of(pr):
     repo = (pr.get("repo") or "").strip().lower()
     number = pr.get("number")
@@ -1409,6 +1533,63 @@ def check():
         assert "Waiting on upstream maintainers (3):" in all_text
         assert "upstream/lib#201" in all_text and "waiting on upstream" in all_text
         assert all_text.index("Ready PRs (4):") < all_text.index("Waiting on upstream maintainers (3):")
+
+        # tracked_pull_requests exposes ONLY open PRs linked to Rook's T3/Herdr threads or work entries.
+        recent = "2026-11-28T11:30:00Z"
+
+        def fake_tracked_gh(argv, timeout):
+            if argv[:3] == [_gh_binary(), "api", "user"]:
+                return 0, "octocat\n", ""
+            return 0, json.dumps({
+                "data": {"search": {"nodes": [
+                    {"number": 10, "title": "T3 linked PR", "url": "https://github.com/org/rook/pull/10",
+                     "isDraft": False, "updatedAt": recent, "headRefName": "feat/t3-link", "mergeable": "MERGEABLE",
+                     "reviewDecision": None, "author": {"login": "octocat"},
+                     "repository": {"nameWithOwner": "org/rook", "viewerPermission": "ADMIN"},
+                     "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]},
+                     "reviews": {"nodes": []}, "comments": {"nodes": []}},
+                    {"number": 11, "title": "Herdr branch PR", "url": "https://github.com/org/app/pull/11",
+                     "isDraft": True, "updatedAt": recent, "headRefName": "herdr/fix-ui", "mergeable": "MERGEABLE",
+                     "reviewDecision": None, "author": {"login": "octocat"},
+                     "repository": {"nameWithOwner": "org/app", "viewerPermission": "ADMIN"},
+                     "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]},
+                     "reviews": {"nodes": []}, "comments": {"nodes": []}},
+                    {"number": 12, "title": "Work note PR", "url": "https://github.com/org/tool/pull/12",
+                     "isDraft": False, "updatedAt": recent, "headRefName": "fix/tool", "mergeable": "MERGEABLE",
+                     "reviewDecision": None, "author": {"login": "octocat"},
+                     "repository": {"nameWithOwner": "org/tool", "viewerPermission": "ADMIN"},
+                     "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+                     "reviews": {"nodes": []}, "comments": {"nodes": []}},
+                    {"number": 99, "title": "Unrelated manual PR", "url": "https://github.com/other/repo/pull/99",
+                     "isDraft": False, "updatedAt": recent, "headRefName": "manual-branch", "mergeable": "MERGEABLE",
+                     "reviewDecision": None, "author": {"login": "octocat"},
+                     "repository": {"nameWithOwner": "other/repo", "viewerPermission": "ADMIN"},
+                     "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]},
+                     "reviews": {"nodes": []}, "comments": {"nodes": []}},
+                ]}}
+            }), ""
+
+        empty_tracked, empty_err = tracked_pull_requests([], [], [], run_cmd=fake_tracked_gh, now=now)
+        assert empty_tracked == [] and empty_err is None
+        tracked, tr_err = tracked_pull_requests(
+            work_entries=[
+                {"id": 5, "state": "running", "project": "tool", "machine": "local", "thread": "th-tool",
+                 "name": "Tool fix", "news": "Opened https://github.com/org/tool/pull/12 for review."},
+            ],
+            roster_rows=[
+                {"orchestrator": "t3", "machine": "local", "project": "rook", "id": "th-rook", "title": "Rook Tech",
+                 "pr_urls": ["https://github.com/org/rook/pull/10"]},
+                {"orchestrator": "herdr", "machine": "remote", "project": "app", "id": "herdr:app-1", "title": "App UI",
+                 "branch": "herdr/fix-ui"},
+            ],
+            run_cmd=fake_tracked_gh,
+            now=now,
+        )
+        assert tr_err is None and {p["number"] for p in tracked} == {10, 11, 12}, tracked
+        by_num = {p["number"]: p for p in tracked}
+        assert by_num[10]["thread"] == "Rook Tech" and by_num[10]["project"] == "rook" and by_num[10]["ci"] == "passing"
+        assert by_num[11]["orchestrator"] == "herdr" and by_num[11]["branch"] == "herdr/fix-ui" and by_num[11]["draft"]
+        assert by_num[12]["work_id"] == 5 and by_num[12]["ci"] == "failing"
 
     print("Agent inbox: all checks passed.")
 

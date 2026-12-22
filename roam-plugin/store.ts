@@ -53,7 +53,7 @@ export const Bridge = rook.local("bridge", {
 });
 
 export const emptyMission: Mission = {
-	flights: [], work: [], mailbox: [], roster: [], focused_target: null, snapshot_at: 0, freshness: {},
+	flights: [], work: [], mailbox: [], roster: [], prs: [], focused_target: null, snapshot_at: 0, freshness: {},
 };
 const offline: Live = {
 	draft: "", activity: [], state: "ready", card: null, connected: false, last_seen_at: 0, busy_mode: "steer",

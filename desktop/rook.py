@@ -3767,6 +3767,10 @@ class Companion:
         self.flights_current = []
         self.roam_snapshot = None
         self.roam_snapshot_cursor = 1
+        self.roam_prs = []
+        self.roam_prs_at = -math.inf
+        self.roam_prs_freshness = "ok"
+        self.roam_prs_task = None
         self.phone = session.PhoneSession(self)  # Clients that attach, such as the owner's phone. Its server starts in run.
         self.phone_turns = set()  # Turns a device sent, whose answers go to that device and are not spoken here.
         self.backend_silent_turns = set()
@@ -4919,6 +4923,7 @@ class Companion:
         if not workspace.is_dir():
             workspace = Path.home()
         self.harness.workspace = str(workspace)  # The agent's folder, for a harness on a system without /proc.
+        self.harness.record_all_mcp = self.debug_replay_mode == "live"
 
         def fixed():  # B2a's fixed inputs, of the harness in use: a change to any of them needs a new session.
             return {
@@ -5800,7 +5805,11 @@ class Companion:
             return "replayed"
         if (self.replay_armed and source in ("spoken", "typed") and not client and turn is None
                 and not self.pending_turns):  # The armed debug replay: the words are ignored and never sent.
-            self.replay_armed, self.replay_task = False, self.loop.create_task(self.debug_replay(self.replay_tape))
+            tape = ((self.wake_pin if any(t is self.wake_pin for t in self.wake_tapes) else None)
+                    or self.replay_tape or self.wake_tape)
+            self.replay_armed = False
+            self.show(None, replay_armed=False)
+            self.replay_task = self.loop.create_task(self.debug_replay(tape))
             return "replayed"
         asked = time.monotonic()
         # What this turn read: the call now, while news waits that may go along, and the mailbox's focus and open items.
@@ -8076,14 +8085,19 @@ class Companion:
         self.replay_items = (self.replay_items & queued) | (set(self.voice_texts) - queued)
 
     def cancel_live_replay(self, stop_speech=True):
-        if self.debug_replay_mode != "live" and self.replay_cancel_event is None:
+        if (self.debug_replay_mode != "live" and self.replay_cancel_event is None
+                and self.replay_compile_task is None and not self.live_replay_armed):
             return
+        cue = {}
         if task := self.replay_compile_task:
             if not task.cancelling():
                 task.cancel()
+            cue["replay_compiling"] = False
         if self.live_replay_armed:
             self.live_replay_armed = False
-            self.show(None, replay_armed=False)
+            cue["replay_armed"] = False
+        if cue:
+            self.show(None, **cue)
         if (event := self.replay_cancel_event) and not event.is_set():
             # run_script's event watcher cancels the task once. A second cancel could interrupt child cleanup.
             event.set()
@@ -8096,17 +8110,26 @@ class Companion:
         if (getattr(self, "pending_video", None) or {}).get("source") == "debug_replay":
             self.pending_video = None
 
-    def live_replay_prep_click(self):
+    def live_replay_right_click(self):
+        """Alt+right-click on the resting loop in live mode: cancel if compiling, toggle armed/disarmed if the current
+        turn is already compiled, otherwise compile and arm automatically when ready."""
         if self.replay_compile_task:
             self.cancel_live_replay()
-        elif not self.replay_task and not self.pending_turns:
-            self.start_live_compile(speak=True)
+            return True
+        if self.replay_task or self.pending_turns:
+            return True
+        tape = self.wake_pick()
+        if self.live_replay and tape and self.live_replay["tape_id"] == tape["id"]:
+            self.toggle_live_arm()
+        else:
+            self.start_live_compile(speak=True, arm_on_ready=True)
         return True
 
-    def start_live_compile(self, speak=False):
+    def start_live_compile(self, speak=False, arm_on_ready=False):
         self.cancel_live_replay()
         self.live_replay = None
-        task = self.replay_compile_task = self.loop.create_task(self.compile_live_replay(self.wake_pick(), speak))
+        task = self.replay_compile_task = self.loop.create_task(
+            self.compile_live_replay(self.wake_pick(), speak, arm_on_ready=arm_on_ready))
 
         def finished(done):
             if self.replay_compile_task is done:
@@ -8115,35 +8138,53 @@ class Companion:
         task.add_done_callback(finished)
         return task
 
-    async def compile_live_replay(self, tape, speak):
+    async def compile_live_replay(self, tape, speak, arm_on_ready=False):
+        compiling_shown = False
         try:
-            if not self.harness.fork_ready():
-                raise ValueError("Live replay needs a Claude session that can fork.")
+            compile_ready = getattr(self.harness, "compile_ready", None) or getattr(self.harness, "fork_ready", None)
+            compile_once = getattr(self.harness, "compile_once", None) or getattr(self.harness, "fork_once", None)
+            if not compile_ready or not compile_once or not compile_ready():
+                raise ValueError("Live replay needs an agent session that can compile replays.")
             if not tape or "calls" not in tape:
                 raise ValueError("Record a turn with live replay on first.")
             cwd = tape["calls"][0]["cwd"] if tape["calls"] else getattr(self.harness, "workspace", None)
             servers = self.live_servers(cwd)
             trace = replay_run.format_trace(tape, mcp_status=servers)
             prompt = (ROOT / "prompts/replay-compile.md").read_text() + "\n\n" + trace
-            raw = await self.harness.fork_once(prompt, cwd, self.agent_env, timeout=60.0)
+            compiling_shown = True
+            self.show(None, replay_compiling=True, replay_armed=False)
+            raw = await compile_once(prompt, cwd, self.agent_env, timeout=60.0)
             if not raw:
-                raise ValueError("Claude could not prepare this replay.")
+                raise ValueError("Rook could not prepare this replay.")
             script = replay_run.parse_and_validate(raw, tape, resolver=servers)
+        except asyncio.CancelledError:
+            if compiling_shown:
+                self.show(None, replay_compiling=False)
+            raise
         except TimeoutError:
+            if compiling_shown:
+                self.show(None, replay_compiling=False)
             error = "Replay preparation timed out."
             self.log("debug_replay_live_error", error=error)
             if speak:
                 self.live_say(error)
             return {"ok": False, "error": error}
         except (OSError, ValueError, RuntimeError) as exc:
-            error = str(exc) if isinstance(exc, ValueError) else "Claude could not prepare this replay."
+            if compiling_shown:
+                self.show(None, replay_compiling=False)
+            error = str(exc) if isinstance(exc, ValueError) else "Rook could not prepare this replay."
             self.log("debug_replay_live_error", error=error)
             if speak:
                 self.live_say(error)
             return {"ok": False, "error": error}
         self.live_replay = {"tape": tape, "tape_id": tape["id"], "script": script, "servers": servers, "last_error": None}
+        if arm_on_ready:
+            self.replay_armed = False
+            self.live_replay_armed = True
+            self.show(None, replay_compiling=False, replay_armed=True)
+        else:
+            self.show(None, replay_compiling=False)
         if speak:
-            self.show(None, replay_armed=True)
             self.live_say(script["ready"])
         return {"ok": True, "said": script["ready"]}
 
@@ -8157,6 +8198,8 @@ class Companion:
             self.live_say(why)
             return
         self.live_replay_armed = not self.live_replay_armed
+        if self.live_replay_armed:
+            self.replay_armed = False
         self.show(None, replay_armed=self.live_replay_armed)
 
     def fire_live_replay(self):
@@ -8350,19 +8393,25 @@ class Companion:
         return False
 
     def toggle_replay(self):
-        """Shift+right-click on the resting loop: arm the debug replay of the last spoken turn, or disarm it. The
-        debug_replay setting must be on: a private tool for the owner's own videos, off for everyone else."""
-        if relay.settings.debug_replay_in_force(relay.read_settings()[0])[0] != "on":
+        """Shift+right-click on the resting loop: arm a quick voice-and-visual replay of the last spoken turn, or
+        disarm it. Works whenever debug_replay is on or live."""
+        if relay.settings.debug_replay_in_force(relay.read_settings()[0])[0] == "off":
             self.log("debug_replay_unarmed", why="the debug_replay setting is off")
             return
+        if self.replay_task or self.replay_compile_task:
+            return
+        tape = ((self.wake_pin if any(t is self.wake_pin for t in self.wake_tapes) else None)
+                or self.replay_tape or self.wake_tape)
         if self.replay_armed:
             self.replay_armed = False
             self.log("debug_replay_disarmed")
-        elif self.replay_tape is None:
+        elif tape is None:
             self.log("debug_replay_unarmed", why="no spoken answer recorded since this start")
         else:
+            if self.live_replay_armed:
+                self.live_replay_armed = False
             self.replay_armed = True
-            self.log("debug_replay_armed", events=len(self.replay_tape["events"]))
+            self.log("debug_replay_armed", events=len(tape["events"]))
         self.show(None, replay_armed=self.replay_armed)
 
     def wake_replay_click(self, shift):
@@ -9206,10 +9255,18 @@ class Companion:
             self.cancel_live_replay()
             self.live_replay = self.replay_redaction_servers = None
         self.debug_replay_mode, self.debug_replay_on = mode, mode != "off"
+        if getattr(self, "harness", None) is not None:
+            self.harness.record_all_mcp = mode == "live"
         if not self.debug_replay_on:
-            self.wake_tape, self.wake_tapes, self.wake_pin = None, (), None
-        if previous == "on" and self.debug_replay_mode != "on":
+            was_armed = self.replay_armed
             self.replay_armed = False
+            self.wake_tape, self.wake_tapes, self.wake_pin = None, (), None
+            if was_armed:
+                self.show(None, replay_armed=False, replay_compiling=False)
+        if previous == "on" and self.debug_replay_mode != "on":
+            if self.replay_armed:
+                self.replay_armed = False
+                self.show(None, replay_armed=False)
             if self.end_wake_replay():  # Ended mid-play, with no turn to take over: the answer rests.
                 self.show("result", details=self.last_reply.get("details"))
         if (was or self.debug_replay_on) and self.overlay and self.overlay.returncode is None:
@@ -9564,9 +9621,31 @@ class Companion:
         if self.roam_bridge_active():
             self.roam_changed()
 
+    async def _refresh_roam_prs(self):
+        """Refresh Rook-tracked active PRs off the loop (60 s TTL cache) without blocking roam_sync."""
+        try:
+            work_entries = await asyncio.to_thread(lambda: work.load()["entries"])
+        except (OSError, work.Unreadable):
+            work_entries = []
+        roster_rows = [dict(row) for row in self.roster.rows.values()]
+        flights = list(self.flights_current)
+        try:
+            import agent_inbox
+            prs, err = await asyncio.to_thread(agent_inbox.tracked_pull_requests, work_entries, roster_rows, flights)
+        except Exception:
+            prs, err = None, "error"
+        self.roam_prs_at = time.monotonic()
+        if err:
+            self.roam_prs_freshness = "stale"
+        else:
+            self.roam_prs_freshness = "ok"
+            if prs != self.roam_prs:
+                self.roam_prs = prs
+                self.roam_changed()
+
     def roam_lists(self):
         """Read both lists off the loop. Keep the previous list if its store is temporarily unavailable."""
-        data, freshness = {}, {"flights": "ok", "roster": "ok"}
+        data, freshness = {}, {"flights": "ok", "roster": "ok", "prs": getattr(self, "roam_prs_freshness", "ok")}
         for name, read in (("work", lambda: session.read_work(strict=True)), ("mailbox", lambda: [
                 dict(item, item_id=item["id"], title=item["summary"])
                 for item in mailbox.items(("open", "snoozed"))])):
@@ -9585,6 +9664,10 @@ class Companion:
                 if wake:
                     wake.set()
         self._roam_bridge_last_seen = time.monotonic()
+        if (time.monotonic() - getattr(self, "roam_prs_at", -math.inf) >= 60.0
+                and getattr(self, "roam_prs_task", None) is None):
+            task = self.roam_prs_task = self.loop.create_task(self._refresh_roam_prs())
+            task.add_done_callback(lambda done: setattr(self, "roam_prs_task", None) if self.roam_prs_task is done else None)
         cursor, since = message.get("cursor", 0), message.get("turn_cursor", 0)
         timeout = min(20.0, max(0.0, float(message.get("timeout", 15))))
         self.roam_wake.clear()
@@ -9598,6 +9681,7 @@ class Companion:
             if isinstance(turn.get("reply"), str):
                 turn["reply"] = speech.shown(turn["reply"])
         data.update(flights=self.flights_current, roster=[dict(row) for row in self.roster.rows.values()],
+                    prs=list(getattr(self, "roam_prs", ())),
                     focused_target=self.roam_focused_target)
         if data != self.roam_snapshot:
             self.roam_snapshot = data
@@ -13478,15 +13562,12 @@ class Companion:
             case "resume":
                 self.resume_speech()
             case "debug_replay":
-                if self.debug_replay_mode == "live":
-                    if message.get("alt") or self.alt_held():
-                        self.toggle_live_arm()
-                elif message.get("shift", helper) or self.shift_held():
+                if self.debug_replay_mode == "live" and (message.get("alt") or self.alt_held()):
+                    self.live_replay_right_click()
+                elif self.debug_replay_on and (message.get("shift", helper) or self.shift_held()):
                     self.toggle_replay()
             case "loop_click":
-                if self.debug_replay_mode == "live" and (message.get("alt") or self.alt_held()):
-                    return self.live_replay_prep_click()
-                if not self.wake_replay_click(message.get("shift")) and (surface := self.flights_surface()):
+                if surface := self.flights_surface():
                     self.flights_out(surface, {"toggle_answer": True})
             case "answer_closed":
                 self.pin_answer(message.get("answer"), message.get("newest"))

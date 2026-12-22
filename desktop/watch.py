@@ -2331,14 +2331,37 @@ def table_project(machine, project_id):
     return project_id
 
 
+def _roster_pr_urls(thread):
+    """Normalized PR URLs attached to a T3 thread list entry, if any."""
+    urls = []
+    linked = thread.get("linkedPullRequest")
+    if isinstance(linked, str):
+        urls.append(linked)
+    elif isinstance(linked, dict) and linked.get("url"):
+        urls.append(linked["url"])
+    for item in thread.get("pullRequests") or ():
+        if isinstance(item, str):
+            urls.append(item)
+        elif isinstance(item, dict) and item.get("url"):
+            urls.append(item["url"])
+    return [u.strip().rstrip("/") for u in urls if isinstance(u, str) and u.strip()]
+
+
 def t3_roster_row(machine, project, scope, thread):
     """A roster row from one thread of t3 thread list, or None for a subagent or delegated child."""
     if not isinstance(thread, dict) or not thread.get("threadId") or thread.get("parentThreadId") \
             or thread.get("relationshipToParent"):
         return None
-    return {"orchestrator": "t3", "machine": machine, "project": project, "id": thread["threadId"],
-            "title": thread.get("title") or "", "status": thread.get("status") or "", "settled": bool(thread.get("settled")),
-            "snoozed": bool(thread.get("snoozed")), "updated_at": updated(thread) or 0.0, "scope": scope}
+    row = {"orchestrator": "t3", "machine": machine, "project": project, "id": thread["threadId"],
+           "title": thread.get("title") or "", "status": thread.get("status") or "", "settled": bool(thread.get("settled")),
+           "snoozed": bool(thread.get("snoozed")), "updated_at": updated(thread) or 0.0, "scope": scope}
+    branch = thread.get("branch") or thread.get("gitBranch") or thread.get("worktreeBranch")
+    if isinstance(branch, str) and branch.strip():
+        row["branch"] = branch.strip()
+    pr_urls = _roster_pr_urls(thread)
+    if pr_urls:
+        row["pr_urls"] = pr_urls
+    return row
 
 
 def split_sections(output):

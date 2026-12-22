@@ -101,7 +101,7 @@ async function post(bridge: Reference<typeof Bridge>, workspace: WorkspaceId,
 		case "turn":
 			return { seq: await bridge.turn({ turn_id: read(nonempty, body.turn_id), payload: body }, ctx) };
 		case "snapshot": {
-			const snapshot = read(Mission, { focused_target: null, ...body });
+			const snapshot = read(Mission, { focused_target: null, prs: [], ...body });
 			for (const item of snapshot.mailbox) {
 				if (!["string", "number"].includes(typeof item.item_id) ||
 					!["string", "number"].includes(typeof item.revision)) throw invalid("args", "Invalid mailbox revision.");

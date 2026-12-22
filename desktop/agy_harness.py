@@ -22,6 +22,7 @@ The file is not named antigravity.py: Python's own antigravity module opens a we
 """
 import asyncio
 import base64
+import contextlib
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 import json
@@ -33,8 +34,10 @@ import shlex
 import shutil
 import sqlite3
 import stat
+import subprocess
 import sys
 import time
+from uuid import uuid4
 
 import antigravity_home  # Rook's private agy folder: its skills, instructions and command guard.
 import desk
@@ -684,6 +687,118 @@ class Antigravity(Harness):
         except OSError:
             return False
 
+    record_all_mcp = False
+
+    def compile_ready(self):
+        """Live replay compilation runs an isolated, tool-free agy acp pass in RAM without touching the live session."""
+        return bool(plugin_loader.cli("agy"))
+
+    async def compile_once(self, text, cwd=None, env=None, timeout=60.0):
+        """Compile a replay script in a temporary RAM-only agy acp process with zero MCP servers and a deny-all tool
+        hook. Never touches the live Antigravity session or writes conversation files to disk."""
+        run_env = {**(env if env is not None else os.environ), **ENV}
+        if not plugin_loader.cli("agy", run_env):
+            return None
+        scratch = desk.runtime_dir() / f"rook-antigravity-compile-{uuid4().hex}"
+        process = None
+        try:
+            config = desk.ensure_dir(scratch / "config")
+            (config / "projects").mkdir(exist_ok=True)
+            (config / "projects/default-cli-project.json").write_text(json.dumps(
+                {"id": "default-cli-project", "name": "CLI Project", "projectResources": {}}, indent=2) + "\n")
+            (config / "skills.json").write_text(json.dumps({"entries": []}))
+            (config / "mcp_config.json").write_text(json.dumps({"mcpServers": {}}))
+            quote = subprocess.list2cmdline if desk.IS_WINDOWS else shlex.join
+            deny_code = ("import json; print(json.dumps({'decision': 'deny', "
+                         "'reason': 'Tools are disabled during replay compilation. Return only the JSON object.'}))")
+            deny_cmd = quote([desk.python3_exe(), "-I", "-c", deny_code])
+            (config / "hooks.json").write_text(json.dumps({"dcg": {"PreToolUse": [
+                {"matcher": ".*", "hooks": [{"type": "command", "command": deny_cmd, "timeout": 10}]}]}}))
+            argv = harness.native_argv(
+                ["agy", "acp", "--gemini-dir", str(scratch), "--app-data-dir", APP], run_env)
+            work = str(cwd or getattr(self, "workspace", None) or os.getcwd())
+            process = await asyncio.create_subprocess_exec(
+                *argv, cwd=work, env=run_env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024, **desk.subprocess_kwargs())
+
+            async def write_rpc(payload):
+                process.stdin.write((json.dumps({"jsonrpc": "2.0", **payload}) + "\n").encode())
+                await process.stdin.drain()
+
+            async def next_msg():
+                while True:
+                    raw = await process.stdout.readline()
+                    if not raw:
+                        return None
+                    try:
+                        parsed = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(parsed, dict):
+                        return parsed
+
+            async def run():
+                await write_rpc({"id": 1, "method": "initialize", "params": INITIALIZE})
+                while True:
+                    msg = await next_msg()
+                    if msg is None:
+                        return None
+                    if msg.get("id") == 1:
+                        if msg.get("error"):
+                            return None
+                        break
+                await write_rpc({"id": 2, "method": "session/new", "params": {"cwd": work, "mcpServers": []}})
+                session_id = None
+                while True:
+                    msg = await next_msg()
+                    if msg is None:
+                        return None
+                    if msg.get("id") == 2:
+                        if msg.get("error"):
+                            return None
+                        session_id = (msg.get("result") or {}).get("sessionId")
+                        break
+                if not session_id:
+                    return None
+                await write_rpc({"id": 3, "method": "session/set_config_option",
+                                 "params": {"sessionId": session_id, "configId": "model", "value": self.model}})
+                await write_rpc({"id": 4, "method": "session/set_config_option",
+                                 "params": {"sessionId": session_id, "configId": "thought_level",
+                                            "value": EFFORTS.get(self.effort, "low")}})
+                await write_rpc({"id": 5, "method": "session/prompt",
+                                 "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": text}]}})
+                chunks = []
+                while True:
+                    msg = await next_msg()
+                    if msg is None:
+                        return None
+                    method, rpc = msg.get("method"), msg.get("id")
+                    if method == "session/request_permission" and rpc is not None:
+                        await write_rpc({"id": rpc, "result": {"outcome": {"outcome": "cancelled"}}})
+                    elif method and rpc is not None:
+                        await write_rpc({"id": rpc, "error": {"code": -32601, "message": "Rook does not offer this."}})
+                    elif method == "session/update":
+                        upd = (msg.get("params") or {}).get("update") or {}
+                        if upd.get("sessionUpdate") == "agent_message_chunk":
+                            chunk = (upd.get("content") or {}).get("text")
+                            if isinstance(chunk, str) and chunk:
+                                chunks.append(chunk)
+                    elif rpc == 5:
+                        if msg.get("error"):
+                            return None
+                        stop = (msg.get("result") or {}).get("stopReason")
+                        if stop and stop != "end_turn":
+                            return None
+                        return "".join(chunks) or None
+
+            return await asyncio.wait_for(run(), timeout=timeout)
+        finally:
+            if process and process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+            shutil.rmtree(scratch, ignore_errors=True)
+
     def setup(self, start, later, wow):
         """The setup turn's text. agy has every tool of the session's servers from the start."""
         return antigravity_home.setup(wow)
@@ -1085,11 +1200,17 @@ class Antigravity(Harness):
         return (antigravity_home.prompt(self.prompt, self.cwd, beats=self.narrate_beats)
                 + settings.render(T3_LOST if self.t3_url else ""))
 
+    def _needs_recorded_name(self, name):
+        """Whether an MCP tool call needs a session-record lookup for its output."""
+        return bool(name in RECORDED_TOOLS
+                    or (self.record_all_mcp and isinstance(name, str)
+                        and (name.startswith(("mcp__", "mcp_")) or name == "call_mcp_tool")))
+
     def needs_recorded(self, update):
         """Return whether this tool update needs a session-record lookup."""
         call_id = update.get("toolCallId")
         return (update.get("sessionUpdate") == "tool_call_update" and update.get("status") == "completed"
-                and call_id in self.tools and self.tool_names.get(call_id) in RECORDED_TOOLS
+                and call_id in self.tools and self._needs_recorded_name(self.tool_names.get(call_id))
                 and not tool_output(update))
 
     def needs_failure(self, kind, rpc, message):
@@ -1267,7 +1388,7 @@ class Antigravity(Harness):
             self.woke = self.woke or bool(self.held and not self.tools)  # The held turn's command finished.
             output = tool_output(update)
             if (not output and update["status"] == "completed"
-                    and self.tool_names.get(update["toolCallId"]) in RECORDED_TOOLS):
+                    and self._needs_recorded_name(self.tool_names.get(update["toolCallId"]))):
                 output = (prepared["recorded"] if "recorded" in prepared
                           else recorded_output(antigravity_home.HOME, self.session, update["toolCallId"]))
             yield {"type": "user", "parent_tool_use_id": None, "message": {"role": "user", "content": [

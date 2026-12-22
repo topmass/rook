@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -472,7 +473,43 @@ NOTE_KEEP_SECONDS = 7 * 24 * 3600
 CUT_KEEP_SECONDS = 24 * 3600
 
 
-CLIENT = "desktop"  # This machine's Rook. A phone or a remote laptop would write rows as another client.
+CLIENT = "desktop"
+ROAM_USER_SOURCES = frozenset({"spoken", "typed", "side"})
+ROAM_SOURCE_LABELS = {
+    "startup": "Startup",
+    "back": "Back online",
+    "timer": "Timer",
+    "alarm": "Alarm",
+    "nudge": "Reminder",
+    "event": "Live event",
+    "job": "Watch job",
+    "wake": "Check-in",
+    "status": "Status update",
+    "show": "Shared media",
+    "watch": "Thread update",
+    "inbox": "Thread update",
+    "batch": "Thread updates",
+}
+_ROAM_THREAD_RE = re.compile(r'\b[Tt]hread\s+"([^"\n]{1,80})"')
+_ROAM_PASS_RE = re.compile(r"\s*PASS[.!]?\s*")
+
+
+def roam_is_pass(text):
+    """True when a reply is a silent PASS sentinel that should not appear in Pi Roam chat."""
+    return bool(_ROAM_PASS_RE.fullmatch(text or ""))
+
+
+def roam_turn_label(source, text=None):
+    """Short clean badge label for non-user proactive turns in Pi Roam chat, or None for owner prompts."""
+    if source in ROAM_USER_SOURCES:
+        return None
+    if source in ("watch", "inbox", "show") and isinstance(text, str):
+        first = text.splitlines()[0] if text else ""
+        if match := _ROAM_THREAD_RE.search(first):
+            name = match.group(1).strip()
+            if name:
+                return f"Update from {name}"
+    return ROAM_SOURCE_LABELS.get(source or "", "Update")  # This machine's Rook. A phone or a remote laptop would write rows as another client.
 
 
 def _delivery_json(delivery):
@@ -641,11 +678,45 @@ class Journal:
         return self.read("SELECT coalesce(max(seq), 0) FROM roam_turns")[0][0]
 
     def roam_turns_since(self, seq):
-        return [dict(row) for row in self.read(
-            "SELECT t.turn_id, t.seq, coalesce(t.prompt_override, r.text, f.user_text) AS prompt, "
-            "coalesce(r.answer, f.assistant_text) AS reply, CAST(coalesce(r.at, f.at) * 1000 AS INTEGER) AS created_at "
+        rows = self.read(
+            "SELECT t.turn_id, t.seq, t.prompt_override, r.source, r.text AS request_text, "
+            "f.user_text AS front_prompt, coalesce(r.answer, f.assistant_text) AS reply, "
+            "CAST(coalesce(r.at, f.at) * 1000 AS INTEGER) AS created_at "
             "FROM roam_turns t LEFT JOIN requests r ON r.turn = t.turn_id "
-            "LEFT JOIN front_turns f ON f.turn_id = t.turn_id WHERE t.seq > ? ORDER BY t.seq", (seq,))]
+            "LEFT JOIN front_turns f ON f.turn_id = t.turn_id WHERE t.seq > ? ORDER BY t.seq", (seq,))
+        turns = []
+        for row in rows:
+            reply = row["reply"]
+            if not (reply or "").strip() or roam_is_pass(reply):
+                continue
+            override = row["prompt_override"]
+            if row["front_prompt"] is not None:
+                source = "spoken"
+                prompt = override if override else row["front_prompt"]
+                label = None
+            else:
+                source = row["source"] or "unknown"
+                if source in ROAM_USER_SOURCES:
+                    prompt = override if override else row["request_text"]
+                    label = None
+                elif override:
+                    # Merged batch where an owner steer was folded with a proactive turn: keep only the owner prompt.
+                    prompt = override
+                    label = None
+                else:
+                    # Proactive/watcher/system turns never leak raw internal prompt text into Pi Roam chat.
+                    prompt = None
+                    label = roam_turn_label(source, row["request_text"])
+            turns.append({
+                "turn_id": row["turn_id"],
+                "seq": row["seq"],
+                "prompt": prompt,
+                "label": label,
+                "source": source,
+                "reply": reply,
+                "created_at": row["created_at"],
+            })
+        return turns
 
     def accept(self, turn, conversation, source, text, at=None, tools_known=True, inbox_ids=(), client=None):
         """The row of a request Rook accepted, written before the request goes to the agent. It is the one write
@@ -719,14 +790,19 @@ class Journal:
                                      (text, time.time(), turn)).rowcount:
                     row = self.conn.execute("SELECT state, source, text FROM requests WHERE turn = ?", (turn,)).fetchone()
                     if row[1] not in ("realtime_audit", "realtime_handoff"):
-                        visible_turns.append((turn, row[2]))
+                        visible_turns.append((turn, row[1], row[2]))
                     self.event("request", {"turn": turn, "state": row[0], "answer": text}, turn)
-        # A merged steer batch shares one reply: record a single canonical Roam chat entry with all merged prompts.
-        if visible_turns and (text or "").strip():
+        # A merged steer batch shares one reply: record a single canonical Roam chat entry with only owner prompts.
+        if visible_turns and (text or "").strip() and not roam_is_pass(text):
             canonical = visible_turns[-1][0]
+            user_prompts = [
+                prompt.strip() for _, src, prompt in visible_turns
+                if src in ROAM_USER_SOURCES and (prompt or "").strip()
+            ]
             merged_prompt = (
-                "\n\n".join(prompt.strip() for _, prompt in visible_turns if (prompt or "").strip())
-                if len(visible_turns) > 1 else None
+                "\n\n".join(user_prompts)
+                if user_prompts and (len(visible_turns) > 1 or visible_turns[-1][1] not in ROAM_USER_SOURCES)
+                else None
             )
             with self.lock, self.transaction():
                 self.conn.execute(
@@ -1893,10 +1969,30 @@ def check():
         merged = bridge.roam_turns_since(high2)
         assert len(merged) == 1 and merged[0]["turn_id"] == "m2"
         assert merged[0]["prompt"] == "First thought\n\nSteered follow-up" and merged[0]["reply"] == "One merged reply."
-        # Empty/silent answers never enter roam_turns.
+        # Empty/silent and PASS answers never enter roam_turns.
         bridge.accept("m3", "run", "watch", "Quiet check")
         bridge.answer(["m3"], "   ")
+        bridge.accept("m3p", "run", "watch", "No-op report")
+        bridge.answer(["m3p"], "PASS")
         assert bridge.roam_turns_since(merged[0]["seq"]) == []
+        # Non-user watcher/batch/startup turns never leak raw internal prompt walls into Pi Roam chat.
+        bridge.accept("m4", "run", "watch", 'The thread "Designer" finished.\n\n### Not tested\nTell the owner.')
+        bridge.answer(["m4"], "Designer finished the layout pass.")
+        bridge.accept("m5", "run", "batch", "Messages that waited\n\nPI_ROAM_BROWSER_TESTS=1\nDo not act on it.")
+        bridge.answer(["m5"], "Two updates came in while you were away.")
+        bridge.accept("m6", "run", "startup", "Startup prompt instructions here.")
+        bridge.answer(["m6"], "Rook is back online.")
+        proactive = bridge.roam_turns_since(merged[0]["seq"])
+        assert len(proactive) == 3
+        assert all(row["prompt"] is None for row in proactive), proactive
+        assert [row["label"] for row in proactive] == ["Update from Designer", "Thread updates", "Startup"], proactive
+        # Merged batch mixing a watcher report and an owner steer keeps ONLY the owner's prompt.
+        bridge.accept("m7w", "run", "watch", "Raw internal watcher wall")
+        bridge.accept("m7u", "run", "spoken", "Check the status")
+        high3 = bridge.roam_turn_cursor()
+        bridge.answer(["m7w", "m7u"], "Everything is green.")
+        mixed = bridge.roam_turns_since(high3)
+        assert len(mixed) == 1 and mixed[0]["prompt"] == "Check the status" and mixed[0]["label"] is None, mixed
         bridge.conn.close()
         visa = mailbox.observe("reminder", "Renew the visa.", path=path)  # A mailbox file without the record's tables.
         try:  # relay.py writes a send only to a file whose send table Rook's own open made.

@@ -453,7 +453,8 @@ def check_replay():
         await play(replay_spoken)
         assert agent_bytes[0] == real_bytes and c.turn_tools == real_tools, (agent_bytes, c.turn_tools)
         assert replay_spoken == real_spoken, replay_spoken
-        assert shown[0]["state"] == "thinking" and shown[0]["quiet"] is False and set(shown[0]["think"]) == {"turn", "other"}, shown[0]
+        assert shown[0] == {"replay_armed": False}, shown[0]
+        assert shown[1]["state"] == "thinking" and shown[1]["quiet"] is False and set(shown[1]["think"]) == {"turn", "other"}, shown[1]
         assert {"activity": "WebSearch"} in shown and c.render_count == real_render + 1
         assert shown[-1] == {"state": "result", "details": "The browser asks DNS for the address. Then the server sends "
                                                            "the page.\n\nWritten details."}, shown[-1]
@@ -505,7 +506,11 @@ def check_replay():
         overlay_reader = asyncio.create_task(c.read_overlay())
 
         async def click(shift):
-            clicks.feed_data((json.dumps({"event": "loop_click", "shift": shift}) + "\n").encode())
+            if shift:
+                await asyncio.sleep(0)
+                c.wake_replay_click(True)
+            else:
+                clicks.feed_data((json.dumps({"event": "loop_click", "shift": False}) + "\n").encode())
             for _ in range(3):
                 await asyncio.sleep(0)
 
@@ -570,12 +575,17 @@ def check_replay():
 
         assert await overlay_hears("on") == [{"debug_replay": True}] and c.debug_replay_on, shown
         shown.clear()
-        await click(False)
-        assert shown == [{"toggle_answer": True}] and c.wake_wait is None, shown
+        for mods in ({"shift": False}, {"shift": True}, {"alt": True}):
+            clicks.feed_data((json.dumps({"event": "loop_click", **mods}) + "\n").encode())
+            for _ in range(3):
+                await asyncio.sleep(0)
+        assert shown == [{"toggle_answer": True}] * 3 and c.wake_wait is None and not c.replay_compile_task, shown
         assert await overlay_hears("off") == [{"debug_replay": False}] and not c.debug_replay_on, shown
         assert await overlay_hears("off") == [], shown  # Still off: nothing more for the overlay.
         shown.clear()
-        await click(True)  # The overlay heard off late: Rook still toggles the panel.
+        clicks.feed_data((json.dumps({"event": "loop_click", "shift": True}) + "\n").encode())
+        for _ in range(3):
+            await asyncio.sleep(0)
         assert shown == [{"toggle_answer": True}] and c.wake_wait is None, shown
         await overlay_hears("on")
         shown.clear()
@@ -818,6 +828,7 @@ def check_replay():
         from unittest.mock import AsyncMock, Mock, patch
         assert "calls" not in tape and "calls" not in saved_tape
         assert await overlay_hears("live") == [{"debug_replay": True}] and c.debug_replay_mode == "live"
+        assert c.harness.record_all_mcp is True
         c.exit.clear()
         c.staged = c.staged_item = None
         c.harness.workspace = str(ROOT)
@@ -825,11 +836,17 @@ def check_replay():
                                  "t3": {}, "login": {"oauth": {}}}
         left = {"event": "loop_click", "alt": True}
         right = {"event": "debug_replay", "alt": True}
+        # Alt+left-click no longer starts live replay: it only toggles the answer panel cleanly.
+        shown.clear()
+        c.panel_event(left)
+        assert shown == [{"toggle_answer": True}] and not c.replay_compile_task and not c.live_replay_armed
+        # Shift+right-click still arms and disarms quick voice-and-visual replay in live mode.
+        shown.clear()
         c.panel_event({"event": "debug_replay", "shift": True})
-        await click(True)
-        assert not c.replay_armed and not c.wake_wait and not c.replay_compile_task and not c.alt_held()
-        c.panel_event(right)
-        assert not c.live_replay_armed and "Prepare" in rows[-1][1]["why"]
+        assert c.replay_armed and shown[-1] == {"replay_armed": True}
+        c.panel_event({"event": "debug_replay", "shift": True})
+        assert not c.replay_armed and shown[-1] == {"replay_armed": False}
+        assert not c.wake_wait and not c.replay_compile_task and not c.alt_held()
         await play([])
 
         async def replay(action, **fields):
@@ -872,36 +889,58 @@ def check_replay():
         c.pin_answer(original, False)
         assert c.wake_pick() is source and c.wake_tape["id"] > source["id"]
 
-        c.harness.fork_ready = lambda: False
-        assert "Claude session" in (await replay("prep"))["error"]
-        c.harness.fork_ready = lambda: True
+        c.harness.compile_ready = lambda: False
+        assert "compile replays" in (await replay("prep"))["error"]
+        c.harness.compile_ready = lambda: True
 
         async def waiting(*args, **kwargs):
             await asyncio.Event().wait()
-        c.harness.fork_once = waiting
-        for stop in (lambda: c.panel_event(left), c.silence_or_stop, c.stop_voice, c.cancel_live_replay):
-            assert c.panel_event(left)
+        c.harness.compile_once = waiting
+        # Single unified Alt+right-click starts compiling when unprepared, and cancels when clicked again mid-compile.
+        for stop in (lambda: c.panel_event(right), c.silence_or_stop, c.stop_voice, c.cancel_live_replay):
+            shown.clear()
+            c.panel_event(right)
             task = c.replay_compile_task
+            assert task is not None
             await asyncio.sleep(0)
+            assert any(m.get("replay_compiling") is True for m in shown), shown
             stop()
             await asyncio.gather(task, return_exceptions=True)
             assert task.cancelled() and c.replay_compile_task is None and not c.live_replay
+            assert any(m.get("replay_compiling") is False for m in shown), shown
 
         send_args = {"threadId": "thread", "message": "Brief.", "clientRequestId": "old"}
         calls.append({"call_seq": 5, "name": "mcp__t3__t3_thread_send", "input": send_args, "status": "ok"})
         script = {"ready": "Ready for a take.", "steps": [
             {"call": 1, "mode": "live"}, {"call": 2, "mode": "live"}, {"call": 5, "mode": "live"},
             {"say": 1, "after_success": [1, 2, 5]}, {"call": 3, "mode": "show"}, {"call": 4, "mode": "show"}]}
-        c.harness.fork_once = AsyncMock(return_value=json.dumps(script))
-        assert c.panel_event(left)
+        c.harness.compile_once = AsyncMock(return_value=json.dumps(script))
+        shown.clear()
+        c.panel_event(right)
         assert (await c.replay_compile_task)["ok"]
-        prompt, cwd, env = c.harness.fork_once.call_args.args
+        assert c.live_replay_armed is True
+        assert any(m.get("replay_compiling") is True for m in shown), shown
+        assert any(m.get("replay_compiling") is False and m.get("replay_armed") is True for m in shown), shown
+        prompt, cwd, env = c.harness.compile_once.call_args.args
         assert prompt.startswith((ROOT / "prompts/replay-compile.md").read_text()) and large in prompt
         assert "private-key" not in prompt and cwd == str(ROOT) and env is c.agent_env
-        assert c.harness.fork_once.call_args.kwargs == {"timeout": 60.0}
+        assert c.harness.compile_once.call_args.kwargs == {"timeout": 60.0}
         ready = []
         await play(ready)
         assert ready == [script["ready"]] and c.live_replay["tape_id"] == source["id"]
+        # Antigravity harness parity: live replay compiles cleanly even when fork_ready() is False.
+        import agy_harness
+        saved_harness = c.harness
+        agy_h = agy_harness.Antigravity()
+        agy_h.workspace = str(ROOT)
+        agy_h.compile_ready = lambda: True
+        agy_h.compile_once = AsyncMock(return_value=json.dumps(script))
+        assert agy_h.fork_ready() is False
+        c.harness = agy_h
+        assert (await replay("clear"))["ok"] and not c.live_replay
+        assert await replay("prep") == {"ok": True, "said": script["ready"]}
+        assert agy_h.compile_once.await_count == 1 and not c.live_replay_armed
+        c.harness = saved_harness
         assert (await replay("clear"))["ok"] and not c.live_replay
         c.pending_turns.add("control")
         assert await replay("prep") == {"ok": True, "said": script["ready"]} and not speaks()
@@ -939,7 +978,7 @@ def check_replay():
                 spoken = []
                 await play(spoken)
                 assert spoken == ["Done."], (spoken, rows[-3:])
-            assert agent_bytes[0] == before and c.harness.fork_once.await_count == 2
+            assert agent_bytes[0] == before and c.harness.compile_once.await_count == 2
             assert bash.await_count == mcp.await_count == pulse.call_count == c.watcher.add.call_count == 2
             ids = {call.args[1]["clientRequestId"] for call in bridge.call_tool.call_args_list}
             assert len(ids) == 2 and "old" not in ids and send_args["clientRequestId"] == "old"

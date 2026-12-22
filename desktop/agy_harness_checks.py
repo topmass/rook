@@ -1155,13 +1155,27 @@ def check():
                          (b"\x12call_send Created At: x\nCompleted At: y\n{\"threadId\": \"T1\"}\x1a",))
         database.commit()
         database.close()
-        # Non-delegating MCP tools skip recorded_output; T3 sends read it when output is empty.
+        # Non-delegating MCP tools skip recorded_output by default; record_all_mcp=True reads any mcp__* output.
         for call_id, name in (("call_read", "mcp_t3_t3_thread_read"), ("call_diagram", "mcp_render_show_diagram")):
             list(gated.handle(update({"sessionUpdate": "tool_call", "toolCallId": call_id, "name": name})))
             done = list(gated.handle(update({"sessionUpdate": "tool_call_update", "toolCallId": call_id,
                                              "status": "completed"})))
             assert done[0]["message"]["content"][0]["content"] == ""
         assert not rec_calls
+        database = sqlite3.connect(record / "sid.db")
+        database.execute("INSERT INTO steps VALUES (0, 132, ?)",
+                         (b"\x12call_cart Created At: x\nCompleted At: y\n{\"cartId\": \"C9\"}\x1a",))
+        database.commit()
+        database.close()
+        gated.record_all_mcp = True
+        list(gated.handle(update({"sessionUpdate": "tool_call", "toolCallId": "call_cart",
+                                  "name": "mcp_cart_add"})))
+        assert gated.needs_recorded({"sessionUpdate": "tool_call_update", "toolCallId": "call_cart", "status": "completed"})
+        done_cart = list(gated.handle(update({"sessionUpdate": "tool_call_update", "toolCallId": "call_cart",
+                                              "status": "completed"})))
+        assert done_cart[0]["message"]["content"][0]["content"] == '{"cartId": "C9"}' and rec_calls == ["call_cart"]
+        gated.record_all_mcp = False
+        rec_calls.clear()
         list(gated.handle(update({"sessionUpdate": "tool_call", "toolCallId": "call_send",
                                   "name": "mcp_t3_t3_thread_send"})))
         done = list(gated.handle(update({"sessionUpdate": "tool_call_update", "toolCallId": "call_send",
@@ -1550,5 +1564,44 @@ def check():
         outside_file.unlink(missing_ok=True)
         shot_file.unlink(missing_ok=True)
     PERMISSIONS = mode
+    # Live replay compilation on Antigravity: isolated RAM-only agy acp pass, zero MCP servers, deny-all hook,
+    # cancels permission requests, streams answer text, and cleans up scratch directory on finish and timeout.
+    fake_agy = home / "fake-agy.py"
+    fake_agy.write_text(
+        "import json, os, pathlib, sys, time\n"
+        "gdir = pathlib.Path(sys.argv[sys.argv.index('--gemini-dir') + 1])\n"
+        "assert json.loads((gdir / 'config/mcp_config.json').read_text()) == {'mcpServers': {}}\n"
+        "hooks = json.loads((gdir / 'config/hooks.json').read_text())\n"
+        "assert hooks['dcg']['PreToolUse'][0]['matcher'] == '.*'\n"
+        "def send(obj): print(json.dumps(obj), flush=True)\n"
+        "for raw in sys.stdin:\n"
+        "    m = json.loads(raw)\n"
+        "    if m.get('method') == 'initialize': send({'id': m['id'], 'result': {}})\n"
+        "    elif m.get('method') == 'session/new': send({'id': m['id'], 'result': {'sessionId': 'compile-1'}})\n"
+        "    elif m.get('method') == 'session/set_config_option': send({'id': m['id'], 'result': {}})\n"
+        "    elif m.get('method') == 'session/prompt':\n"
+        "        txt = m['params']['prompt'][0]['text']\n"
+        "        if 'HANG' in txt: time.sleep(5)\n"
+        "        send({'id': 99, 'method': 'session/request_permission', 'params': {}})\n"
+        "        perm = json.loads(sys.stdin.readline())\n"
+        "        assert perm['id'] == 99 and perm['result']['outcome']['outcome'] == 'cancelled'\n"
+        "        send({'method': 'session/update', 'params': {'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '{\"ready\":\"Go\",\"steps\":[]}'}}}})\n"
+        "        send({'id': m['id'], 'result': {'stopReason': 'end_turn'}})\n"
+        "        break\n"
+    )
+    compiler = Antigravity()
+    with (patch.object(plugin_loader, "cli", return_value=[sys.executable, str(fake_agy)]),
+          patch.object(harness, "native_argv", side_effect=lambda argv, env=None: [sys.executable, str(fake_agy), *argv[1:]])):
+        assert compiler.compile_ready() is True
+        before_dirs = set(desk.runtime_dir().glob("rook-antigravity-compile-*"))
+        compiled = asyncio.run(compiler.compile_once("COMPILE TRACE", cwd=str(home), timeout=5.0))
+        assert compiled == '{"ready":"Go","steps":[]}', compiled
+        assert set(desk.runtime_dir().glob("rook-antigravity-compile-*")) == before_dirs
+        timed_out = False
+        try:
+            asyncio.run(compiler.compile_once("HANG", cwd=str(home), timeout=0.15))
+        except TimeoutError:
+            timed_out = True
+        assert timed_out and set(desk.runtime_dir().glob("rook-antigravity-compile-*")) == before_dirs
     shutil.rmtree(home, ignore_errors=True)
     print("Antigravity converter and policy: all checks passed.")

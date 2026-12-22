@@ -992,17 +992,17 @@ def settings_command(argv):
             utter(f"Saved debug_replay = {value}. Rook is not running, so it takes effect at Rook's next start.")
         elif value == "live":
             if answer.get("ok"):
-                utter("Saved debug_replay = live. Alt+left-click prepares a take. Alt+right-click arms or disarms it. "
-                      "The talk key runs real actions. Escape or Stop cancels the take.")
+                utter("Saved debug_replay = live. Alt+right-click on the resting loop compiles and arms a live take, "
+                      "cancels while compiling, or disarms once armed. Shift+right-click plays a quick voice and "
+                      "visual replay. The talk key runs the armed take, and Escape or Stop cancels it.")
             else:
                 utter(f"Saved debug_replay = live. Rook could not apply it ({answer.get('error')}). Restart Rook.")
         elif not answer.get("ok"):
-            utter(f"Saved debug_replay = {value}. Shift and a right-click on the resting loop use it now. The running "
-                  f"Rook did not take it for Shift and a left-click ({answer.get('error')}), so that waits for Rook's "
-                  "next start.")
+            utter(f"Saved debug_replay = {value}. Shift+right-click on the resting loop uses it now, though the running "
+                  f"Rook could not update its overlay ({answer.get('error')}).")
         else:
-            utter(f"Saved debug_replay = {value}. Shift and a right-click, or Shift and a left-click, on the resting "
-                  "loop use it from now on.")
+            utter(f"Saved debug_replay = {value}. Shift+right-click on the resting loop arms or disarms a quick voice "
+                  "and visual replay.")
         return
     if key == "flights_view":  # Only the overlay and the daemon's reads of the flights use it: no voice reload.
         value = value.strip().lower()

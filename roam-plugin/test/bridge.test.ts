@@ -138,9 +138,14 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			{ title: "Build", machine: "local", state: "working", subagents: [{ name: "Review", status: "running" }] },
 			{ id: "herdr:agent", name: "Deploy", machine: "remote", state: "asking" },
 		],
-		work: [], mailbox: [], roster: [], snapshot_at: Date.now(), freshness: {},
+		work: [], mailbox: [], roster: [],
+		prs: [{ repo: "org/rook", number: 42, title: "Fix chat", url: "https://github.com/org/rook/pull/42",
+			branch: "fix/chat", state: "ready", ci: "passing", thread: "Rook Tech", project: "rook" }],
+		snapshot_at: Date.now(), freshness: { prs: "ok" },
 	});
-	await until(console.mission, value => value.flights.length === 2, within("new flights", context));
+	await until(console.mission, value => value.flights.length === 2 && (value.prs?.length ?? 0) === 1,
+		within("new flights and prs", context));
+	assert.equal(console.mission.value.prs?.[0]?.number, 42);
 	assert.deepEqual(console.mission.value.focused_target, target);
 	await console.send({ kind: "chat_send", payload: { text: "Hello" } }, context);
 	await console.send({ kind: "chat_stop", payload: {} }, context);

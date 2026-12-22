@@ -878,10 +878,11 @@ def check_settings():
             # debug_replay only tells the overlay, with no apply and so no voice reload, and says so when Rook refuses.
             asked[:] = []
             live_dr = run_cli("set", "debug_replay", "on")
-            assert live_dr.stdout.strip() == ("Saved debug_replay = on. Shift and a right-click, or Shift and a "
-                                              "left-click, on the resting loop use it from now on."), live_dr.stdout
+            assert live_dr.stdout.strip() == ("Saved debug_replay = on. Shift+right-click on the resting loop arms or "
+                                              "disarms a quick voice and visual replay."), live_dr.stdout
             assert [cmd for cmd, _ in asked] == ["overlay"], asked
-            assert "Alt+left-click" in run_cli("set", "debug_replay", "live").stdout
+            live_out = run_cli("set", "debug_replay", "live").stdout
+            assert "Alt+right-click" in live_out and "Shift+right-click" in live_out and "Alt+left-click" not in live_out, live_out
             assert asked[-1][0] == "overlay" and json.loads(settings_path.read_text())["debug_replay"] == "live"
             assert "off or on or live" in run_cli("set", "debug_replay", "wrong").stderr
             for action in ("prep", "show", "clear", "status"):
@@ -945,7 +946,7 @@ def check_settings():
             refuse.append("overlay")
             assert "The running Rook did not take it (bad)" in run_cli("set", "flights_view", "previous").stdout
             old_dr = run_cli("set", "debug_replay", "off")
-            assert "The running Rook did not take it for Shift and a left-click (bad)" in old_dr.stdout, old_dr.stdout
+            assert "though the running Rook could not update its overlay (bad)" in old_dr.stdout, old_dr.stdout
             refuse.remove("overlay")
 
             # Onboarding: the audition and a dry run save nothing, and each choice is checked before anything changes.
