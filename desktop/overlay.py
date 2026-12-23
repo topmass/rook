@@ -464,21 +464,20 @@ FORM_FOR_STATE = {"listening": "ear", "transcribing": "rows", "thinking": "latti
 ACTIVITY_FORMS = {"find_npc": "figure2_a", "find_quest": "exclaim2_a", "find_item": "chest2_a",
                   "find_upgrades": "sword3_a", "find_price": ("coins2_a", "coins2_c"), "find_object": "pickaxe3_e",
                   "WebSearch": ("globe3_a", "globe3_c"), "WebFetch": ("globe3_a", "globe3_c"), "Read": ("read7_a", "read7_b"),
-                  "Edit": "writing2_b", "Write": "writing2_a", "NotebookEdit": "writing2_b",
-                  "Bash": ("prompt2_c", "bash_v2"), "Skill": "cog2_a",
-                  "recall": "memory_v2", "note": "memory_v2", "forget": "memory_v2",
+                  "Edit": "writing2_b", "Write": "writing2_a", "NotebookEdit": "writing2_b", "Bash": "prompt2_c", "Skill": "cog2_a",
+                  "recall": "book2_a", "note": "book2_a", "forget": "book2_a",
                   "t3_thread_send": "send_turbine", "t3_thread_launch": "send_turbine", "handoff": "send_turbine",
                   "t3_pending_request": "send_turbine",  # rook.py names only an answer so; a list or read reads.
-                  "t3_thread_read": "message_v2", "t3_queue": "message_v2",
+                  "t3_thread_read": ("message2_c", "message3_a"), "t3_queue": ("message2_c", "message3_a"),
                   "t3_thread_list": ("overlook3_b", "overlook3_d"), "t3_thread_search": ("overlook3_b", "overlook3_d"), "t3_thread_organize": ("overlook3_b", "overlook3_d"),
                   "t3_project_list": ("overlook3_b", "overlook3_d"), "t3_project_read": ("overlook3_b", "overlook3_d"), "t3_project_create": ("overlook3_b", "overlook3_d"),
                   "t3_project_clone": ("overlook3_b", "overlook3_d"), "t3_environment_links": ("overlook3_b", "overlook3_d"),
                   "t3_environment_read": ("overlook3_b", "overlook3_d"), "orchestrator_capabilities": ("overlook3_b", "overlook3_d"), "threads": ("overlook3_b", "overlook3_d"),
                   "t3_thread_interrupt": "power",
                   "screenshot": "eye2_c", "media": ("film2_b", "film3_c"), "git": "git4_d",
-                  "windows": "windows_v2", "service": "power2_a",
+                  "windows": ("tiles2_a", "tiles2_c"), "service": "power2_a",
                   "tool": ("spinner2_b", "spinner2_c"),
-                  "timer": "timer_cw", "background": ("spinner2_b", "spinner2_c")}
+                  "timer": "hourglass", "background": ("spinner2_b", "spinner2_c")}
 # Finding something shows the prism. File search and search commands show the solid cut crystal (prism2, icons_read.py);
 # a WoW waypoint keeps today's prism.
 ACTIVITY_FORMS.update(dict.fromkeys(pack_player.FIND_ACTIVITIES, "prism2"), waypoint="prism")
@@ -486,8 +485,9 @@ ACTIVITY_FORMS.update(dict.fromkeys(pack_player.FIND_ACTIVITIES, "prism2"), wayp
 SHOPPING_ACTIVITIES = ("shopping", "search_products", "add_to_cart", "view_cart", "remove_from_cart",
                        "search_past_orders", "get_product_details")
 PRESENT_ACTIVITIES = ("present", "draft_slide", "show_slide")
-ACTIVITY_FORMS.update(remote="remote_v2", build="build_v2",
-                      mailbox="message_v2", work="message_v2", clipboard="message_v2",
+ACTIVITY_FORMS.update(remote=("overlook3_b", "overlook3_d"), build=("spinner2_b", "spinner2_c"),
+                      mailbox=("message2_c", "message3_a"), work=("message2_c", "message3_a"),
+                      clipboard=("message2_c", "message3_a"),
                       settings="power2_a", dark="power2_a",
                       t3_mcp_servers_read=("overlook3_b", "overlook3_d"),
                       **dict.fromkeys(PRESENT_ACTIVITIES, ("film2_b", "film3_c")),
@@ -23496,7 +23496,7 @@ def _check_render():
     for tool, name in (("Grep", "prism2"), ("Glob", "prism2"), ("find", "prism2"), ("waypoint", "prism")):
         seeker = _simulate(_thinking_on(tool), 3.0, lift=0)[0]
         assert seeker.form == name and devs_pack.eval_targets(name, _form(name), seeker, 3.0) is not None, tool
-    assert devs_pack.THINK_OTHERS == ("lattice", "astrolabe", "tesseract", "escapement", "spinner2_a")
+    assert devs_pack.THINK_OTHERS == ("lattice", "astrolabe", "spinner2_a")
     # Writing a file shows the Nib, and editing one the Strike (the owner's picks, 2026-11-27).
     for tool, name in (("Edit", "writing2_b"), ("Write", "writing2_a"), ("NotebookEdit", "writing2_b")):
         pen = _simulate(_thinking_on(tool), 3.0, lift=0)[0]

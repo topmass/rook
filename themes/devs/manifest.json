@@ -31,14 +31,13 @@
     "lattice":    {"form": "lattice", "spin": 0.40, "think": true},
     "prism":      {"form": "prism", "spin": 0.46},
     "astrolabe":  {"form": "astrolabe", "spin": 0.50, "think": true},
-    "tesseract":  {"form": "tesseract", "spin": 0.38, "think": true},
-    "escapement": {"form": "escapement", "think": true},
+    "tesseract":  {"form": "tesseract", "spin": 0.38},
     "spinner2_a": {"form": "spinner2_a", "think": true},
     "speak":      {"form": "sphere", "spin": 0.25, "voice": {"grains": "glow"}},
     "globe":      {"form": "globe", "spin": 0.35, "voice": {"grains": "glow"}},
     "cascade":    {"cycle": ["send_turbine", "send_array", "send_genesis"]},
     "vortex":     {"form": "aperture"},
-    "timer":      {"form": "timer_cw"},
+    "timer":      {"form": "hourglass", "spin": 0.36},
     "card":       {"form": "question"},
     "error":      {"form": "sink"}
   },
@@ -186,15 +185,6 @@
     "read7_a":     {"kind": "read3d",   "role": "reading",  "persp": 320.0},
     "read7_b":     {"kind": "read3d",   "role": "reading",  "persp": 320.0},
     "read7_c":     {"kind": "read3d",   "role": "reading",  "persp": 320.0},
-    "git4_d":      {"kind": "icon3d",   "role": "git",      "persp": 320.0},
-    "timer_cw":    {"kind": "icon3d",   "role": "timer",    "persp": 320.0},
-    "search_cw":   {"kind": "tool3d",   "role": "search",   "persp": 320.0},
-    "escapement":  {"kind": "icon3d",   "role": "thinking", "persp": 320.0},
-    "memory_v2":   {"kind": "tool3d",   "role": "memory",   "persp": 320.0},
-    "bash_v2":     {"kind": "tool3d",   "role": "command",  "persp": 320.0},
-    "build_v2":    {"kind": "icon3d",   "role": "build",    "persp": 320.0},
-    "windows_v2":  {"kind": "icon3d",   "role": "windows",  "persp": 320.0},
-    "remote_v2":   {"kind": "tool3d",   "role": "remote",   "persp": 320.0},
-    "message_v2":  {"kind": "tool3d",   "role": "message",  "persp": 320.0}
+    "git4_d":      {"kind": "icon3d",   "role": "git",      "persp": 320.0}
   }
 }

@@ -16,8 +16,6 @@ mod orbit;
 mod pack;
 pub mod presence;
 mod raster;
-mod sculpted;
-mod sculpted_meshes;
 mod sketch;
 #[cfg(any(target_os = "macos", windows))]
 mod surface_engine;

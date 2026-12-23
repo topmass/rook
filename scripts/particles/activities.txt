@@ -1,4 +1,4 @@
-Bash prompt2_c bash_v2
+Bash prompt2_c
 Edit writing2_b
 Glob prism2
 Grep prism2
@@ -10,8 +10,8 @@ WebSearch globe3_a globe3_c
 Write writing2_a
 add_to_cart coins2_a coins2_c
 background spinner2_b spinner2_c
-build build_v2
-clipboard message_v2
+build spinner2_b spinner2_c
+clipboard message2_c message3_a
 dark power2_a
 draft_slide film2_b film3_c
 find prism2
@@ -21,17 +21,17 @@ find_object pickaxe3_e
 find_price coins2_a coins2_c
 find_quest exclaim2_a
 find_upgrades sword3_a
-forget memory_v2
+forget book2_a
 get_product_details coins2_a coins2_c
 git git4_d
 handoff send_genesis
-mailbox message_v2
+mailbox message2_c message3_a
 media film2_b film3_c
-note memory_v2
+note book2_a
 orchestrator_capabilities overlook3_b overlook3_d
 present film2_b film3_c
-recall memory_v2
-remote remote_v2
+recall book2_a
+remote overlook3_b overlook3_d
 remove_from_cart coins2_a coins2_c
 screenshot eye2_c
 search_past_orders coins2_a coins2_c
@@ -48,18 +48,18 @@ t3_project_clone overlook3_b overlook3_d
 t3_project_create overlook3_b overlook3_d
 t3_project_list overlook3_b overlook3_d
 t3_project_read overlook3_b overlook3_d
-t3_queue message_v2
+t3_queue message2_c message3_a
 t3_thread_interrupt power
 t3_thread_launch send_genesis
 t3_thread_list overlook3_b overlook3_d
 t3_thread_organize overlook3_b overlook3_d
-t3_thread_read message_v2
+t3_thread_read message2_c message3_a
 t3_thread_search overlook3_b overlook3_d
 t3_thread_send send_genesis
 threads overlook3_b overlook3_d
-timer timer_cw
+timer hourglass
 tool spinner2_b spinner2_c
 view_cart coins2_a coins2_c
 waypoint prism
-windows windows_v2
-work message_v2
+windows tiles2_a tiles2_c
+work message2_c message3_a

@@ -1,5 +1,5 @@
 use crate::{DT, Timeline};
-use crate::{card, diagram::Diagram, genesis, sculpted, sketch, thinking, voice::Voice};
+use crate::{card, diagram::Diagram, genesis, sketch, thinking, voice::Voice};
 use std::collections::HashMap;
 
 pub const MAX_GRAINS: usize = 16384;
@@ -49,7 +49,6 @@ impl Presence {
     pub fn new(style: Point) -> Self {
         // Decode the shared seeds before the first frame deadline.
         let mut warm = [[0.; 4]; 640];
-        sculpted::targets("escapement", 0., 0., &mut warm);
         thinking::targets(Default::default(), "rook", 0., 0., &mut warm);
         sketch::targets(None, "read7_a", 0., 0., None, &mut [0.; 640], &mut warm);
         genesis::targets(0., 0., &mut warm);
@@ -388,9 +387,7 @@ impl Presence {
                     }
                 }
                 n => {
-                    if !sculpted::targets(n, now, age, out)
-                        && !thinking::targets(form, n, now, age, out)
-                    {
+                    if !thinking::targets(form, n, now, age, out) {
                         let from = if n == name {
                             self.start.as_deref()
                         } else {
@@ -448,9 +445,8 @@ pub(crate) fn form_name(command: &str) -> Option<&'static str> {
         "send_array" => "send_array",
         "waiting" => "question",
         "card" => "frame",
-        other => *sculpted::NAMES
+        other => *sketch::NAMES
             .iter()
-            .chain(sketch::NAMES)
             .chain(thinking::FORMS)
             .find(|&&n| n == other)?,
     })
