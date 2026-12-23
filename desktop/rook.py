@@ -457,6 +457,9 @@ HANDOFF_SETUP = "\n\nBefore the restart, your last session wrote this handoff fo
 # slowest healthy first output in the journal from 2026-11-15 to 11-24 was 26.7 s, and agy's compaction turns took
 # up to 32 s, so this is about three times that. A turn that sends anything keeps the agent's own longer limits.
 FIRST_OUTPUT_SECONDS = 90
+# Extra leeway on the first real turn after a fresh agent process starts (restart, switch, or stall):
+# 90 + 60 = 150 s on a cold start, 90 s on every warm turn after.
+COLD_FIRST_OUTPUT_EXTRA = 60
 STALL_AGAIN = "Ninety-second timeout hit. Your provider is most likely having trouble, so check your provider status. I restarted it and sent your request again."
 STALL_ASK = "Ninety-second timeout hit. Your provider is most likely having trouble, so check your provider status. I stopped the turn, so please say that again."
 STALL_BACKUP_NOTE = (
@@ -487,10 +490,15 @@ def stall_provider(agent_name, runner=None):
     return getattr(runner, "short", None) or getattr(runner, "name", None) or "your provider"
 
 
-def stall_notice(agent_name, runner=None, *, again=False, owner_asked=True, switching_to=None):
-    """Spoken code notice for a 90-second first-output timeout without stating an outage as fact."""
+def stall_notice(agent_name, runner=None, *, again=False, owner_asked=True, switching_to=None, seconds=None):
+    """Spoken code notice for a first-output timeout without stating an outage as fact."""
     provider = stall_provider(agent_name, runner)
-    head = f"Ninety-second timeout hit. {provider} is most likely having trouble, so check {provider} status."
+    if seconds is None or seconds == FIRST_OUTPUT_SECONDS:
+        lead = "Ninety-second timeout hit."
+    else:
+        shown = int(seconds) if float(seconds).is_integer() else round(float(seconds), 1)
+        lead = f"{shown}-second timeout hit."
+    head = f"{lead} {provider} is most likely having trouble, so check {provider} status."
     if switching_to:
         return f"{head} Switching to {switching_to} now."
     if again:
@@ -3517,6 +3525,10 @@ class Companion:
     resuming = False  # Whether the agent's setup turn resumes a kept session: a failure then starts it afresh.
     handoff = None  # (setup id, future) of the quiet handoff request in flight, whose output is never spoken.
     first_output_seconds = FIRST_OUTPUT_SECONDS  # Checks set a short bound here.
+    cold_first_output_extra = COLD_FIRST_OUTPUT_EXTRA  # Extra leeway on the first turn of a fresh agent process.
+    cold_start_turn = False  # Set on each launch_agent() and consumed by the first non-steer turn.
+    silent_limit = FIRST_OUTPUT_SECONDS  # Bound in force for the current silent_turns.
+    silent_cold = False  # Whether the current silent_turns got cold-start leeway.
     silent_turns = ()  # (turn, text, label, shots, source, note, client, report, startup, handed) sent since the agent last spoke.
     stall_cut = None  # (silent turns, give them again) while the first-output watchdog ends a stalled agent.
     redone = frozenset()  # Turns the watchdog gave again: they are never given a second time.
@@ -5030,6 +5042,7 @@ class Companion:
                           + "\n\n".join(replay) + "\n\nThen reply ready.")
             elif preload or isinstance(handoff, str) and handoff:
                 setup += "\n\nThen reply ready."
+            self.cold_start_turn = True
             self.warming = True
             self.harness.begin(agent, self.session, str(uuid4()), setup)
             self.agent = agent
@@ -6324,8 +6337,13 @@ class Companion:
             self.usage_mark = (time.monotonic(), None if self.agent_done_at is None
                                else time.monotonic() - self.agent_done_at, None)
             self.usage_context = None
+            cold = bool(self.cold_start_turn and self.cold_first_output_extra > 0)
+            limit = self.first_output_seconds + (self.cold_first_output_extra if cold else 0)
+            self.cold_start_turn = False
+            self.silent_limit = limit
+            self.silent_cold = cold
             self.silent_turns = [silent]
-            asyncio.get_running_loop().call_later(self.first_output_seconds, self.watch_first_output, self.latest_turn)
+            asyncio.get_running_loop().call_later(limit, self.watch_first_output, self.latest_turn)
         elif self.silent_turns:  # It joined a turn that has said nothing yet: they stall together.
             self.silent_turns.append(silent)
         self.journal_write("handed", self.latest_turn)
@@ -7199,12 +7217,12 @@ class Companion:
                     self.switch_problem = problem
                 return
             if stall and not stopped:
-                stuck, again = stall
+                stuck, again, limit, cold = stall
                 stalled_harness, switched_to = self.harness, None
                 if self.fallback_names(implicit_claude=False):
                     handoff = [entry for entry in stuck if entry[4] not in SILENT_FRONT_SOURCES
                                and entry[6] is None and entry[0] not in self.redone]
-                    if self.fall_back(f"{name} stalled after {self.first_output_seconds} seconds.",
+                    if self.fall_back(f"{name} stalled after {limit} seconds.",
                                       implicit_claude=False, tell_inbox=not handoff):
                         switched_to = self.harness.name
                         again = [
@@ -7213,7 +7231,8 @@ class Companion:
                             for entry in handoff
                         ]
                 self.say_stalled(stuck, again, gone=CARDS_GONE if lost else "", agent_name=agent_name,
-                                 runner=stalled_harness, switching_to=switched_to)
+                                 runner=stalled_harness, switching_to=switched_to,
+                                 seconds=limit if cold else None)
             elif not stall and not private_audit:
                 self.show("error", details=f"{name} closed. Ask again to start a new conversation."
                                            + (f" {CARDS_GONE}" if lost else ""))
@@ -7313,19 +7332,20 @@ class Companion:
         self.cut_waiting = frozenset()
 
     def silent_too_long(self):
-        """Whether the agent has sent no real turn activity, for first_output_seconds, since the oldest turn handed."""
+        """Whether the agent has sent no real turn activity, for silent_limit, since the oldest turn handed."""
         if not self.silent_turns or self.silent_turns[0][0] not in self.pending_turns:
             return False
         handed = self.silent_turns[0][-1]
+        limit = getattr(self, "silent_limit", self.first_output_seconds)
         # Only real turn activity (text, thought, tool call, card) disarms this watchdog, never housekeeping frames.
         return ((getattr(self.harness, "activity_heard", 0) or 0) <= handed
-                and time.monotonic() - handed >= self.first_output_seconds - 0.01)  # A timer may run a hair early.
+                and time.monotonic() - handed >= limit - 0.01)  # A timer may run a hair early.
 
     def watch_first_output(self, turn):
-        """The first-output watchdog, for every harness, a loop timer at first_output_seconds after a turn is handed:
-        a turn whose agent has sent nothing at all, no text, tool call, card or other message, ends that agent. A
-        turn with any output is never cut here. Under a restart grant the restart cuts it, and the next start tells
-        the agent what was cut."""
+        """The first-output watchdog, for every harness, a loop timer at silent_limit (90 s warm, 150 s on the first
+        turn of a fresh process) after a turn is handed: a turn whose agent has sent nothing at all, no text, tool
+        call, card or other message, ends that agent. A turn with any output is never cut here. Under a restart grant
+        the restart cuts it, and the next start tells the agent what was cut."""
         if (self.silent_turns and self.silent_turns[0][0] == turn and self.silent_too_long()
                 and not self.exit.is_set() and not self.stopping()):
             self.agent_stalled()
@@ -7333,21 +7353,23 @@ class Companion:
     def agent_stalled(self):
         """End the stalled agent. Its reader then settles the silent turns, in say_stalled."""
         stuck, self.silent_turns = self.silent_turns, ()
+        limit = getattr(self, "silent_limit", self.first_output_seconds)
+        cold = bool(getattr(self, "silent_cold", False))
         # Only a harness that marks a tool before it runs proves, by its silence, that no tool ran. A request is
         # given again once, and a device's request goes back to its device instead.
         marks = getattr(self.harness, "marks_tools_first", True)
         again = [entry for entry in stuck if marks and entry[6] is None and entry[0] not in self.redone]
-        print(f"rook: {self.harness.name} sent nothing for {self.first_output_seconds} s after a prompt, so it is "
+        print(f"rook: {self.harness.name} sent nothing for {limit} s after a prompt, so it is "
               f"ended{', and the request is given again' if again else ''}", file=sys.stderr)
-        self.log("agent_stalled", turns=[entry[0] for entry in stuck], seconds=self.first_output_seconds,
+        self.log("agent_stalled", turns=[entry[0] for entry in stuck], seconds=limit,
                  again=bool(again))
-        self.stall_cut = (stuck, again)
+        self.stall_cut = (stuck, again, limit, cold)
         try:
             self.agent.kill()
         except ProcessLookupError:
             pass
 
-    def say_stalled(self, stuck, again, gone="", agent_name=None, runner=None, switching_to=None):
+    def say_stalled(self, stuck, again, gone="", agent_name=None, runner=None, switching_to=None, seconds=None):
         """Tell the owner in one line that their agent stalled. The requests in again go to a new agent; for the others they
         say them again."""
         stuck = [entry for entry in stuck if entry[4] not in SILENT_FRONT_SOURCES]
@@ -7357,7 +7379,8 @@ class Companion:
         owner_asked = any(entry[4] in ("spoken", "typed") for entry in stuck)
         agent_name = agent_name if agent_name is not None else getattr(self, "agent_name", None)
         runner = runner if runner is not None else getattr(self, "harness", None)
-        line = stall_notice(agent_name, runner, again=bool(again), owner_asked=owner_asked, switching_to=switching_to)
+        line = stall_notice(agent_name, runner, again=bool(again), owner_asked=owner_asked,
+                            switching_to=switching_to, seconds=seconds)
         line = f"{line} {gone}" if gone else line  # Its cards went with it: said once, plainly.
         self.last_reply = {"spoken": line, "details": line}
         if self.capture_finished.is_set():  # The owner talks: the line is not spoken over them.

@@ -3597,6 +3597,7 @@ def check_agent():
                         waiters={}, permission=None, last_reply={}, delegating={}, tasks={}, staged=None,
                         staged_item=None, exit=asyncio.Event(), save_presence=lambda: None, capture_finished=asyncio.Event(),
                         voice=None, voice_id=None, voice_texts={}, first_output_seconds=bound,
+                        cold_first_output_extra=0,
                         inbox=SimpleNamespace(put_nowait=notes.append), stamp=None, voice_steps={}, step_task=None,
                         step_lit=False, step_loop=None, auditions={},
                         log=lambda event, **fields: rows.append((event, fields)), show=lambda *a, **k: None,
@@ -3950,6 +3951,27 @@ def check_agent():
                     assert lines[1] == claude_ask and len(sent) == 2 and not c.pending_turns, (lines, len(sent))
                 finally:
                     relay.read_settings = old_read_settings
+                # A freshly started (cold) process gets COLD_FIRST_OUTPUT_EXTRA (60 s in production, 150 s total) on
+                # its first real turn, while warm turns after that keep first_output_seconds (90 s in production).
+                assert FIRST_OUTPUT_SECONDS == 90 and COLD_FIRST_OUTPUT_EXTRA == 60
+                assert "150-second timeout hit." in stall_notice("antigravity", SimpleNamespace(model="gemini-4-neon"), seconds=150)
+                c, procs, sent, lines, rows = await silent_session(
+                    bound=0.15, marks=False, agent_name="antigravity", model="gemini-4-neon")
+                assert c.cold_start_turn  # launch_agent() marked this fresh process as cold-starting.
+                c.cold_first_output_extra = 0.25
+                await c.submit("Cold turn.", source="spoken")
+                assert c.silent_limit == 0.4 and not c.cold_start_turn
+                await asyncio.sleep(0.22)  # Past the 0.15 s warm bound, still within the 0.4 s cold bound.
+                assert procs[0].returncode is None and c.pending_turns, "cold start turn must not stall at warm bound"
+                procs[0].feed({"type": "result", "user_message_uuids": [sent[-1][1]], "result": "Warm now.",
+                               "terminal_reason": "completed"})
+                await until(lambda: not c.pending_turns)
+                await c.submit("Warm turn.", source="spoken")
+                assert c.silent_limit == 0.15  # Next turn uses the normal warm bound.
+                await until(lambda: procs[0].returncode == -9)
+                await until(lambda: not c.pending_turns)
+                assert [f for ev, f in rows if ev == "agent_stalled"] == [
+                    {"turns": [sent[-1][1]], "seconds": 0.15, "again": False}], rows
                 # Item 10: an owner's turn that fails with a transient provider error, with no tool mark, goes to the
                 # same agent once more. A second failure is said, and never given a third time.
                 c, procs, sent, lines, rows = await silent_session(bound=30)
