@@ -250,6 +250,7 @@ class Pi(Harness):
         if memory_on and (lines := codex_harness.memory(cwd)):  # The hook's lines are data, passed as they are.
             text += settings.render(f"\n\nSession start lines, from {OWNER}'s session start hook:\n") + lines
         self.process, self.setup_uuid, self.heard = process, uuid, time.monotonic()
+        self.activity_heard = 0.0
         self.running, self.steered, self.queue = None, [], []
         self.asks, self.dropped, self.statuses, self.servers_told = {}, [], {}, False
         self.texting, self.answer, self.error = False, "", None
@@ -296,11 +297,28 @@ class Pi(Harness):
                  {"confirmed": value == "Yes"} if method == "confirm" else {"value": str(value)})
         send(process, {"type": "extension_ui_response", "id": dialog, **reply})
 
+    def is_turn_activity(self, event):
+        """Whether a Pi JSON event is real agent turn activity rather than housekeeping."""
+        kind = event.get("type")
+        if kind in ("message_update", "tool_execution_start", "tool_execution_update", "tool_execution_end",
+                    "compaction_start", "compaction_end", "auto_compaction_start", "auto_compaction_end",
+                    "agent_settled"):
+            return True
+        if kind == "message_end":
+            return (event.get("message") or {}).get("role") == "assistant"
+        if kind == "extension_ui_request":
+            return event.get("method") in ("confirm", "select")
+        if kind == "response" and event.get("command") == "prompt":
+            return not event.get("success") or (event.get("data") or {}).get("disposition") == "handled"
+        return False
+
     async def read(self, messages):
         process = self.process
         try:
             async for event in messages:
                 self.heard = time.monotonic()
+                if self.is_turn_activity(event):
+                    self.activity_heard = self.heard
                 for message in self.handle(event):
                     if message["type"] == "result":
                         self.refresh_credentials()
@@ -702,18 +720,48 @@ def check():
         cut = seen(script([("mcp__t3__t3_thread_send", send_args, {"content": [{"type": "text", "text": ABORTED}]}, True)], error=True))
         answer = next(m for m in cut if m["type"] == "user")["message"]["content"][0]
         assert answer["is_error"] and "timed out" in answer["content"][0]["text"], cut  # Rook reads it as unknown.
-        # A turn that opens with a long script: Pi's first event for the call moves heard past the hand-off, so Rook's
-        # first-output watchdog (silent_too_long in rook.py: heard <= handed) never counts the turn as silent.
+        # A turn that opens with a long script: Pi's first event for the call moves activity_heard past the hand-off,
+        # while housekeeping frames move heard alone without disarming the first-output watchdog.
         async def opens_with_script():
             pi, handed = Pi(), time.monotonic()
-            pi.texting, pi.heard = False, handed
+            pi.texting, pi.heard, pi.activity_heard = False, handed, handed
 
             async def events():
                 for event in script([("mcp__t3__t3_thread_send", send_args, reply, False)])[:3]:
                     yield event
                 await asyncio.sleep(0.3)  # The script runs past a short watchdog bound of 0.2 s.
-                assert pi.heard > handed and time.monotonic() - handed >= 0.2
+                assert pi.heard > handed and pi.activity_heard > handed and time.monotonic() - handed >= 0.2
             return [message async for message in pi.read(events())]
+        # Housekeeping frames must not advance activity_heard, while real model/tool events do.
+        async def housekeeping_only():
+            pi, handed = Pi(), time.monotonic()
+            pi.texting, pi.heard, pi.activity_heard = False, handed, handed
+            housekeeping = (
+                {"type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}},
+                {"type": "response", "command": "get_state", "success": True, "data": {}},
+                {"type": "agent_start"},
+                {"type": "turn_start"},
+                {"type": "message_start", "message": {"role": "user"}},
+                {"type": "message_end", "message": {"role": "user"}},
+                {"type": "extension_ui_request", "method": "notify", "message": "ok"},
+            )
+            async def events():
+                for ev in housekeeping:
+                    yield ev
+            _ = [m async for m in pi.read(events())]
+            assert pi.heard > handed and pi.activity_heard == handed
+        asyncio.run(housekeeping_only())
+        pi_hk = Pi()
+        for ev in (
+                {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "hi"}},
+                {"type": "tool_execution_start", "toolCallId": "c1", "toolName": "bash"},
+                {"type": "tool_execution_end", "toolCallId": "c1", "toolName": "bash"},
+                {"type": "compaction_start"},
+                {"type": "agent_settled", "aborted": False},
+                {"type": "message_end", "message": {"role": "assistant"}},
+                {"type": "extension_ui_request", "method": "confirm", "id": "d1"},
+                {"type": "response", "command": "prompt", "success": False, "error": "busy"}):
+            assert pi_hk.is_turn_activity(ev), ev
         assert asyncio.run(opens_with_script()) == []  # And nothing of the script shows as a tool.
         bad = seen(script([("mcp__t3__t3_thread_send", send_args, reply, True)]))
         assert [m["message"]["content"][0]["is_error"] for m in bad if m["type"] == "user"] == [True]  # A failed inner call.

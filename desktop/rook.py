@@ -457,8 +457,57 @@ HANDOFF_SETUP = "\n\nBefore the restart, your last session wrote this handoff fo
 # slowest healthy first output in the journal from 2026-11-15 to 11-24 was 26.7 s, and agy's compaction turns took
 # up to 32 s, so this is about three times that. A turn that sends anything keeps the agent's own longer limits.
 FIRST_OUTPUT_SECONDS = 90
-STALL_AGAIN = "My agent stalled, so I started it again. I am on your request now."
-STALL_ASK = "My agent stalled, so I stopped it. Please say that again."
+STALL_AGAIN = "Ninety-second timeout hit. Your provider is most likely having trouble, so check your provider status. I restarted it and sent your request again."
+STALL_ASK = "Ninety-second timeout hit. Your provider is most likely having trouble, so check your provider status. I stopped the turn, so please say that again."
+STALL_BACKUP_NOTE = (
+    "The last agent timed out before it answered this request. It may have acted without reporting it. "
+    "If the request is a question, answer it. If it would change or send anything, ask first whether it is still wanted."
+)
+
+
+def stall_provider(agent_name, runner=None):
+    """Short provider name for spoken 90-second timeout notices (such as Claude, Gemini, or OpenAI)."""
+    model = (getattr(runner, "model", None) or "").strip().lower()
+    if agent_name == "claude":
+        return "Claude"
+    if agent_name == "antigravity":
+        return "Claude" if "claude" in model else "Gemini"
+    if agent_name == "codex":
+        return "OpenAI"
+    if agent_name == "pi":
+        provider = model.partition("/")[0] if "/" in model else ""
+        if provider == "anthropic" or "claude" in model:
+            return "Claude"
+        if provider in ("google", "google-gemini-cli", "google-antigravity") or "gemini" in model:
+            return "Gemini"
+        if provider in ("openai", "openai-codex") or model.startswith(("gpt-", "o1", "o3", "o4")):
+            return "OpenAI"
+        if provider:
+            return provider.replace("-", " ").title()
+    return getattr(runner, "short", None) or getattr(runner, "name", None) or "your provider"
+
+
+def stall_notice(agent_name, runner=None, *, again=False, owner_asked=True, switching_to=None):
+    """Spoken code notice for a 90-second first-output timeout without stating an outage as fact."""
+    provider = stall_provider(agent_name, runner)
+    head = f"Ninety-second timeout hit. {provider} is most likely having trouble, so check {provider} status."
+    if switching_to:
+        return f"{head} Switching to {switching_to} now."
+    if again:
+        return f"{head} I restarted it and sent your request again."
+    if owner_asked:
+        return f"{head} I stopped the turn, so please say that again."
+    return f"{head} I stopped the turn."
+
+
+def _is_turn_output(message):
+    """Whether a harness stream message is real turn progress rather than housekeeping or retry chatter."""
+    kind = message.get("type")
+    if kind in ("rook_retry", "rate_limit_event"):
+        return False
+    if kind == "system" and message.get("subtype") not in ("status", "compact_boundary"):
+        return False
+    return True
 # Item 10: a turn that failed with a transient provider error, with no tool run, goes to the agent again once.
 RETRY_AGAIN = "My agent hit a provider error, so I gave it your request again."
 QUOTA_WARN_PERCENT = 85  # The owner approved a warning at 85 percent of a quota with the plan's shortlist.
@@ -3481,7 +3530,6 @@ class Companion:
     card_states = None  # request id -> Machine of each live card, for this agent session.
     card_overflow = False  # Whether the owner was told that asks past CARD_LIMIT were declined, while cards wait.
     fan = None  # This turn's dispatch fan: {"turn", "rows", "new"}, rows as the overlay takes them.
-    stalled_at = None  # When the chosen agent last stalled, on the monotonic clock. A second stall soon falls back.
     # Item 10. health: agent name -> {last_good, failures, first_failure, last_error, quota}, in memory only, for
     # relay.py status. quota_told: (agent, window) pairs whose pass of QUOTA_WARN_PERCENT Rook was told, until it drops.
     health = None
@@ -5155,12 +5203,13 @@ class Companion:
             except ProcessLookupError:
                 pass
 
-    def fallback_names(self):
-        """D13: the agents this start may still fall back to, in order: the owner's agent_fallbacks, then Claude Code. An
-        agent that could not answer in this start, or the one running, is never taken, so no fallback loops."""
+    def fallback_names(self, *, implicit_claude=True):
+        """D13: the agents this start may still fall back to, in order: the owner's agent_fallbacks, and on setup or
+        crash fallbacks Claude Code last. Mid-session stalls pass implicit_claude=False so only user-chosen backups run."""
         listed = relay.read_settings()[0].get(relay.settings.AGENT_FALLBACKS) or []
         tried = self.tried_agents | {getattr(self, "agent_name", "claude")}
-        return [name for name in dict.fromkeys([*listed, "claude"]) if name not in tried]
+        pool = [*listed, "claude"] if implicit_claude else list(listed)
+        return [name for name in dict.fromkeys(pool) if name not in tried]
 
     def pick_agent(self, name, model=None, effort=None):
         """(harness, problem) for the agent name, with this start's permission mode, as harness.pick gives them."""
@@ -5171,35 +5220,44 @@ class Companion:
         """Make runner, the harness of the agent name, the one the next launch starts."""
         self.harness, self.agent_name = runner, name
         self.agent_deaths = []
-        self.stalled_at = None
         self.harness.narrate_thoughts = self.speak_thoughts in ("thoughts", "both")
         self.harness.narrate_beats = self.beats_started
 
-    def fall_back(self, problem):
+    def fall_back(self, problem, *, implicit_claude=True, tell_inbox=True):
         """D13: the agent cannot answer at all, so run on the next agent of fallback_names, with its defaults, for the
         rest of this start, and tell Rook why once. The setting stays, so the next start tries the chosen agent again.
         Return whether another agent was taken. During a live switch, the switch decides instead."""
         if self.switching:
             self.switch_problem = problem
             return False
-        self.log("agent_fallback", agent=self.agent_name, reason=problem)
-        self.tried_agents = self.tried_agents | {self.agent_name}
-        for name in self.fallback_names():
+        candidates = self.fallback_names(implicit_claude=implicit_claude)
+        if not candidates:
+            return False
+        skipped = []
+        for name in candidates:
             runner, why = self.pick_agent(name)
             if not why:
                 break
-            self.tried_agents = self.tried_agents | {name}
-            self.log("agent_fallback_skipped", agent=name, reason=why)
+            skipped.append((name, why))
         else:
+            for name, why in skipped:
+                self.tried_agents = self.tried_agents | {name}
+                self.log("agent_fallback_skipped", agent=name, reason=why)
             return False
+        self.log("agent_fallback", agent=self.agent_name, reason=problem)
+        self.tried_agents = self.tried_agents | {self.agent_name}
+        for skipped_name, why in skipped:
+            self.tried_agents = self.tried_agents | {skipped_name}
+            self.log("agent_fallback_skipped", agent=skipped_name, reason=why)
         self.use_agent(name, runner)
         self.fallback = problem
         note = f"{problem} " + relay.settings.render(f"You run on {runner.name} for now. Tell {OWNER} that in one "
                                                      "short sentence.")
         if self.agent_told:
             save_agent_state(self.agent_name, self.harness)
-            self.inbox.put_nowait(("status", note))
-        else:
+            if tell_inbox:
+                self.inbox.put_nowait(("status", note))
+        elif tell_inbox:
             self.agent_note = note
         return True
 
@@ -6375,7 +6433,8 @@ class Companion:
                 continue
             if self.handoff and self.handoff_output(message):
                 continue
-            self.silent_turns = ()  # The agent is working: the first-output watchdog stands down.
+            if _is_turn_output(message):
+                self.silent_turns = ()  # The agent is working: the first-output watchdog stands down.
             self.agent_heard_at = time.monotonic()
             self.note_first_output(message)
             self.note_output(message)
@@ -7091,7 +7150,8 @@ class Companion:
         self.pending_quote_calls = {}
         for waiter in self.waiters.values():
             if not waiter.done():
-                waiter.set_result({"ok": False, "error": STOP_ANSWER if stopped else STALL_ASK if stall
+                waiter.set_result({"ok": False, "error": STOP_ANSWER if stopped
+                                   else stall_notice(agent_name, self.harness, owner_asked=True) if stall
                                    else f"{name} closed before it answered."})
         self.waiters.clear()
         if not self.exit.is_set():
@@ -7125,16 +7185,25 @@ class Companion:
                     self.switch_problem = problem
                 return
             if stall and not stopped:
-                self.say_stalled(*stall, gone=CARDS_GONE if lost else "")
+                stuck, again = stall
+                stalled_harness, switched_to = self.harness, None
+                if self.fallback_names(implicit_claude=False):
+                    handoff = [entry for entry in stuck if entry[4] not in SILENT_FRONT_SOURCES
+                               and entry[6] is None and entry[0] not in self.redone]
+                    if self.fall_back(f"{name} stalled after {self.first_output_seconds} seconds.",
+                                      implicit_claude=False, tell_inbox=not handoff):
+                        switched_to = self.harness.name
+                        again = [
+                            (*entry[:5], f"{entry[5]}\n\n{STALL_BACKUP_NOTE}" if entry[5] else STALL_BACKUP_NOTE,
+                             *entry[6:])
+                            for entry in handoff
+                        ]
+                self.say_stalled(stuck, again, gone=CARDS_GONE if lost else "", agent_name=agent_name,
+                                 runner=stalled_harness, switching_to=switched_to)
             elif not stall and not private_audit:
                 self.show("error", details=f"{name} closed. Ask again to start a new conversation."
                                            + (f" {CARDS_GONE}" if lost else ""))
-            if stall and not stopped and self.fallback_names():  # A second stall soon gives way to the next agent.
-                now, before = time.monotonic(), self.stalled_at
-                self.stalled_at = now
-                if before is not None and now - before < 600:
-                    self.fall_back(f"{name} stalled twice in ten minutes.")
-            elif not stopped and self.fallback_names():  # A chosen agent that cannot keep running gives way.
+            if not stall and not stopped and self.fallback_names():  # A chosen agent that cannot keep running gives way.
                 now = time.monotonic()
                 self.agent_deaths = [at for at in self.agent_deaths if now - at < 60] + [now]
                 if warming or len(self.agent_deaths) >= 3:
@@ -7230,12 +7299,12 @@ class Companion:
         self.cut_waiting = frozenset()
 
     def silent_too_long(self):
-        """Whether the agent has sent nothing at all, for first_output_seconds, since the oldest turn it was handed."""
+        """Whether the agent has sent no real turn activity, for first_output_seconds, since the oldest turn handed."""
         if not self.silent_turns or self.silent_turns[0][0] not in self.pending_turns:
             return False
         handed = self.silent_turns[0][-1]
-        # A harness that keeps when its agent last sent anything (heard), such as a thought, counts that too.
-        return ((getattr(self.harness, "heard", 0) or 0) <= handed
+        # Only real turn activity (text, thought, tool call, card) disarms this watchdog, never housekeeping frames.
+        return ((getattr(self.harness, "activity_heard", 0) or 0) <= handed
                 and time.monotonic() - handed >= self.first_output_seconds - 0.01)  # A timer may run a hair early.
 
     def watch_first_output(self, turn):
@@ -7264,7 +7333,7 @@ class Companion:
         except ProcessLookupError:
             pass
 
-    def say_stalled(self, stuck, again, gone=""):
+    def say_stalled(self, stuck, again, gone="", agent_name=None, runner=None, switching_to=None):
         """Tell the owner in one line that their agent stalled. The requests in again go to a new agent; for the others they
         say them again."""
         stuck = [entry for entry in stuck if entry[4] not in SILENT_FRONT_SOURCES]
@@ -7272,7 +7341,9 @@ class Companion:
             return
         again = [entry for entry in again if entry[4] not in SILENT_FRONT_SOURCES]
         owner_asked = any(entry[4] in ("spoken", "typed") for entry in stuck)
-        line = STALL_AGAIN if again else STALL_ASK if owner_asked else "My agent stalled, so I stopped it."
+        agent_name = agent_name if agent_name is not None else getattr(self, "agent_name", None)
+        runner = runner if runner is not None else getattr(self, "harness", None)
+        line = stall_notice(agent_name, runner, again=bool(again), owner_asked=owner_asked, switching_to=switching_to)
         line = f"{line} {gone}" if gone else line  # Its cards went with it: said once, plainly.
         self.last_reply = {"spoken": line, "details": line}
         if self.capture_finished.is_set():  # The owner talks: the line is not spoken over them.

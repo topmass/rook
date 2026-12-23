@@ -3576,7 +3576,7 @@ def check_agent():
                         self.returncode = -9
                         self.stdout.feed_eof()
 
-                async def silent_session(marks=True, bound=0.3):
+                async def silent_session(marks=True, bound=0.3, agent_name="claude", model=None):
                     procs, sent, lines, rows = [], [], [], []
 
                     async def fake_exec(*argv, **kwargs):
@@ -3584,9 +3584,12 @@ def check_agent():
                         return procs[-1]
                     asyncio.create_subprocess_exec = fake_exec
                     c = Companion.__new__(Companion)
+                    runner = harness.Claude()
+                    if model is not None:
+                        runner.model = model
                     c.__dict__.update(
                         args=SimpleNamespace(workspace=Path(folder)), loop=asyncio.get_running_loop(), game=None,
-                        session="s", agent=None, agent_name="claude", agent_deaths=[], fallback=None, agent_told=False,
+                        session="s", agent=None, agent_name=agent_name, agent_deaths=[], fallback=None, agent_told=False,
                         agent_note=None, warming=False, warm_waits=0, pending_turns=set(), latest_turn=None,
                         turn_spoken=[], turn_tools=[], turn_timing=None, pending_timing=None, scene_steps=0,
                         held_note=None, spoke_at=None, playing=set(), silenced_at=None, silenced_turn=None,
@@ -3597,7 +3600,7 @@ def check_agent():
                         inbox=SimpleNamespace(put_nowait=notes.append), stamp=None, voice_steps={}, step_task=None,
                         step_lit=False, step_loop=None, auditions={},
                         log=lambda event, **fields: rows.append((event, fields)), show=lambda *a, **k: None,
-                        harness=harness.Claude())
+                        harness=runner)
                     c.capture_finished.set()
                     c.harness.marks_tools_first = marks
                     c.speak = lambda answer=True: lines.append(c.last_reply["spoken"])
@@ -3612,17 +3615,25 @@ def check_agent():
                         await asyncio.sleep(0.01)
 
                 # A harness that marks tools first: no message proves no tool ran, so the request goes again, once.
+                claude_again = stall_notice("claude", harness.Claude(), again=True, owner_asked=True)
+                claude_ask = stall_notice("claude", harness.Claude(), again=False, owner_asked=True)
+                assert "Ninety-second timeout hit." in claude_ask and "check Claude status" in claude_ask
+                assert "check Gemini status" in stall_notice("antigravity", SimpleNamespace(model="gemini-4-neon"))
+                assert "check Claude status" in stall_notice("antigravity", SimpleNamespace(model="claude-fable-5-2"))
+                assert "check OpenAI status" in stall_notice("codex", SimpleNamespace(model="gpt-6.2-sol"))
+                assert "check Claude status" in stall_notice("pi", SimpleNamespace(model="anthropic/claude-fable"))
+                assert "check Gemini status" in stall_notice("pi", SimpleNamespace(model="google/gemini-2.5-pro"))
                 c, procs, sent, lines, rows = await silent_session()
                 await c.submit("Open the notes.", source="spoken")
                 first = c.latest_turn
                 await until(lambda: len(sent) == 2)
-                assert procs[0].returncode == -9 and len(procs) == 2 and lines == [STALL_AGAIN], (procs, lines)
+                assert procs[0].returncode == -9 and len(procs) == 2 and lines == [claude_again], (procs, lines)
                 assert [(proc, "Open the notes." in text) for proc, _, text in sent] == [(procs[0], True), (procs[1], True)]
                 assert sent[1][1] != first and sent[1][1] in c.redone and c.pending_turns == {sent[1][1]}
                 assert ("agent_stalled", {"turns": [first], "seconds": 0.3, "again": True}) in rows, rows
                 # The new agent is silent too: the request is not given a third time, and the owner is asked instead.
                 await until(lambda: len(lines) == 2)
-                assert lines == [STALL_AGAIN, STALL_ASK] and len(procs) == 2 and len(sent) == 2 and not c.pending_turns
+                assert lines == [claude_again, claude_ask] and len(procs) == 2 and len(sent) == 2 and not c.pending_turns
                 # A harness that reports tools only after they run: never given again. A request that joined the
                 # silent turn ends with it. Nothing waits behind them, and the next request starts a fresh agent.
                 c, procs, sent, lines, rows = await silent_session(marks=False)
@@ -3632,7 +3643,7 @@ def check_agent():
                 assert len(stuck) == 2 and len(c.silent_turns) == 2, c.silent_turns
                 await until(lambda: lines)
                 await asyncio.sleep(0.1)
-                assert lines == [STALL_ASK] and procs[0].returncode == -9 and len(procs) == 1 and len(sent) == 2
+                assert lines == [claude_ask] and procs[0].returncode == -9 and len(procs) == 1 and len(sent) == 2
                 assert not c.pending_turns and not c.silent_turns and not c.warming
                 assert [fields for event, fields in rows if event == "agent_stalled"] == [
                     {"turns": [turn for _, turn, _ in sent], "seconds": 0.3, "again": False}], rows
@@ -3641,6 +3652,18 @@ def check_agent():
                 procs[1].feed({"type": "result", "user_message_uuids": [c.latest_turn], "result": "PASS",
                                "terminal_reason": "completed"})
                 await until(lambda: not c.pending_turns)
+                # Housekeeping frames and heard (without activity_heard) must not disarm the 90-second watchdog.
+                c, procs, sent, lines, rows = await silent_session(
+                    marks=False, agent_name="antigravity", model="gemini-4-neon")
+                await c.submit("Are you there?", source="spoken")
+                await asyncio.sleep(0.05)
+                c.harness.heard = time.monotonic()  # Setup/housekeeping frame moves heard, not activity_heard.
+                procs[0].feed({"type": "rate_limit_event"})
+                procs[0].feed({"type": "rook_retry", "active": True, "code": 503, "attempt": 1})
+                procs[0].feed({"type": "system", "subtype": "hook_started"})
+                await until(lambda: lines)
+                gemini_ask = stall_notice("antigravity", SimpleNamespace(model="gemini-4-neon"), owner_asked=True)
+                assert lines == [gemini_ask] and procs[0].returncode == -9 and c.agent_name == "antigravity", (lines, c.agent_name)
                 # A slow but healthy agent: anything at all inside the bound, and the turn is never cut after it,
                 # even when a long tool then runs past the bound in silence.
                 c, procs, sent, lines, rows = await silent_session()
@@ -3649,15 +3672,15 @@ def check_agent():
                 procs[0].feed({"type": "system", "subtype": "status"})
                 await asyncio.sleep(0.6)
                 assert procs[0].returncode is None and not lines and c.latest_turn in c.pending_turns, lines
-                # A harness that keeps when its agent last sent anything, as agy does for a thought, counts that.
-                c.harness.heard = 0.0
+                # Real turn activity (activity_heard, such as an agy thought) disarms the first-output watchdog.
+                c.harness.activity_heard = 0.0
                 await c.submit("Think it over.", source="spoken")  # It joins the running turn: no new watch.
                 procs[0].feed({"type": "result", "user_message_uuids": list(c.pending_turns), "result": "PASS",
                                "terminal_reason": "completed"})
                 await until(lambda: not c.pending_turns)
                 await c.submit("Think hard.", source="spoken")
                 await asyncio.sleep(0.1)
-                c.harness.heard = time.monotonic()
+                c.harness.activity_heard = time.monotonic()
                 await asyncio.sleep(0.5)
                 assert procs[0].returncode is None and not lines and c.latest_turn in c.pending_turns
                 procs[0].feed({"type": "result", "user_message_uuids": [c.latest_turn], "result": "PASS",
@@ -3889,16 +3912,41 @@ def check_agent():
                 STOP_CONFIRM_SECONDS = real_confirm
                 assert not notes and not c.cut_waiting and not c.busy_with(), (notes, c.busy_with())
                 print(f"rook: a stop reached the agent {cut_ms:.2f} ms after its transcript", file=sys.stderr)
-                # Review 40, point 6: a second stall within ten minutes gives way to the other agent, once.
-                c, procs, sent, lines, rows = await silent_session(marks=False)
-                c.agent_name = "antigravity"
+                # With no agent_fallbacks chosen, mid-session stalls speak the notice and never auto-switch agents.
+                c, procs, sent, lines, rows = await silent_session(
+                    marks=False, agent_name="antigravity", model="gemini-4-neon")
+                gemini_ask = stall_notice("antigravity", SimpleNamespace(model="gemini-4-neon"), owner_asked=True)
                 for words in ("First silent one.", "Second silent one."):
                     await c.submit(words, source="spoken")
                     await until(lambda: procs[-1].returncode == -9)
                     await until(lambda: not c.pending_turns)
                 stalls = [fields for event, fields in rows if event == "agent_fallback"]
-                assert stalls == [{"agent": "antigravity", "reason": "Claude Code stalled twice in ten minutes."}], rows
-                assert c.agent_name == "claude" and lines == [STALL_ASK, STALL_ASK]
+                assert stalls == [], rows
+                assert c.agent_name == "antigravity" and lines == [gemini_ask, gemini_ask], (c.agent_name, lines)
+                # With an opt-in backup in agent_fallbacks, the first mid-session stall switches to it immediately,
+                # speaks the switching notice, and hands over the stalled request once (even for marks_tools_first=False)
+                # with the approved handover note. A second stall on the backup does not loop.
+                old_read_settings = relay.read_settings
+                relay.read_settings = lambda: ({"agent_fallbacks": ["claude"]}, [])
+                try:
+                    c, procs, sent, lines, rows = await silent_session(
+                        marks=False, agent_name="antigravity", model="gemini-4-neon")
+                    notes[:] = []
+                    await c.submit("Turn on the living room TV.", source="spoken")
+                    await until(lambda: len(sent) == 2)
+                    gemini_switch = stall_notice(
+                        "antigravity", SimpleNamespace(model="gemini-4-neon"), switching_to="Claude Code")
+                    assert c.agent_name == "claude" and type(c.harness) is harness.Claude
+                    assert lines == [gemini_switch], lines
+                    assert STALL_BACKUP_NOTE in sent[1][2] and "Turn on the living room TV." in sent[1][2], sent[1][2]
+                    assert sent[1][1] in c.redone and not notes
+                    assert [f for ev, f in rows if ev == "agent_fallback"] == [
+                        {"agent": "antigravity", "reason": "Claude Code stalled after 0.3 seconds."}], rows
+                    # If the backup also stalls on that handed-over turn, it stops cleanly with no loop.
+                    await until(lambda: len(lines) == 2)
+                    assert lines[1] == claude_ask and len(sent) == 2 and not c.pending_turns, (lines, len(sent))
+                finally:
+                    relay.read_settings = old_read_settings
                 # Item 10: an owner's turn that fails with a transient provider error, with no tool mark, goes to the
                 # same agent once more. A second failure is said, and never given a third time.
                 c, procs, sent, lines, rows = await silent_session(bound=30)

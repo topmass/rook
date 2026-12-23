@@ -1543,6 +1543,10 @@ esac
             told = run_cli("set", "agent_fallbacks", "Codex, pi, codex")
             assert told.returncode == 0 and json.loads(settings_path.read_text())["agent_fallbacks"] == ["codex", "pi"], \
                 (told.stdout, told.stderr)
+            # Agents absent from PATH save cleanly and warn plainly (checked for both claude and non-claude harnesses).
+            missing = run_cli("set", "agent_fallbacks", "codex,claude", PATH="/nonexistent", HOME=str(base))
+            assert (missing.returncode == 0 and "Warning:" in missing.stdout
+                    and "codex:" in missing.stdout and "claude:" in missing.stdout), missing.stdout
             assert "nope is not an agent" in run_cli("set", "agent_fallbacks", "codex,nope").stderr
             assert run_cli("set", "agent_fallbacks", "none").returncode == 0
             assert json.loads(settings_path.read_text())["agent_fallbacks"] == []

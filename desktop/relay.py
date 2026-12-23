@@ -1480,8 +1480,19 @@ def settings_command(argv):
     if key == "context_trigger_tokens":  # Rook reads it after each turn. Nothing to apply now.
         utter(f"Saved context_trigger_tokens = {shown}. Rook reads it after each turn.{left_note}")
         return
-    if key == settings.AGENT_FALLBACKS:  # Rook reads it each time its agent cannot answer. Nothing to apply now.
-        utter(f"Saved agent_fallbacks = {shown}. Rook reads it each time its agent cannot answer.{left_note}")
+    if key == settings.AGENT_FALLBACKS:  # Rook reads it each time its agent stalls or cannot answer.
+        notes = []
+        if value:
+            import harness as _harness
+            for agent_name in value:
+                runner, why = _harness.pick({"agent": agent_name})
+                if not why and agent_name == "claude" and not _harness.plugin_loader.cli("claude"):
+                    why = "Claude Code is not installed or not on PATH."
+                problem = why or runner.signin_problem()
+                if problem:
+                    notes.append(f"{agent_name}: {problem}")
+        warn = (" Warning: " + " ".join(notes)) if notes else ""
+        utter(f"Saved agent_fallbacks = {shown}. Rook reads it on a 90-second stall or when its agent cannot answer.{warn}{left_note}")
         return
     if key == "orchestrator":  # Rook's prompt reads it at its next start, where the herdr plugin is on. Nothing to apply now.
         utter(f"Saved orchestrator = {shown}. Rook uses it from its next start.{left_note}")

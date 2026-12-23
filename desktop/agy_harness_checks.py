@@ -1603,5 +1603,23 @@ def check():
         except TimeoutError:
             timed_out = True
         assert timed_out and set(desk.runtime_dir().glob("rook-antigravity-compile-*")) == before_dirs
+    # Housekeeping ACP updates must not mark turn activity (activity_heard), while real thoughts, text, tools and asks do.
+    hk = Antigravity()
+    hk.calls = {7: ("prompt", "u1"), 8: ("session/set_config_option", None)}
+    for msg in (
+            {"method": "session/update", "params": {"update": {"sessionUpdate": "available_commands_update"}}},
+            {"method": "session/update", "params": {"update": {"sessionUpdate": "session_info_update"}}},
+            {"method": "session/update", "params": {"update": {"sessionUpdate": "user_message_chunk"}}},
+            {"method": "session/update", "params": {"update": {"sessionUpdate": "config_option_update"}}},
+            {"id": 8, "result": {}}):
+        assert not hk.is_turn_activity(msg), msg
+    for msg in (
+            {"method": "session/update", "params": {"update": {"sessionUpdate": "agent_thought_chunk"}}},
+            {"method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk"}}},
+            {"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call"}}},
+            {"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call_update"}}},
+            {"method": "session/request_permission", "id": 9, "params": {}},
+            {"id": 7, "result": {"stopReason": "end_turn"}}):
+        assert hk.is_turn_activity(msg), msg
     shutil.rmtree(home, ignore_errors=True)
     print("Antigravity converter and policy: all checks passed.")

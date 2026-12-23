@@ -526,7 +526,8 @@ class Harness(ABC):
     permission_mode = settings.PERMISSION_MODE  # The permission_mode setting, from pick(). See settings.PERMISSION_MODES.
     narrate_thoughts = False  # Opt-in: emit {"type": "thought", "text": ...} from live thought chunks.
     narrate_beats = False  # Opt-in: prompt allows brief spoken beats between later tool calls.
-    heard = 0  # Monotonic timestamp of the last message received from the agent.
+    heard = 0  # Monotonic timestamp of the last message received from the agent (used by setup_deadline).
+    activity_heard = 0  # Monotonic timestamp of the last real turn activity (never housekeeping frames).
     rook_prefix = False  # True when the agent lists Rook's skills as rook:<name>. Otherwise they go by bare name.
     rendered_skills = None  # Rook's skills folder as this agent reads it, set by command().
     # B2b. Rook sets keep_sessions when its runtime folder is in RAM: the agent then keeps its session there. resume is

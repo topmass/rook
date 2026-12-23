@@ -756,6 +756,7 @@ class Codex(Harness):
         self.counted_total = None
         self.context = 0
         self.began = self.heard = self.turn_began = time.monotonic()
+        self.activity_heard = 0.0
         self.first_words = None
         self.setup_uuid, self.setup_done, self.stages = uuid, False, {}
         self.setup_problem = None
@@ -843,6 +844,8 @@ class Codex(Harness):
                     break
                 waiting = None
                 self.heard = time.monotonic()
+                if self.is_turn_activity(message):
+                    self.activity_heard = self.heard
                 if not self.setup_done:
                     self.trace(message)
                 for converted in self.flush():
@@ -911,6 +914,7 @@ class Codex(Harness):
         self.streamed_items.clear()
         self.active_tools.clear()
         self.heard = self.turn_began = time.monotonic()
+        self.activity_heard = 0.0
         self.first_words = None
         if uuid == self.setup_uuid:
             self.stages.setdefault("setup sent", round(time.monotonic() - self.began, 1))
@@ -1028,6 +1032,22 @@ class Codex(Harness):
             if kind == "account/read" and not message.get("error"):
                 return {"instructions": await asyncio.to_thread(self.developer_instructions)}
         return {}
+
+    def is_turn_activity(self, message):
+        """Whether a Codex JSON-RPC message is real agent turn activity rather than housekeeping."""
+        method, rpc = message.get("method"), message.get("id")
+        if method and rpc is not None:  # Server approval or user-input request.
+            return True
+        if method:
+            if method.startswith("item/") or method in ("turn/completed", "thread/compacted"):
+                return True
+            if method == "error":
+                return not (message.get("params") or {}).get("willRetry")
+            return False
+        if rpc in self.calls:
+            kind = self.calls[rpc][0]
+            return kind in ("turn/start", "turn/steer") and bool(message.get("error"))
+        return False
 
     def handle(self, message, prepared=None):
         prepared = prepared or {}
@@ -2201,6 +2221,28 @@ def check():
             "id": "turn-q", "status": "failed", "error": {"message": "Limit.", "codexErrorInfo": info}}}})
             if m["type"] == "result"]
         assert done[0]["is_error"] and done[0].get("failure_kind") == kind, (info, done)
+
+    # Housekeeping JSON-RPC notifications and prompt acks must not mark turn activity (activity_heard).
+    hk = Codex()
+    hk.calls = {11: ("turn/start", "u1"), 12: ("turn/steer", ("u2", []))}
+    for msg in (
+            {"id": 11, "result": {"turn": {"id": "t1"}}},
+            {"id": 12, "result": {}},
+            {"method": "turn/started", "params": {"turn": {"id": "t1"}}},
+            {"method": "account/rateLimits/updated", "params": {}},
+            {"method": "mcpServer/startupStatus/updated", "params": {}},
+            {"method": "thread/tokenUsage/updated", "params": {}},
+            {"method": "error", "params": {"willRetry": True, "error": {"message": "503"}}}):
+        assert not hk.is_turn_activity(msg), msg
+    for msg in (
+            {"method": "item/agentMessage/delta", "params": {"delta": "hi"}},
+            {"method": "item/started", "params": {"item": {"type": "commandExecution"}}},
+            {"method": "turn/completed", "params": {"turn": {"id": "t1"}}},
+            {"method": "thread/compacted", "params": {}},
+            {"method": "item/commandExecution/requestApproval", "id": 20, "params": {}},
+            {"id": 11, "error": {"message": "refused"}},
+            {"method": "error", "params": {"willRetry": False, "error": {"message": "bad"}}}):
+        assert hk.is_turn_activity(msg), msg
 
     print("Codex harness: all checks passed.")
 

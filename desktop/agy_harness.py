@@ -829,6 +829,7 @@ class Antigravity(Harness):
         self.stale_until = 0  # Until then, late text and asks belong to a turn Rook cancelled.
         # How far the setup got, for one journal line: stage names and seconds, tool names, never the owner's words.
         self.began = self.heard = time.monotonic()
+        self.activity_heard = 0.0
         self.setup_uuid, self.setup_done, self.stages, self.setup_tools = uuid, False, {}, []
 
     def begin(self, process, session, uuid, text):
@@ -1101,9 +1102,11 @@ class Antigravity(Harness):
                     break
                 waiting = None
                 self.heard = time.monotonic()  # Rook's setup deadline waits while agy keeps sending.
-                self.retry_after, self.retry_after_fs = recv_ns, recv_fs
-                for converted in self.end_retry():
-                    yield converted
+                if self.is_turn_activity(message):
+                    self.activity_heard = self.heard
+                    self.retry_after, self.retry_after_fs = recv_ns, recv_fs
+                    for converted in self.end_retry():
+                        yield converted
                 if not self.setup_done:
                     self.trace(message)
                 for converted in self.flush():  # Before agy's next words, which may belong to the new request.
@@ -1128,6 +1131,19 @@ class Antigravity(Harness):
                 self.finish_launch()
             if self.process is process and not self.keep_on_stop:  # Not the files of a newer launch, or a kept session.
                 clear()
+
+    def is_turn_activity(self, message):
+        """Whether an ACP message is real agent turn activity rather than housekeeping."""
+        method, rpc = message.get("method"), message.get("id")
+        if method == "session/request_permission":
+            return True
+        if method == "session/update":
+            update = (message.get("params") or {}).get("update") or {}
+            return update.get("sessionUpdate") in (
+                "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "usage_update", "plan")
+        if not method and rpc in self.calls:
+            return self.calls[rpc][0] in ("prompt", "late", "abandoned")
+        return False
 
     def trace(self, message):
         """Note the first time each setup stage happened."""
