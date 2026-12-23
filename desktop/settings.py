@@ -48,9 +48,123 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 PERMISSION_MODES = ("inherit", "careful", "automatic", "full", "rook")
 PERMISSION_MODE = "full"
 AGENT_SETTINGS = ("agent", "agent_model", "agent_effort", "permission_mode")
+AGENT_MODEL_RULE = r"[a-z0-9][a-z0-9./-]*"
 # The agents Rook may take, in order, when its main agent cannot answer at all (D13): a quota refusal, a failed start,
 # a crash or a second stall. Empty, the default, keeps Claude Code as the only fallback.
 AGENT_FALLBACKS = "agent_fallbacks"
+FALLBACK_FIELDS = frozenset(("agent", "model", "effort"))
+
+
+def valid_agent_model(agent, model):
+    """Return whether model is a syntactically valid model id for agent."""
+    return (isinstance(agent, str) and agent in AGENTS and isinstance(model, str)
+            and bool(re.fullmatch(AGENT_MODEL_RULE, model)) and model.startswith(AGENTS[agent]))
+
+
+def parse_fallback_entry(entry):
+    """Parse one agent_fallbacks entry (string 'agent[:model][:effort]' or dict) into (normalized, error).
+    A bare agent normalizes to its name string; one with model or effort normalizes to a compact dict."""
+    if isinstance(entry, str):
+        raw = entry.strip()
+        if not raw:
+            return None, "Each backup entry must name an agent."
+        parts = [part.strip().lower() for part in raw.split(":")]
+        if len(parts) > 3:
+            return None, f"Each backup entry must be agent, agent:model, agent:effort, or agent:model:effort, not {raw}."
+        agent = parts[0]
+        if agent not in AGENTS:
+            return None, f"{agent} is not an agent Rook knows. Choose from {', '.join(AGENTS)}, or none."
+        model = effort = None
+        if len(parts) == 2:
+            second = parts[1]
+            if second in ("", "default"):
+                pass
+            elif second in EFFORTS:
+                effort = second
+            elif valid_agent_model(agent, second):
+                model = second
+            else:
+                prefix = f"model ids start with {AGENTS[agent]}" if AGENTS[agent] else "a model id"
+                return None, (f"{second} is not a model id for {agent} ({prefix}) or an effort "
+                              f"({', '.join(EFFORTS)}, default).")
+        elif len(parts) == 3:
+            raw_model, raw_effort = parts[1], parts[2]
+            if raw_model not in ("", "default"):
+                if not valid_agent_model(agent, raw_model):
+                    hint = f" Its model ids start with {AGENTS[agent]}." if AGENTS[agent] else ""
+                    return None, f"{raw_model} is not a model id for {agent}.{hint}"
+                model = raw_model
+            if raw_effort not in ("", "default"):
+                if raw_effort not in EFFORTS:
+                    return None, f"Effort for {agent} must be {', '.join(EFFORTS)}, or default. {raw_effort} is not one of them."
+                effort = raw_effort
+    elif isinstance(entry, dict):
+        if not set(entry) <= FALLBACK_FIELDS:
+            return None, f"Backup entry has unknown fields: {', '.join(sorted(set(entry) - FALLBACK_FIELDS))}."
+        agent = entry.get("agent")
+        if not isinstance(agent, str) or agent not in AGENTS:
+            return None, f"{agent!r} is not an agent Rook knows. Choose from {', '.join(AGENTS)}, or none."
+        model = entry.get("model")
+        if model is not None:
+            if not valid_agent_model(agent, model):
+                hint = f" Its model ids start with {AGENTS[agent]}." if AGENTS[agent] else ""
+                return None, f"{model!r} is not a model id for {agent}.{hint}"
+        effort = entry.get("effort")
+        if effort is not None:
+            if not isinstance(effort, str) or effort not in EFFORTS:
+                return None, f"Effort for {agent} must be {', '.join(EFFORTS)}. {effort!r} is not one of them."
+    else:
+        return None, "Each backup entry must be an agent name or an object with agent, model, and effort."
+    if not model and not effort:
+        return agent, None
+    out = {"agent": agent}
+    if model:
+        out["model"] = model
+    if effort:
+        out["effort"] = effort
+    return out, None
+
+
+def fallback_spec(entry):
+    """Return (agent, model, effort) for one normalized agent_fallbacks entry."""
+    if isinstance(entry, dict):
+        return entry["agent"], entry.get("model"), entry.get("effort")
+    return entry, None, None
+
+
+def format_fallback(entry):
+    """Format one agent_fallbacks entry as agent[:model][:effort]."""
+    agent, model, effort = fallback_spec(entry)
+    if model and effort:
+        return f"{agent}:{model}:{effort}"
+    if model:
+        return f"{agent}:{model}"
+    if effort:
+        return f"{agent}:{effort}"
+    return agent
+
+
+def format_fallbacks(entries):
+    """Format an agent_fallbacks list as a comma list, or 'none' when empty."""
+    if not entries:
+        return "none"
+    return ", ".join(format_fallback(entry) for entry in entries)
+
+
+def valid_agent_fallbacks(value):
+    """Validate and deduplicate (by agent name, first wins) an agent_fallbacks list, or return None if invalid."""
+    if not isinstance(value, list):
+        return None
+    out, seen = [], set()
+    for item in value:
+        parsed, error = parse_fallback_entry(item)
+        if error:
+            return None
+        agent = fallback_spec(parsed)[0]
+        if agent not in seen:
+            seen.add(agent)
+            out.append(parsed)
+    return out
 # The person Rook works for, by the name Rook calls them, and the pronouns Rook uses for them. Both take effect at
 # Rook's next start. Without a name, Rook says PERSON.
 OWNER_NAME_RULE = r"[^\W\d_][\w .'-]{0,39}"
@@ -392,8 +506,10 @@ def valid(data):
             found[key] = value
         elif key in ("owner_name", "assistant_name") and isinstance(value, str) and re.fullmatch(OWNER_NAME_RULE, value.strip()):
             found[key] = value.strip()
-        elif key == AGENT_FALLBACKS and isinstance(value, list) and all(isinstance(name, str) and name in AGENTS for name in value):
-            found[key] = list(dict.fromkeys(value))
+        elif key == AGENT_FALLBACKS:
+            fallbacks = valid_agent_fallbacks(value)
+            if fallbacks is not None:
+                found[key] = fallbacks
         elif key in ("talk_keys", "side_keys") and isinstance(value, list) and all(isinstance(k, str) for k in value):
             keys = [talk_key_name(k) for k in value]
             if None not in keys:
@@ -405,8 +521,9 @@ def valid(data):
             found[key] = value
         elif key == "projects_folder" and isinstance(value, str) and os.path.isabs(value) and "\n" not in value:
             found[key] = os.path.normpath(value)
-        elif (key == "agent_model" and isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9./-]*", value)
-              and value.startswith(AGENTS.get(str(data.get("agent")), AGENTS["claude"]))):
+        elif key == "agent_model" and valid_agent_model(
+                data.get("agent") if isinstance(data.get("agent"), str) and data.get("agent") in AGENTS else "claude",
+                value):
             found[key] = value  # A model of the chosen agent only.
         elif key == "medium_voice_url" and isinstance(value, str):
             url = valid_medium_voice_url(value)

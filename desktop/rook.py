@@ -5203,13 +5203,25 @@ class Companion:
             except ProcessLookupError:
                 pass
 
-    def fallback_names(self, *, implicit_claude=True):
-        """D13: the agents this start may still fall back to, in order: the owner's agent_fallbacks, and on setup or
-        crash fallbacks Claude Code last. Mid-session stalls pass implicit_claude=False so only user-chosen backups run."""
+    def fallback_choices(self, *, implicit_claude=True):
+        """D13: the (agent, model, effort) backups this start may still fall back to, in order: the owner's
+        agent_fallbacks, and on setup or crash fallbacks Claude Code (with its defaults) last. Mid-session stalls pass
+        implicit_claude=False so only user-chosen backups run."""
         listed = relay.read_settings()[0].get(relay.settings.AGENT_FALLBACKS) or []
         tried = self.tried_agents | {getattr(self, "agent_name", "claude")}
-        pool = [*listed, "claude"] if implicit_claude else list(listed)
-        return [name for name in dict.fromkeys(pool) if name not in tried]
+        pool = [relay.settings.fallback_spec(entry) for entry in listed]
+        if implicit_claude:
+            pool.append(("claude", None, None))
+        out, seen = [], set()
+        for name, model, effort in pool:
+            if name not in tried and name not in seen:
+                seen.add(name)
+                out.append((name, model, effort))
+        return out
+
+    def fallback_names(self, *, implicit_claude=True):
+        """D13: the agent names this start may still fall back to, in order."""
+        return [name for name, _, _ in self.fallback_choices(implicit_claude=implicit_claude)]
 
     def pick_agent(self, name, model=None, effort=None):
         """(harness, problem) for the agent name, with this start's permission mode, as harness.pick gives them."""
@@ -5224,18 +5236,19 @@ class Companion:
         self.harness.narrate_beats = self.beats_started
 
     def fall_back(self, problem, *, implicit_claude=True, tell_inbox=True):
-        """D13: the agent cannot answer at all, so run on the next agent of fallback_names, with its defaults, for the
-        rest of this start, and tell Rook why once. The setting stays, so the next start tries the chosen agent again.
-        Return whether another agent was taken. During a live switch, the switch decides instead."""
+        """D13: the agent cannot answer at all, so run on the next agent of fallback_choices, with its chosen model and
+        effort (or defaults when unset), for the rest of this start, and tell Rook why once. The setting stays, so the
+        next start tries the chosen agent again. Return whether another agent was taken. During a live switch, the
+        switch decides instead."""
         if self.switching:
             self.switch_problem = problem
             return False
-        candidates = self.fallback_names(implicit_claude=implicit_claude)
+        candidates = self.fallback_choices(implicit_claude=implicit_claude)
         if not candidates:
             return False
         skipped = []
-        for name in candidates:
-            runner, why = self.pick_agent(name)
+        for name, model, effort in candidates:
+            runner, why = self.pick_agent(name, model, effort)
             if not why:
                 break
             skipped.append((name, why))
@@ -5417,11 +5430,12 @@ class Companion:
                 return
             if not name:
                 self.tried_agents = self.tried_agents | {old[1]}
-            for wanted in [name] if name else self.fallback_names():
+            candidates = ([(name, choice.get("agent_model"), choice.get("agent_effort"))]
+                          if name else self.fallback_choices())
+            for wanted, wanted_model, wanted_effort in candidates:
                 if self.exit.is_set():
                     return
-                runner, problem = self.pick_agent(wanted, *(
-                    (choice.get("agent_model"), choice.get("agent_effort")) if name else ()))
+                runner, problem = self.pick_agent(wanted, wanted_model, wanted_effort)
                 if not problem:
                     self.use_agent(wanted, runner)
                     problem = await self.start_switched()

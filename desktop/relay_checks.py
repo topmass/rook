@@ -1550,6 +1550,34 @@ esac
             assert "nope is not an agent" in run_cli("set", "agent_fallbacks", "codex,nope").stderr
             assert run_cli("set", "agent_fallbacks", "none").returncode == 0
             assert json.loads(settings_path.read_text())["agent_fallbacks"] == []
+            # Backup entries can carry a model and/or effort, validated per agent and shown cleanly by get/set.
+            rich = run_cli("set", "agent_fallbacks", "Claude:claude-opus-5-5:HIGH, codex:gpt-6.2-sol, pi:high, claude")
+            assert rich.returncode == 0, (rich.stdout, rich.stderr)
+            assert json.loads(settings_path.read_text())["agent_fallbacks"] == [
+                {"agent": "claude", "model": "claude-opus-5-5", "effort": "high"},
+                {"agent": "codex", "model": "gpt-6.2-sol"},
+                {"agent": "pi", "effort": "high"},
+            ], json.loads(settings_path.read_text())["agent_fallbacks"]
+            assert "claude:claude-opus-5-5:high, codex:gpt-6.2-sol, pi:high" in rich.stdout, rich.stdout
+            got_fb = run_cli("get", "agent_fallbacks")
+            assert got_fb.returncode == 0 and "agent_fallbacks: claude:claude-opus-5-5:high, codex:gpt-6.2-sol, pi:high" in got_fb.stdout, got_fb.stdout
+            assert run_cli("set", "agent_fallbacks", "claude::high").returncode == 0
+            assert json.loads(settings_path.read_text())["agent_fallbacks"] == [{"agent": "claude", "effort": "high"}]
+            assert run_cli("set", "agent_fallbacks", "claude:default:default").returncode == 0
+            assert json.loads(settings_path.read_text())["agent_fallbacks"] == ["claude"]
+            assert run_cli("set", "agent_fallbacks", "previous").returncode == 0
+            assert json.loads(settings_path.read_text())["agent_fallbacks"] == [{"agent": "claude", "effort": "high"}]
+            assert "not a model id for claude" in run_cli("set", "agent_fallbacks", "claude:gpt-6.2-sol:high").stderr
+            assert "Effort for claude must be" in run_cli("set", "agent_fallbacks", "claude:claude-opus-5-5:huge").stderr
+            assert "not a model id for codex" in run_cli("set", "agent_fallbacks", "codex:nope").stderr
+            assert "agent:model:effort" in run_cli("set", "agent_fallbacks", "claude:a:b:c").stderr
+            assert run_cli("set", "agent_fallbacks", "none").returncode == 0
+            assert valid({"agent_fallbacks": [{"agent": "claude", "model": "claude-opus-5-5", "effort": "high"},
+                                              {"agent": "codex"}]}) == {
+                "agent_fallbacks": [{"agent": "claude", "model": "claude-opus-5-5", "effort": "high"}, "codex"]}
+            assert valid({"agent_fallbacks": [{"agent": "claude", "model": "gpt-6.2-sol"}]}) == {}
+            assert valid({"agent_fallbacks": [{"agent": "claude", "effort": "huge"}]}) == {}
+            assert valid({"agent_fallbacks": [{"agent": "claude", "extra": 1}]}) == {}
             assert valid({"agent_fallbacks": ["pi", "gpt"]}) == {} and valid({"agent_fallbacks": "pi"}) == {}
             assert "Usage: relay.py agent use" in run_cli("agent", "use").stderr
             assert "nope is not an agent" in run_cli("agent", "use", "nope").stderr

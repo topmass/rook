@@ -698,6 +698,10 @@ def settings_command(argv):
         )
         # The thread watcher reads this one from the file at each look, so the file is what is in force.
         values["thread_milestones"] = dict(zip(("value", "source"), settings.thread_milestones_in_force(saved_file)))
+        values[settings.AGENT_FALLBACKS] = {
+            "value": saved_file.get(settings.AGENT_FALLBACKS, []),
+            "source": "settings file" if settings.AGENT_FALLBACKS in saved_file else "default: Claude Code alone",
+        }
         values["talk_sound"] = dict(zip(("value", "source"), settings.talk_sound_in_force(saved_file)))  # Read at each press.
         for kind in ("start", "end"):
             values[f"talk_{kind}_sound"] = dict(zip(("value", "source"), settings.talk_cue_in_force(saved_file, kind)))
@@ -752,6 +756,8 @@ def settings_command(argv):
             if key == "quick_key" and value["value"]:
                 armed = settings.chord_words(value.get("armed") or "off")
                 utter(f"quick_key: {settings.chord_words(value['value'])} ({value['source']}). Armed: {armed}.")
+            elif key == settings.AGENT_FALLBACKS:
+                utter(f"{key}: {settings.format_fallbacks(value['value'])} ({value['source']})")
             elif key in POINT_SETTINGS:
                 label, _, hint = POINT_SETTINGS[key]
                 if value["value"] is None:
@@ -1308,6 +1314,7 @@ def settings_command(argv):
                       "companion_screen": companion_screen_in_force(saved)[0],
                       "companion_home": companion_home_in_force(saved)[0],
                       "recording_minutes": recording_minutes_in_force(saved)[0]})
+    in_force[settings.AGENT_FALLBACKS] = saved.get(settings.AGENT_FALLBACKS, [])
     from_previous = value.lower() == "previous"
     if from_previous:
         if key not in previous:
@@ -1329,11 +1336,18 @@ def settings_command(argv):
         if not os.path.isdir(value):
             leave(f"{value} is not a folder on this machine.")
     elif key == settings.AGENT_FALLBACKS:
-        if not from_previous:  # A comma list of agent names in order, or none for Claude Code alone.
-            value = [] if value.lower() == "none" else [name.strip().lower() for name in value.split(",") if name.strip()]
-            if bad := next((name for name in value if name not in AGENTS), None):
-                leave(f"{bad} is not an agent Rook knows. Choose from {', '.join(AGENTS)}, or none.")
-            value = list(dict.fromkeys(value))
+        if not from_previous:  # A comma list of agent[:model][:effort] entries in order, or none for no mid-session backup.
+            raw_items = [] if value.lower() == "none" else [part.strip() for part in value.split(",") if part.strip()]
+            parsed, seen = [], set()
+            for item in raw_items:
+                entry, error = settings.parse_fallback_entry(item)
+                if error:
+                    leave(error)
+                agent_name = settings.fallback_spec(entry)[0]
+                if agent_name not in seen:
+                    seen.add(agent_name)
+                    parsed.append(entry)
+            value = parsed
     elif key in ("talk_keys", "side_keys"):
         if not from_previous:  # A comma list of key names, or none for no talk key. +Key adds keys, -Key drops them.
             change, value = (value[0], value[1:]) if value[:1] in ("+", "-") else ("", value)
@@ -1464,6 +1478,7 @@ def settings_command(argv):
             leave(f"{label.capitalize()} takes a whole number from 1 to 100, not {value}.")
         value = points_to_engine(key, int(value))
     shown = (f"{engine_to_points(key, value)} of 100" if key in POINT_SETTINGS else
+             settings.format_fallbacks(value) if key == settings.AGENT_FALLBACKS else
              ", ".join(value) or "none" if isinstance(value, list) else value)
     old = None
     old_mode = 0o600
@@ -1484,8 +1499,9 @@ def settings_command(argv):
         notes = []
         if value:
             import harness as _harness
-            for agent_name in value:
-                runner, why = _harness.pick({"agent": agent_name})
+            for entry in value:
+                agent_name, model, effort = settings.fallback_spec(entry)
+                runner, why = _harness.pick({"agent": agent_name, "agent_model": model, "agent_effort": effort})
                 if not why and agent_name == "claude" and not _harness.plugin_loader.cli("claude"):
                     why = "Claude Code is not installed or not on PATH."
                 problem = why or runner.signin_problem()

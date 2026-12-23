@@ -3927,7 +3927,8 @@ def check_agent():
                 # speaks the switching notice, and hands over the stalled request once (even for marks_tools_first=False)
                 # with the approved handover note. A second stall on the backup does not loop.
                 old_read_settings = relay.read_settings
-                relay.read_settings = lambda: ({"agent_fallbacks": ["claude"]}, [])
+                relay.read_settings = lambda: (
+                    {"agent_fallbacks": [{"agent": "claude", "model": "claude-opus-5-5", "effort": "high"}]}, [])
                 try:
                     c, procs, sent, lines, rows = await silent_session(
                         marks=False, agent_name="antigravity", model="gemini-4-neon")
@@ -3937,6 +3938,8 @@ def check_agent():
                     gemini_switch = stall_notice(
                         "antigravity", SimpleNamespace(model="gemini-4-neon"), switching_to="Claude Code")
                     assert c.agent_name == "claude" and type(c.harness) is harness.Claude
+                    assert (c.harness.model, c.harness.effort) == ("claude-opus-5-5", "high"), (
+                        c.harness.model, c.harness.effort)
                     assert lines == [gemini_switch], lines
                     assert STALL_BACKUP_NOTE in sent[1][2] and "Turn on the living room TV." in sent[1][2], sent[1][2]
                     assert sent[1][1] in c.redone and not notes
@@ -5303,13 +5306,25 @@ def check_agent():
             assert relay.read_settings()[0]["agent"] == "codex" and c.health["pi"]["last_error"] == (
                 "Pi could not answer: no key."), c.health
             assert notes[-1][1].endswith("What each agent said: pi: Pi could not answer: no key."), notes
-            # D13 after a quota refusal: pi fails its start, so Claude Code takes over. The setting stays.
+            # D13 after a quota refusal: pi fails its start, so Claude Code takes over with its configured backup
+            # model and effort when listed, or its defaults when unlisted. The main agent setting stays.
+            relay.CONFIG.write_text(json.dumps({
+                "agent_fallbacks": ["pi", {"agent": "claude", "model": "claude-opus-5-5", "effort": "high"}],
+                "agent": "codex", "agent_effort": "high",
+            }))
             assert c.cannot_answer("Stand-in hit its usage limit.")
             await asyncio.wait_for(c.switch_task, 3)
             assert c.agent_name == "claude" and launched[-2:] == ["pi", "claude"] and c.fallback.startswith("Stand-in")
+            assert (c.harness.model, c.harness.effort) == ("claude-opus-5-5", "high"), (
+                c.harness.model, c.harness.effort)
             assert c.tried_agents == {"codex", "pi"} and relay.read_settings()[0]["agent"] == "codex"
             assert notes[-1][1].startswith("Stand-in hit its usage limit. You run on Claude Code now"), notes
             assert not c.cannot_answer("Claude Code hit its usage limit.") and not c.switching  # None is left.
+            # Bare backup entry keeps the agent's built-in defaults.
+            relay.CONFIG.write_text(json.dumps({"agent_fallbacks": ["claude"], "agent": "codex"}))
+            c_def = companion("codex", Standin())
+            assert c_def.fall_back("Codex hit its usage limit.")
+            assert (c_def.harness.model, c_def.harness.effort) == (harness.Claude.model, harness.Claude.effort)
         asyncio.run(switching())
 
         # One retry: only an owner's request from the desk, with no tool mark on a harness that marks tools first.
