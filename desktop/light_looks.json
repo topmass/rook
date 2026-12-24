@@ -1,0 +1,11 @@
+{
+  "default": "ink_gold",
+  "looks": {
+    "dust": "Deep gold dust with a few blue flecks.",
+    "gold": "Deep gold dust, every grain gold.",
+    "black": "Black and near-black grains, like graphite.",
+    "umber": "Warm brown ink grains.",
+    "ink_gold": "Black grains with a few gold ones among them.",
+    "grains": "The first light look: round gold grains on a thin brown rim."
+  }
+}

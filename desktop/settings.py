@@ -3,7 +3,6 @@
 Shared by desktop/rook.py and desktop/relay.py so the daemon does not depend on CLI code for
 settings logic.
 """
-import ast
 import difflib
 import ipaddress
 import json
@@ -349,8 +348,7 @@ KNOWN_SETTINGS_KEYS = frozenset((*SETTINGS, *CONFIG_SETTINGS, "previous"))
 DISPLAY_SETTINGS = tuple(POINT_SETTINGS[k][0] if k in POINT_SETTINGS else k for k in SETTINGS)
 # The fonts the overlay can show Rook's text in. The overlay owns the file. The first entry is the default.
 FONTS = Path(__file__).resolve().with_name("fonts.json")
-# The light theme's dust looks live in the overlay's LIGHT_LOOKS, and its LIGHT_LOOK is the default.
-OVERLAY = Path(__file__).resolve().with_name("overlay.py")
+LIGHT_LOOKS = Path(__file__).resolve().with_name("light_looks.json")
 DATA = desk.LazyPath(desk.data_dir)
 
 # Process cache for light_dusts(), keyed by (path, mtime_ns).
@@ -777,33 +775,22 @@ def font_in_force(saved):
 
 
 def light_dusts():
-    """Return (looks, default): the overlay's LIGHT_LOOKS, each with a name and a description, and its LIGHT_LOOK.
-    It reads overlay.py's source and never imports it, since the import loads GTK. A missing file gives none."""
+    """Return the overlay's light dust names, descriptions and default without loading GTK."""
     global _LIGHT_DUSTS_CACHE
     try:
-        cache_key = (OVERLAY, OVERLAY.stat().st_mtime_ns)
+        cache_key = (LIGHT_LOOKS, LIGHT_LOOKS.stat().st_mtime_ns)
     except OSError:
         return [], None
     if _LIGHT_DUSTS_CACHE is not None and _LIGHT_DUSTS_CACHE[0] == cache_key:
         looks, default = _LIGHT_DUSTS_CACHE[1]
         return [dict(look) for look in looks], default
     try:
-        tree = ast.parse(OVERLAY.read_text())
-    except (OSError, SyntaxError, ValueError):
+        with LIGHT_LOOKS.open() as source:
+            data = json.load(source)
+        looks = [{"name": name, "description": text} for name, text in data["looks"].items()]
+        default = data["default"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return [], None
-    looks, default = [], None
-    for node in tree.body:
-        if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
-            continue
-        if node.targets[0].id == "LIGHT_LOOKS" and isinstance(node.value, ast.Dict):
-            for key, look in zip(node.value.keys, node.value.values):
-                if isinstance(key, ast.Constant) and isinstance(key.value, str):
-                    fields = dict(zip(look.keys, look.values)) if isinstance(look, ast.Dict) else {}
-                    text = next((v.value for k, v in fields.items() if isinstance(k, ast.Constant)
-                                 and k.value == "description" and isinstance(v, ast.Constant)), None)
-                    looks.append({"name": key.value, "description": text})
-        elif node.targets[0].id == "LIGHT_LOOK" and isinstance(node.value, ast.Constant):
-            default = node.value.value
     _LIGHT_DUSTS_CACHE = (cache_key, (looks, default))
     return [dict(look) for look in looks], default
 

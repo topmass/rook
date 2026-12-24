@@ -376,43 +376,38 @@ def _deepen(rgb):
     return colorsys.hls_to_rgb(h, lightness * LIGHT_DEPTH, s)
 
 
-LIGHT_LOOKS = {
-    "dust": {"description": "Deep gold dust with a few blue flecks.",
-             "tones": [_deepen(tone) for tone in DUST_TONES], "blue": _deepen(DUST_BLUE), "ember": EMBER,
+_LIGHT_PALETTES = {
+    "dust": {"tones": [_deepen(tone) for tone in DUST_TONES], "blue": _deepen(DUST_BLUE), "ember": EMBER,
              "spark": PALE_GOLD,
              "spark_alpha": 0.12, "operator": cairo.OPERATOR_OVER, "alpha_floor": 0.85, "alpha_gain": 0.15,
              "size": 1.0, "round": False, "rim": None, "twins": ((1.1, 0.7),)},
     # The dust with no cool grains: the few that the dark theme draws blue are a deep pale gold here.
-    "gold": {"description": "Deep gold dust, every grain gold.",
-             "tones": [_deepen(tone) for tone in DUST_TONES], "blue": _deepen(PALE_GOLD), "ember": EMBER,
+    "gold": {"tones": [_deepen(tone) for tone in DUST_TONES], "blue": _deepen(PALE_GOLD), "ember": EMBER,
              "spark": PALE_GOLD, "spark_alpha": 0.12, "operator": cairo.OPERATOR_OVER, "alpha_floor": 0.85,
              "alpha_gain": 0.15, "size": 1.0, "round": False, "rim": None, "twins": ((1.1, 0.7),)},
     # The same grain in ink, pure black or warm umber, lighter and darker grains mixed so they do not read as print.
-    "black": {"description": "Black and near-black grains, like graphite.",
-              "tones": [(0.0, 0.0, 0.0), (0.12, 0.12, 0.12), (0.06, 0.06, 0.06)], "blue": (0.12, 0.12, 0.12),
+    "black": {"tones": [(0.0, 0.0, 0.0), (0.12, 0.12, 0.12), (0.06, 0.06, 0.06)], "blue": (0.12, 0.12, 0.12),
               "ember": EMBER, "spark": PALE_GOLD, "spark_alpha": 0.0, "operator": cairo.OPERATOR_OVER,
               "alpha_floor": 0.5, "alpha_gain": 0.5, "size": 1.0, "round": False, "rim": None, "twins": ((1.1, 0.7),)},
-    "umber": {"description": "Warm brown ink grains.",
-              "tones": [(0.16, 0.12, 0.09), (0.26, 0.20, 0.14), (0.10, 0.08, 0.06)], "blue": (0.26, 0.20, 0.14),
+    "umber": {"tones": [(0.16, 0.12, 0.09), (0.26, 0.20, 0.14), (0.10, 0.08, 0.06)], "blue": (0.26, 0.20, 0.14),
               "ember": EMBER, "spark": PALE_GOLD, "spark_alpha": 0.0, "operator": cairo.OPERATOR_OVER,
               "alpha_floor": 0.5, "alpha_gain": 0.5, "size": 1.0, "round": False, "rim": None, "twins": ((1.1, 0.7),)},
     # Black ink with Rook's gold as an accent: the few grains that the dark theme draws blue are gold here.
-    "ink_gold": {"description": "Black grains with a few gold ones among them.",
-                 "tones": [(0.0, 0.0, 0.0), (0.12, 0.12, 0.12), (0.06, 0.06, 0.06)], "blue": _deepen(AMBER),
+    "ink_gold": {"tones": [(0.0, 0.0, 0.0), (0.12, 0.12, 0.12), (0.06, 0.06, 0.06)], "blue": _deepen(AMBER),
                  "ember": EMBER, "spark": PALE_GOLD, "spark_alpha": 0.0, "operator": cairo.OPERATOR_OVER,
                  "alpha_floor": 0.5, "alpha_gain": 0.5, "size": 1.0, "round": False, "rim": None,
                  "twins": ((1.1, 0.7),)},
-    "grains": {"description": "The first light look: round gold grains on a thin brown rim.",
-               "tones": [(0.86, 0.58, 0.10), (0.94, 0.70, 0.20), (0.80, 0.52, 0.08)], "blue": (0.24, 0.55, 0.95),
+    "grains": {"tones": [(0.86, 0.58, 0.10), (0.94, 0.70, 0.20), (0.80, 0.52, 0.08)], "blue": (0.24, 0.55, 0.95),
                "ember": (0.80, 0.18, 0.08), "spark": PALE_GOLD, "spark_alpha": 0.3,
                "operator": cairo.OPERATOR_OVER, "alpha_floor": 0.65, "alpha_gain": 0.35, "size": 1.2,
                "round": True, "rim": ((0.34, 0.20, 0.05), 0.5, 0.45)},
 }
 # "dust" draws the share of grains that the dark theme makes blue in a deepened blue, which reads as teal flecks on a
 # light page; "gold" makes them gold. "black" and "ink_gold" are the dust in black ink, the second with gold accents.
-# Rook sends {"light_dust": name} on stdin to switch the look live; relay.py reads these names and descriptions from
-# this file without importing it, so each entry keeps a plain "description" string. The light_dust setting picks one.
-LIGHT_LOOK = "ink_gold"
+# Rook sends {"light_dust": name} on stdin to switch the look live.
+_light_looks, LIGHT_LOOK = settings.light_dusts()
+LIGHT_LOOKS = {look["name"]: {"description": look["description"], **_LIGHT_PALETTES[look["name"]]}
+               for look in _light_looks}
 THEMES = {
     "dark": {"tones": DUST_TONES, "blue": DUST_BLUE, "ember": EMBER, "spark": PALE_GOLD, "spark_alpha": 0.12,
              "operator": cairo.OPERATOR_ADD, "alpha_floor": 0.0, "alpha_gain": 1.0, "size": 1.0,

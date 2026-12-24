@@ -52,6 +52,7 @@ FILES = (
     (("memory/*",), "nothing", "Rook does not read its copy of the shared memory system; relay.py memory "
                                "install-shared installs it"),
     (("phone/*",), "nothing", "the phone server reads each app file from disk when a phone asks for it"),
+    (("desktop/light_looks.json",), "reload overlay", "the overlay loads the light dust looks at startup"),
     (("themes/*",), ("desktop/pack_player.py", "desktop/devs_pack.py"), "the modules that load theme packs keep them"),
     # Each turn Rook compares the files that a turn note can replace with its agent's start, renders its skill copies
     # again, and tells its agent what changed. The prompt's fixed parts, plugin activation and the tools stay restarts.

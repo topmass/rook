@@ -3105,8 +3105,8 @@ def check():
     import shutil
     import tempfile
     import threading
-    global OVERLAY, _LIGHT_DUSTS_CACHE, INBOX
-    real_overlay, real_cache, real_parse = settings.OVERLAY, settings._LIGHT_DUSTS_CACHE, ast.parse
+    global _LIGHT_DUSTS_CACHE, INBOX
+    real_looks, real_cache, real_parse = settings.LIGHT_LOOKS, settings._LIGHT_DUSTS_CACHE, json.load
     # A check never reaches the caller's running Rook or its files. Every child gets scratch XDG folders, and
     # the caller's runtime folder is swapped for a trap socket that counts each connection.
     iso = Path(tempfile.mkdtemp(prefix="rook-check-"))
@@ -3142,9 +3142,9 @@ def check():
 
     def fresh():
         """In a forked relay.py call, undo this check's patches, as a fresh interpreter never has them."""
-        global INBOX, OVERLAY
-        INBOX, ast.parse = real_inbox, real_parse
-        OVERLAY = settings.OVERLAY = real_overlay
+        global INBOX
+        INBOX, json.load = real_inbox, real_parse
+        settings.LIGHT_LOOKS = real_looks
 
     def run_cli(state_dir, args, stdin_text="", path_prefix=None, cfg_dir=None):
         env = {k: v for k, v in os.environ.items() if k != "T3CODE_THREAD_ID"}
@@ -3197,10 +3197,10 @@ def check():
             assert online["machines"]["other"]["t3_label"] == "other-label"
             assert bridge.list_projects.call_args.kwargs == {"environment_id": "e1"}
             assert online["aliases"] == saved["aliases"]
-        # Confirm the real overlay still parses and caches identically.
+        # Confirm the installed light looks parse and cache identically.
         first = light_dusts()
         assert first[0] and first[1], first
-        ast.parse = counting_parse
+        json.load = counting_parse
         assert light_dusts() == first and not parses
 
         # relay.py surface acts on the owner's device: a T3 thread, or a program that is not Rook's agent, is refused
@@ -3216,14 +3216,14 @@ def check():
                 assert done.returncode == 1 and answer["ok"] is False and want in answer["error"], (caller, args, done)
             assert len(trap_hits) == hits, "a surface call reached the caller's Rook"
         with tempfile.TemporaryDirectory() as folder:
-            sample = Path(folder) / "overlay.py"
-            sample.write_text('LIGHT_LOOK = "ash"\nLIGHT_LOOKS = {"ash": {"description": "Soft ash"}}\n')
-            OVERLAY = settings.OVERLAY = sample
+            sample = Path(folder) / "light_looks.json"
+            sample.write_text('{"default": "ash", "looks": {"ash": "Soft ash"}}')
+            settings.LIGHT_LOOKS = sample
             got = light_dusts()
             assert got == ([{"name": "ash", "description": "Soft ash"}], "ash") and len(parses) == 1
             got[0][0]["name"] = "mutated"  # Callers must not corrupt the cached list.
             assert light_dusts() == ([{"name": "ash", "description": "Soft ash"}], "ash") and len(parses) == 1
-            sample.write_text('LIGHT_LOOK = "ink"\nLIGHT_LOOKS = {"ink": {"description": "Dark ink"}}\n')
+            sample.write_text('{"default": "ink", "looks": {"ink": "Dark ink"}}')
             os.utime(sample, ns=(sample.stat().st_atime_ns, sample.stat().st_mtime_ns + 10_000_000))
             assert light_dusts() == ([{"name": "ink", "description": "Dark ink"}], "ink") and len(parses) == 2
             sample.unlink()
@@ -3966,8 +3966,8 @@ def check():
             else:
                 os.environ[k] = v
         shutil.rmtree(iso, ignore_errors=True)
-        ast.parse = real_parse
-        OVERLAY = settings.OVERLAY = real_overlay
+        json.load = real_parse
+        settings.LIGHT_LOOKS = real_looks
         _LIGHT_DUSTS_CACHE = settings._LIGHT_DUSTS_CACHE = real_cache
     check_deploy()
     print("Relay cache and handoff: all checks passed. relay-settings runs check_settings() on its own.")
