@@ -741,7 +741,7 @@ def settings_command(argv):
                 values["realtime_reasoning_budget"] = {"value": 512, "source": "default"}
         for rt_key, rt_default in (("realtime_front", "off"), ("realtime_front_url", None),
                                    ("realtime_front_model", None), ("realtime_audio_input", "on"),
-                                   ("realtime_t3_mode", "full"),
+                                   ("realtime_t3_mode", "single_thread"),
                                    ("realtime_vision_url", None), ("realtime_compact_tokens", 150000),
                                    ("realtime_first_token_timeout", 8.0)):
             if rt_key not in values:

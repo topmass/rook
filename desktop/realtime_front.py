@@ -40,7 +40,7 @@ DEFAULT_URL = "http://127.0.0.1:8089/v1"
 DEFAULT_MODEL = "realtime1-mini-thinker"
 DEFAULT_REASONING_BUDGET = 512
 T3_MODES = ("single_thread", "full")
-DEFAULT_T3_MODE = "full"
+DEFAULT_T3_MODE = "single_thread"
 SINGLE_THREAD_OMITTED_TOOLS = frozenset({"launch_t3_thread"})
 DEFAULT_COMPACT_TOKENS = 150000
 BUDGET_DONE_MARKER = "Enough thinking."
@@ -2740,10 +2740,10 @@ async def _check():
         assert not config_from_env_and_settings(saved={"realtime_front": "true"})["enabled"]
         assert config_from_env_and_settings(saved={"realtime_front": "on"})["enabled"]
         assert (config["max_tokens"], config["compact_tokens"], config["first_token_timeout"],
-                config["reasoning_budget"], config["t3_mode"]) == (4096, DEFAULT_COMPACT_TOKENS, 8.0, 512, "full")
+                config["reasoning_budget"], config["t3_mode"]) == (4096, DEFAULT_COMPACT_TOKENS, 8.0, 512, "single_thread")
         assert config["enabled"] is False and config["audio_input"] is True
         assert config_from_env_and_settings(saved={"realtime_audio_input": "off"})["audio_input"] is False
-        assert config_from_env_and_settings(saved={"realtime_t3_mode": "single_thread"})["t3_mode"] == "single_thread"
+        assert config_from_env_and_settings(saved={"realtime_t3_mode": "full"})["t3_mode"] == "full"
         assert settings.valid({"realtime_t3_mode": "single_thread"}) == {"realtime_t3_mode": "single_thread"}
         assert settings.valid({"realtime_t3_mode": "full"}) == {"realtime_t3_mode": "full"}
         assert not settings.valid({"realtime_t3_mode": "turbo"})
@@ -2761,10 +2761,10 @@ async def _check():
         for value in (True, -2, 32, 4097, float("inf"), float("nan")):
             assert not settings.valid({"realtime_reasoning_budget": value})
         os.environ.update(ROOK_REALTIME_COMPACT_TOKENS="300000", ROOK_REALTIME_FIRST_TOKEN_TIMEOUT="0.1",
-                          ROOK_REALTIME_REASONING_BUDGET="-1", ROOK_REALTIME_T3_MODE="single_thread")
+                          ROOK_REALTIME_REASONING_BUDGET="-1", ROOK_REALTIME_T3_MODE="full")
         tuned = config_from_env_and_settings(saved=saved)
         assert (tuned["compact_tokens"], tuned["first_token_timeout"],
-                tuned["reasoning_budget"], tuned["t3_mode"]) == (240000, 0.5, -1, "single_thread")
+                tuned["reasoning_budget"], tuned["t3_mode"]) == (240000, 0.5, -1, "full")
     # Verify House Style, personality.md weaving, medium-voice senses, skills, and live personality hot-reload.
     pers_path = Path(PERSONALITY)
     pers_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2793,10 +2793,9 @@ async def _check():
     assert "Never repeat or restate an explanation you just spoke in the previous turn." in prompt
     assert "Never guess or invent a machine name" in prompt
     assert "T3 roster." in prompt and "get_model_roster" in prompt
-    assert "launch_t3_thread" in prompt and "handle this end to end" in prompt
-    single_prompt = build_system_prompt(saved={"owner_name": "Tester", "owner_pronouns": "they"}, t3_mode="single_thread")
-    assert "count the target threads" in single_prompt and "launch_t3_thread" not in single_prompt
-    assert "get_model_roster" in single_prompt and "handle this end to end" in single_prompt
+    assert "count the target threads" in prompt and "launch_t3_thread" not in prompt and "handle this end to end" in prompt
+    full_prompt = build_system_prompt(saved={"owner_name": "Tester", "owner_pronouns": "they"}, t3_mode="full")
+    assert "launch_t3_thread" in full_prompt and "get_model_roster" in full_prompt and "handle this end to end" in full_prompt
     assert "## Live T3 model table" not in prompt and "--- Live model table ---" not in prompt
     assert "## Model preferences" not in prompt
     assert all(ch not in (ROOT / FRONT_PROMPT_FILE).read_text() for ch in ("—", "–", ";"))
@@ -2828,6 +2827,11 @@ async def _check():
         seed = [{"role": "user", "content": "Earlier?"}, {"role": "assistant", "content": "Earlier."}]
         media, timer, link = [Mock(return_value={"ok": True}) for _ in range(3)]
         presence, voice, dark = [AsyncMock(return_value={"ok": True}) for _ in range(3)]
+        default_front = RealtimeFront(dict(config), dispatch_backend=dispatch, on_speak=Mock())
+        assert default_front.t3_mode == "single_thread"
+        assert "launch_t3_thread" not in {t["function"]["name"] for t in default_front.tools}
+        await default_front.close()
+        config["t3_mode"] = "full"
         front = RealtimeFront(config, dispatch_backend=dispatch, on_thought=thoughts.append,
                               t3_list_cb=directory, t3_read_cb=read, t3_send_cb=send,
                               initial_turns=seed, media_cb=media, timer_manage_cb=timer, open_url_cb=link,
