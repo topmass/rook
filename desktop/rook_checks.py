@@ -6016,7 +6016,8 @@ def check_dark():
         command = scratch / "events"  # Stands in for Python running relay.py NAME. Its mode file picks how it ends.
         command.write_text(
             '#!/bin/sh\necho $$ >> "$0.pids"\nmode=$(cat "$0.mode")\n[ "$mode" = stubborn ] && trap "" TERM\n'
-            'echo "{\\"text\\": \\"Seen $ROOK_GAME_EVENTS $PYTHONUNBUFFERED $2\\", \\"shot\\": true, '
+            'for name; do :; done\n'  # The command's name is the last argument, after launch.py and relay.py.
+            'echo "{\\"text\\": \\"Seen $ROOK_GAME_EVENTS $PYTHONUNBUFFERED $name\\", \\"shot\\": true, '
             '\\"seen\\": $(date +%s)}"\necho "not json"\necho \'{"text": "Old news.", "seen": 1}\'\n'
             'echo \'{"text": "Never stale.", "seen": NaN}\'\necho \'{"text": "A flag.", "seen": true}\'\n'
             'echo \'{"text": "Epoch.", "seen": 0}\'\n'
