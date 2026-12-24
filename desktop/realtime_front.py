@@ -2090,7 +2090,8 @@ async def _check_companion():
                     "realtime_list_timers", "realtime_set_voice_setting", "is_listening",
                     "realtime_speak", "realtime_speak_chunk", "realtime_drain_main_delta",
                     "launch_realtime_front", "_realtime_task_done", "handle_realtime_front"})
-    tree.body = [n for n in cls.body if getattr(n, "name", None) in methods]
+    helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_is_turn_output"]  # read_stream's.
+    tree.body = helpers + [n for n in cls.body if getattr(n, "name", None) in methods]
     env = dict(mailbox=Mock(), asyncio=asyncio, os=os, uuid4=uuid4, realtime_front=sys.modules[__name__], time=time, Path=Path,
                re=re, watch=Mock(), t3_state=Mock(), t3_bridge=t3_bridge, journal=journal, models=models, work=work,
                ROOT=ROOT, _desk=desk, launch_resolver=launch_resolver,

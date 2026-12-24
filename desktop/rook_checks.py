@@ -1619,22 +1619,22 @@ def check_restart():
 
                 # 9b. A turn whose agent sent nothing past the first-output bound is no work: a restart does not wait
                 # for it. One that sent anything, a thought counted by the harness included, is never cut.
-                c.first_output_seconds = 0.05
+                c.first_output_seconds = c.silent_limit = 0.05  # silent_limit is the bound submit() would set.
                 c.pending_turns.add("t-silent")
                 c.silent_turns = [("t-silent", "", "", (), "spoken", "", None, time.monotonic())]
                 assert "a turn" in c.restart_blockers()
                 await asyncio.sleep(0.1)
                 assert "a turn" not in c.restart_blockers(), c.restart_blockers()
-                c.harness.heard = time.monotonic()
+                c.harness.activity_heard = time.monotonic()
                 assert "a turn" in c.restart_blockers()
-                del c.harness.heard
+                del c.harness.activity_heard
                 stalled_ans = await sock_ask("restart ask", json.dumps({"id": "stalled", "who": "terminal"}))
                 assert stalled_ans["granted"], stalled_ans
                 c.release_restart()
                 c.silent_turns = ()  # It sent something: a working turn holds the restart back.
                 assert "a turn" in c.restart_blockers()
                 c.pending_turns.clear()
-                c.first_output_seconds = FIRST_OUTPUT_SECONDS
+                c.first_output_seconds = c.silent_limit = FIRST_OUTPUT_SECONDS
 
                 # 10. A typed ask or delivered thread message inside turn_lock (before pending_turns) blocks grants.
                 gap_entered, gap_release = asyncio.Event(), asyncio.Event()

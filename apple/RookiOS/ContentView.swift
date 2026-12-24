@@ -337,13 +337,19 @@ final class RookCompanionViewModel: ObservableObject {
 
     func addPickedPhotos(_ items: [PhotosPickerItem]) async {
         guard !items.isEmpty else { return }
+        // Rook keeps up to 16 MB of one message's images (DEVICE_IMAGE_BYTES in desktop/session.py).
+        let maxTotalBytes = 16 * 1024 * 1024
         for item in items {
-            if pendingImages.count >= 4 {
-                statusBanner = "Up to 4 images per message."
+            if pendingImages.count >= 8 {
+                statusBanner = "Up to 8 images per message."
                 break
             }
             if let data = try? await item.loadTransferable(type: Data.self),
                let attachment = ShareToRookIntent.prepareImageAttachment(data: data, filename: "a photo") {
+                if pendingImages.reduce(0, { $0 + $1.data.count }) + attachment.data.count > maxTotalBytes {
+                    statusBanner = "These photos are too large to send together. Rook takes up to 16 MB per message."
+                    break
+                }
                 pendingImages.append(attachment)
             }
         }
@@ -1328,7 +1334,7 @@ struct ContentView: View {
             HStack(alignment: .bottom, spacing: 6) {
                 PhotosPicker(
                     selection: $selectedPhotoItems,
-                    maxSelectionCount: 4,
+                    maxSelectionCount: 8,
                     matching: .images
                 ) {
                     Image(systemName: "photo.badge.plus")

@@ -47,7 +47,7 @@ Open **Settings → Action Button → Action → Shortcut** on Apple Watch Ultra
 
 ### Share to Rook (Photos, Screenshots & Share Sheet)
 
-- **In-app:** Tap the photo button in the Rook composer bar to attach up to 4 photos or screenshots (automatically converted to JPEG ≤ 4 MB and sent via `POST /image` + `POST /command`).
+- **In-app:** Tap the photo button in the Rook composer bar to attach up to 8 photos or screenshots, 16 MB together (each automatically converted to JPEG ≤ 4 MB and sent via `POST /image` + `POST /command`).
 - **System Share Sheet (free personal Apple ID compatible):** Rook ships a **Share to Rook** `AppIntent` (`ShareToRookIntent`) that runs inside the main app process so it needs **no App Groups entitlement** (which free personal Apple IDs block for separate Share Extensions). Create a 1-step Shortcut containing **Share to Rook** with **Show in Share Sheet** enabled to share photos or text from Photos, Safari, or Screenshots straight to Rook.
 
 ### Bonjour Auto-Discovery (`_rook._tcp`)
