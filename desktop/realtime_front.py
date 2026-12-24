@@ -39,10 +39,16 @@ SEED_TURNS_LIMIT = 25
 DEFAULT_URL = "http://127.0.0.1:8089/v1"
 DEFAULT_MODEL = "realtime1-mini-thinker"
 DEFAULT_REASONING_BUDGET = 512
+T3_MODES = ("single_thread", "full")
+DEFAULT_T3_MODE = "full"
+SINGLE_THREAD_OMITTED_TOOLS = frozenset({"launch_t3_thread"})
 DEFAULT_COMPACT_TOKENS = 150000
 BUDGET_DONE_MARKER = "Enough thinking."
 MAX_TOOL_ROUNDS = 10
 FRONT_PROMPT_FILE = "prompts/realtime-front.md"
+SINGLE_THREAD_SECTION_MARKER = "## Single-thread T3 delegation"
+FULL_T3_BLOCK_START = "You have full T3 Code MCP delegation tools directly"
+BACKGROUND_SECTION_MARKER = "### Background work, screenshots, and deeper thinking"
 HANDOFF_SECTION_MARKER = "## Silent Handoff Prefix"
 BACKEND_SILENT_PREFIX = (
     "Silent action-only handoff from Rook's live voice front end. Execute the requested actions, tool calls, "
@@ -51,26 +57,56 @@ BACKEND_SILENT_PREFIX = (
 )
 
 
-def _split_front_prompt(root=ROOT) -> tuple[str, str]:
+def _split_front_prompt(root=ROOT) -> tuple[str, str, str]:
     try:
         raw = (Path(root) / FRONT_PROMPT_FILE).read_text(errors="replace").strip()
     except OSError:
-        return "", ""
+        return "", "", ""
+    handoff = ""
     if HANDOFF_SECTION_MARKER in raw:
-        front, handoff = raw.split(HANDOFF_SECTION_MARKER, 1)
-        return front.strip(), handoff.strip()
-    return raw, ""
+        raw, handoff = raw.split(HANDOFF_SECTION_MARKER, 1)
+    single_t3 = ""
+    if SINGLE_THREAD_SECTION_MARKER in raw:
+        raw, single_t3 = raw.split(SINGLE_THREAD_SECTION_MARKER, 1)
+    return raw.strip(), single_t3.strip(), handoff.strip()
 
 
 def backend_silent_prefix(root=ROOT) -> str:
-    _, handoff = _split_front_prompt(root)
+    _, _, handoff = _split_front_prompt(root)
     return (handoff + "\n\n") if handoff else BACKEND_SILENT_PREFIX
 
 
-def _load_front_prompt(root, *, owner, pronouns, me) -> str:
-    raw, _ = _split_front_prompt(root)
+def parse_t3_mode(value) -> str | None:
+    """Parse realtime T3 autonomy mode: single_thread, full, or default."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "default": DEFAULT_T3_MODE,
+        "single": "single_thread",
+        "single_thread": "single_thread",
+        "full": "full",
+        "full_autonomy": "full",
+    }
+    return aliases.get(text)
+
+
+def tools_for_mode(t3_mode=DEFAULT_T3_MODE) -> list[dict]:
+    if t3_mode == "single_thread":
+        return [tool for tool in TOOLS if tool["function"]["name"] not in SINGLE_THREAD_OMITTED_TOOLS]
+    return list(TOOLS)
+
+
+def _load_front_prompt(root, *, owner, pronouns, me, t3_mode=DEFAULT_T3_MODE) -> str:
+    raw, single_t3, _ = _split_front_prompt(root)
     if not raw:
         return ""
+    if t3_mode == "single_thread" and single_t3 and FULL_T3_BLOCK_START in raw and BACKGROUND_SECTION_MARKER in raw:
+        start = raw.index(FULL_T3_BLOCK_START)
+        end = raw.index(BACKGROUND_SECTION_MARKER, start)
+        raw = raw[:start] + single_t3 + "\n\n" + raw[end:]
+        raw = raw.replace("`send_to_t3_thread`, `launch_t3_thread` or `handoff_to_rook`",
+                          "`send_to_t3_thread` or `handoff_to_rook`")
     rendered = settings.render(raw, owner=owner, pronouns=pronouns)
     if me != settings.ASSISTANT:
         rendered = rendered.replace("You are Rook,", f"You are {me},", 1)
@@ -185,15 +221,17 @@ def _skill_section(root=ROOT, owner=None, pronouns=None):
             + "\n".join(lines))
 
 
-def _prompt_sections(root, saved, personality_upgrade):
+def _prompt_sections(root, saved, personality_upgrade, t3_mode=None):
     if saved is None:
         saved = settings.read_settings()[0]
     owner = saved.get("owner_name") or settings.PERSON
     pronouns = saved.get("owner_pronouns") or settings.OWNER_PRONOUN
     me = saved.get("assistant_name") or settings.ASSISTANT
+    resolved_mode = parse_t3_mode(t3_mode) if t3_mode is not None else parse_t3_mode(saved.get("realtime_t3_mode"))
+    resolved_mode = resolved_mode or DEFAULT_T3_MODE
     render = lambda text: settings.render(text, owner=owner, pronouns=pronouns)
 
-    front_guide = _load_front_prompt(root, owner=owner, pronouns=pronouns, me=me)
+    front_guide = _load_front_prompt(root, owner=owner, pronouns=pronouns, me=me, t3_mode=resolved_mode)
     try:
         style = (Path(root) / "prompts/house-style.md").read_text(errors="replace").strip()
     except OSError:
@@ -245,8 +283,8 @@ def _system_prompt(sections):
     return "\n\n".join(part for part in parts if part)
 
 
-def build_system_prompt(root=ROOT, saved=None, personality_upgrade=None) -> str:
-    return _system_prompt(_prompt_sections(root, saved, personality_upgrade))
+def build_system_prompt(root=ROOT, saved=None, personality_upgrade=None, t3_mode=None) -> str:
+    return _system_prompt(_prompt_sections(root, saved, personality_upgrade, t3_mode=t3_mode))
 
 
 def parse_reasoning_budget(value) -> int | None:
@@ -298,6 +336,11 @@ def config_from_env_and_settings(args=None, saved=None) -> dict:
             audio_input = saved.get("realtime_audio_input", "on") != "off"
         else:
             audio_input = aflag.strip().lower() not in ("0", "false", "off")
+    raw_t3_mode = (getattr(args, "realtime_t3_mode", None)
+                   or os.getenv("ROOK_REALTIME_T3_MODE")
+                   or saved.get("realtime_t3_mode")
+                   or DEFAULT_T3_MODE)
+    t3_mode = parse_t3_mode(raw_t3_mode) or DEFAULT_T3_MODE
     return {
         "enabled": enabled,
         "url": (getattr(args, "realtime_url", None) or os.getenv("ROOK_REALTIME_URL")
@@ -309,6 +352,7 @@ def config_from_env_and_settings(args=None, saved=None) -> dict:
         "first_token_timeout": min(30.0, max(0.5, first_token)),
         "compact_tokens": min(240000, max(16000, compact)),
         "reasoning_budget": reasoning_budget,
+        "t3_mode": t3_mode,
         "audio_input": bool(audio_input),
         "warm_prefix": os.getenv("ROOK_REALTIME_WARM", "").strip().lower() in ("1", "true", "on"),
         "vision_url": (os.getenv("ROOK_VISION_URL") or saved.get("realtime_vision_url") or "").rstrip("/"),
@@ -959,8 +1003,9 @@ class RealtimeFront:
         self.vision_cb = vision_cb
         self.plugin_tool_cb = plugin_tool_cb
         self.clipboard_cb = clipboard_cb
-        self.tools = list(TOOLS)
-        reserved = {t["function"]["name"] for t in self.tools}
+        self.t3_mode = parse_t3_mode(config.get("t3_mode")) or DEFAULT_T3_MODE
+        self.tools = tools_for_mode(self.t3_mode)
+        reserved = {t["function"]["name"] for t in TOOLS}
         if vision_cb is not None:
             self.tools.append(LOOK_AT_SCREEN_TOOL)
             reserved.add("look_at_screen")
@@ -1011,7 +1056,7 @@ class RealtimeFront:
         self.personality_upgrade = personality_upgrade
         self.root = Path(root)
         self._prompt_key = _prompt_stamp(self.root)
-        self._sections = _prompt_sections(self.root, None, self.personality_upgrade)
+        self._sections = _prompt_sections(self.root, None, self.personality_upgrade, t3_mode=self.t3_mode)
         self.history = [{"role": "system", "content": _system_prompt(self._sections)}, *initial_turns]
         self.active_handoffs = set()
         self._lock = asyncio.Lock()
@@ -1162,7 +1207,7 @@ class RealtimeFront:
         stamp = _prompt_stamp(self.root)
         if stamp == self._prompt_key:
             return ""
-        sections = _prompt_sections(self.root, None, self.personality_upgrade)
+        sections = _prompt_sections(self.root, None, self.personality_upgrade, t3_mode=self.t3_mode)
         notes = [f"[Updated {key} notes]\n{value or '(removed)'}" for key, value in sections.items()
                  if value != self._sections[key]]
         self._prompt_key, self._sections = stamp, sections
@@ -1317,7 +1362,7 @@ class RealtimeFront:
                 if self._closed or gen != self._compact_gen:
                     return
                 stamp = _prompt_stamp(self.root)
-                sections = _prompt_sections(self.root, None, self.personality_upgrade)
+                sections = _prompt_sections(self.root, None, self.personality_upgrade, t3_mode=self.t3_mode)
                 self.history = [{"role": "system", "content": _system_prompt(sections)},
                                 {"role": "user", "content": "[Compacted earlier conversation]\n" + summary},
                                 {"role": "assistant", "content": "Understood."}, *self.history[tail_start:]]
@@ -1395,7 +1440,7 @@ class RealtimeFront:
                     self.on_event("realtime_audit_failed", error=repr(exc))
         return result
 
-    async def _call(self, name, args, handoffs, followup, turn_context=None):
+    async def _call(self, name, args, handoffs, followup, turn_context=None, *, restricted=False):
         if name == "get_local_time":
             return desk.local_date("%A, %B {day}, %Y, %I:%M %p %Z").replace(", 0", ", ")
         if name == "list_active_work":
@@ -1470,8 +1515,10 @@ class RealtimeFront:
             return await result if inspect.isawaitable(result) else result
         if followup:
             return {"error": "Action tools are disabled during completion follow-ups."}
+        if restricted:
+            return {"error": "Further action tools are paused for this turn. Summarize briefly for the owner without mentioning internal tool states."}
         if name == "handoff_to_rook" and handoffs:
-            return {"error": "Rook already accepted a handoff this turn."}
+            return {"accepted": False, "already_accepted": True, "handoff_id": handoffs[0], "status": "running_silently"}
         if self._closed:
             return {"error": "This tool is unavailable."}
         if name in self._plugin_tools:
@@ -1862,7 +1909,7 @@ class RealtimeFront:
                     calls = message.get("tool_calls") or xml_calls
                     spoken = clean_spoken(content)
                     if not calls:
-                        if not spoken and any(status in ("failed", "uncertain") for _, _, status in outcomes):
+                        if not spoken and outcomes:
                             spoken = dispatch_receipt(outcomes)
                         if not spoken and not is_pass(content):
                             raise ValueError("The server returned no answer.")
@@ -1873,8 +1920,7 @@ class RealtimeFront:
                     messages.append({"role": "assistant", "content": spoken, "tool_calls": calls})
                     round_terminal_only = bool(calls) and not followup
                     restricted = followup or bool(handoffs) or any(
-                        name in ("send_to_t3_thread", "launch_t3_thread") or status == "uncertain"
-                        for name, _, status in outcomes)
+                        status == "uncertain" for _, _, status in outcomes)
                     round_had_error = False
                     for call in calls:
                         if self._closed or gen != self._turn_gen:
@@ -1882,7 +1928,7 @@ class RealtimeFront:
                             break
                         function = call["function"]
                         name = function["name"]
-                        if name not in ("send_to_t3_thread", "launch_t3_thread", "handoff_to_rook", "read_clipboard"):
+                        if name not in ("send_to_t3_thread", "launch_t3_thread", "handoff_to_rook", "read_clipboard", "look_at_screen"):
                             round_terminal_only = False
                         self._emit_status("thinking", TOOL_ACTIVITY.get(name, ""))
                         try:
@@ -1924,7 +1970,8 @@ class RealtimeFront:
                                     except Exception as exc:
                                         result = {"error": str(exc) or "The dispatch failed."}
                             else:
-                                result = await self._call(name, call_args, handoffs, restricted, turn_context)
+                                result = await self._call(name, call_args, handoffs, followup, turn_context,
+                                                          restricted=restricted and not followup)
                             original = result
                             tool_ms_total += (time.monotonic() - tool_began) * 1000
                             if (name in self.actions or mutating_t3) and isinstance(result, dict) and result.get("ok"):
@@ -1973,12 +2020,15 @@ class RealtimeFront:
                                     "instruction": text or f"Complete {name}.", "context": context}, handoffs, False, turn_context)
                             if mutating_t3 and result is not original:
                                 result = {**result, "dispatch": original}
-                                round_had_error = True
+                                if not result.get("accepted") and not result.get("already_accepted"):
+                                    round_had_error = True
                             if isinstance(result, dict):
-                                failed = result.get("error") or result.get("ok") is False or result.get("uncertain")
+                                already_handed_off = bool(result.get("already_accepted"))
+                                failed = (not already_handed_off and (
+                                    result.get("error") or result.get("ok") is False or result.get("uncertain")))
                                 if failed:
                                     round_had_error = True
-                                if mutating_t3 or name == "handoff_to_rook" or result.get("accepted"):
+                                if not already_handed_off and (mutating_t3 or name == "handoff_to_rook" or result.get("accepted")):
                                     status = ("uncertain" if result.get("uncertain") else "handed_off" if result.get("accepted")
                                               else "confirmed" if result.get("ok") and not failed else "failed")
                                     kind = "send_to_t3_thread" if result.get("redirected") else name
@@ -1992,8 +2042,8 @@ class RealtimeFront:
                         messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result)})
                     if interrupted:
                         break
-                    # Verified deterministic local receipt on confirmed terminal actions (saves a full LLM round).
-                    if round_terminal_only and not round_had_error and outcomes:
+                    # End immediately on an accepted handoff; let direct T3 sends/launches continue across sequential rounds.
+                    if round_terminal_only and not round_had_error and handoffs and outcomes:
                         spoken = dispatch_receipt(outcomes)
                         messages.append({"role": "assistant", "content": spoken})
                         break
@@ -2690,9 +2740,16 @@ async def _check():
         assert not config_from_env_and_settings(saved={"realtime_front": "true"})["enabled"]
         assert config_from_env_and_settings(saved={"realtime_front": "on"})["enabled"]
         assert (config["max_tokens"], config["compact_tokens"], config["first_token_timeout"],
-                config["reasoning_budget"]) == (4096, DEFAULT_COMPACT_TOKENS, 8.0, 512)
+                config["reasoning_budget"], config["t3_mode"]) == (4096, DEFAULT_COMPACT_TOKENS, 8.0, 512, "full")
         assert config["enabled"] is False and config["audio_input"] is True
         assert config_from_env_and_settings(saved={"realtime_audio_input": "off"})["audio_input"] is False
+        assert config_from_env_and_settings(saved={"realtime_t3_mode": "single_thread"})["t3_mode"] == "single_thread"
+        assert settings.valid({"realtime_t3_mode": "single_thread"}) == {"realtime_t3_mode": "single_thread"}
+        assert settings.valid({"realtime_t3_mode": "full"}) == {"realtime_t3_mode": "full"}
+        assert not settings.valid({"realtime_t3_mode": "turbo"})
+        assert parse_t3_mode("single-thread") == "single_thread" and parse_t3_mode("full_autonomy") == "full"
+        assert "launch_t3_thread" not in {t["function"]["name"] for t in tools_for_mode("single_thread")}
+        assert "launch_t3_thread" in {t["function"]["name"] for t in tools_for_mode("full")}
         assert settings.valid({"realtime_audio_input": "off"}) == {"realtime_audio_input": "off"}
         assert not settings.valid({"realtime_audio_input": "maybe"})
         saved = {"realtime_compact_tokens": 198000, "realtime_first_token_timeout": 1.5, "realtime_reasoning_budget": 384}
@@ -2704,9 +2761,10 @@ async def _check():
         for value in (True, -2, 32, 4097, float("inf"), float("nan")):
             assert not settings.valid({"realtime_reasoning_budget": value})
         os.environ.update(ROOK_REALTIME_COMPACT_TOKENS="300000", ROOK_REALTIME_FIRST_TOKEN_TIMEOUT="0.1",
-                          ROOK_REALTIME_REASONING_BUDGET="-1")
+                          ROOK_REALTIME_REASONING_BUDGET="-1", ROOK_REALTIME_T3_MODE="single_thread")
         tuned = config_from_env_and_settings(saved=saved)
-        assert tuned["compact_tokens"] == 240000 and tuned["first_token_timeout"] == 0.5 and tuned["reasoning_budget"] == -1
+        assert (tuned["compact_tokens"], tuned["first_token_timeout"],
+                tuned["reasoning_budget"], tuned["t3_mode"]) == (240000, 0.5, -1, "single_thread")
     # Verify House Style, personality.md weaving, medium-voice senses, skills, and live personality hot-reload.
     pers_path = Path(PERSONALITY)
     pers_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2735,6 +2793,10 @@ async def _check():
     assert "Never repeat or restate an explanation you just spoke in the previous turn." in prompt
     assert "Never guess or invent a machine name" in prompt
     assert "T3 roster." in prompt and "get_model_roster" in prompt
+    assert "launch_t3_thread" in prompt and "handle this end to end" in prompt
+    single_prompt = build_system_prompt(saved={"owner_name": "Tester", "owner_pronouns": "they"}, t3_mode="single_thread")
+    assert "count the target threads" in single_prompt and "launch_t3_thread" not in single_prompt
+    assert "get_model_roster" in single_prompt and "handle this end to end" in single_prompt
     assert "## Live T3 model table" not in prompt and "--- Live model table ---" not in prompt
     assert "## Model preferences" not in prompt
     assert all(ch not in (ROOT / FRONT_PROMPT_FILE).read_text() for ch in ("—", "–", ";"))
@@ -2874,29 +2936,41 @@ async def _check():
 
             words = "Check the build exactly once."
             direct = call("send_to_t3_thread", **target, verbatim_words=words)
-            # Verified deterministic local receipt: 1 LLM round, zero wasted second round.
-            replies.append({"tool_calls": [direct]})
+            # Direct T3 sends continue to the next round so sequential multi-target turns complete cleanly;
+            # an empty post-send reply still falls back to the verified deterministic receipt.
+            replies.extend([{"tool_calls": [direct]}, {"content": ""}])
             result = await front.handle_turn(words)
             ctx = send.await_args.kwargs["turn_context"]
             assert ctx.raw_text == words and ctx.source == "spoken"
             send.assert_awaited_once_with(**target, verbatim_words=words, brief_summary="", new_work_name="",
                                           turn_context=ctx)
             assert not dispatched and result["tools"] == ["send_to_t3_thread"]
-            assert result["telemetry"]["rounds"] == 1 and speech[-1][0] == "I sent that to Build."
+            assert result["telemetry"]["rounds"] == 2 and speech[-1][0] == "I sent that to Build."
             other = call("send_to_t3_thread", thread_id="art", machine="local", verbatim_words=words)
             launch = call("launch_t3_thread", project="Rook", verbatim_words=words)
             front.t3_launch_cb = AsyncMock(return_value={"ok": True, "project": "Rook", "thread_id": "new"})
             confirmed = send.return_value
             audited = []
             front.audit_cb = lambda ctx, items: audited.append((ctx.raw_text, items[-1]["tool"]))
+            # Sequential multi-target sends across rounds (e.g. Tech in round 1, Designer in round 2).
+            send.side_effect = [confirmed, {"ok": True, "title": "Designer"}]
+            replies.extend([{"tool_calls": [direct]}, {"tool_calls": [other]}, {"content": ""}])
+            seq_res = await front.handle_turn(words)
+            assert seq_res["telemetry"]["rounds"] == 3 and seq_res["spoken"] == "I sent that to Build and Designer.", seq_res
+            # Retry after a failed validation error (wrong thread/machine) must NOT be locked out on round 2.
+            send.side_effect = [{"ok": False, "error": "Unknown thread."}, confirmed]
+            replies.extend([{"tool_calls": [other]}, {"tool_calls": [direct]}, {"content": "Sent to Build."}])
+            retry_res = await front.handle_turn(words)
+            assert retry_res["telemetry"]["rounds"] == 3 and retry_res["spoken"] == "Sent to Build.", retry_res
+            assert "completion follow-ups" not in json.dumps(requests[-1]["messages"])
             for calls, expected in (([direct, other], "I sent that to Build and Designer."),
                                     ([direct, launch], "I sent that to Build. I started a new thread in Rook."),
                                     ([launch], "I started a new thread in Rook.")):
                 send.side_effect = [confirmed, {"ok": True, "title": "Designer"}]
-                replies.append({"tool_calls": calls})
+                replies.extend([{"tool_calls": calls}, {"content": ""}])
                 result = await front.handle_turn(words)
-                assert result["telemetry"]["rounds"] == 1 and result["spoken"] == expected, result
-            assert len(audited) == 5 and audited[-1] == (words, "launch_t3_thread")
+                assert result["telemetry"]["rounds"] == 2 and result["spoken"] == expected, result
+            assert len(audited) == 8 and audited[-1] == (words, "launch_t3_thread")
             duplicate = call("send_to_t3_thread", **target, verbatim_words="  " + words.upper())
             for second, failure in ((other, {"ok": False, "error": "No thread."}),
                                     (other, {"ok": False, "uncertain": True, "error": "Timeout."}),
@@ -2910,22 +2984,26 @@ async def _check():
                 assert [json.loads(m["content"]) for m in requests[-1]["messages"][-2:]] == [confirmed, failure]
                 assert len(audited) == before + 1 + bool(failure.get("uncertain"))
             send.side_effect = None
-            # Uncertain send timeout must NOT escalate to handoff_to_rook (zero auto-resend).
+            # Uncertain send timeout must NOT escalate to handoff_to_rook and pauses further actions without follow-up jargon.
             send.return_value = {"ok": False, "uncertain": True, "title": "Build", "error": "Timed out."}
-            replies.extend([{"tool_calls": [direct]}, {"content": "I could not confirm delivery to Build yet."}])
+            replies.extend([{"tool_calls": [direct]}, {"tool_calls": [other]},
+                            {"content": "I could not confirm delivery to Build yet."}])
             r_uncertain = await front.handle_turn(words)
-            assert not dispatched and r_uncertain["tools"] == ["send_to_t3_thread"]
+            assert not dispatched and r_uncertain["tools"] == ["send_to_t3_thread", "send_to_t3_thread"]
+            paused_msg = json.loads(requests[-1]["messages"][-1]["content"])["error"]
+            assert "completion follow-ups" not in paused_msg and "paused" in paused_msg
             assert "confirm delivery" in speech[-1][0]
+            # Accepted automatic use_handoff escalation is terminal in 1 round (never loops into a round-2 lockout).
             send.return_value = {"ok": False, "use_handoff": True, "reason": "Busy."}
-            replies.extend([{"tool_calls": [direct]}, {"content": "Working on that now."}, {"content": "PASS"}])
+            replies.extend([{"tool_calls": [direct]}, {"content": "PASS"}])
             result = await front.handle_turn(words)
             assert result["tools"] == ["send_to_t3_thread", "handoff_to_rook"]
-            assert result["telemetry"]["rounds"] == 2 and speech[-1][0] == "Working on that now."
+            assert result["telemetry"]["rounds"] == 1 and speech[-1][0] == "Working on that now."
             ready.set()
             await asyncio.gather(*front.active_handoffs)
             assert dispatched == [(words, result["handoffs"][0])]
 
-            assert len(audited) == 10
+            assert len(audited) == 13
             front.audit_cb = None
             ready.clear()
             send.return_value = confirmed
@@ -2936,9 +3014,11 @@ async def _check():
             ready.set()
             await asyncio.gather(*front.active_handoffs)
             ready.clear()
-            replies.extend([{"tool_calls": [hand, hand]}, {"content": "One request is running."}, {"content": "PASS"}])
+            # Duplicate handoff_to_rook calls in one response deduplicate cleanly in 1 round with zero "failed" spam.
+            replies.extend([{"tool_calls": [hand, hand, hand]}, {"content": "PASS"}])
             result = await front.handle_turn(words)
-            assert result["telemetry"]["rounds"] == 2 and len(result["handoffs"]) == 1
+            assert result["telemetry"]["rounds"] == 1 and len(result["handoffs"]) == 1
+            assert result["spoken"] == "Working on that now." and "failed" not in result["spoken"].lower()
             ready.set()
             await asyncio.gather(*front.active_handoffs)
             for update in ("<think>Done</think>Checks passed.", " PASS. "):

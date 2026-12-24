@@ -9571,6 +9571,13 @@ class Companion:
                                                  "source": ("environment" if "ROOK_REALTIME_REASONING_BUDGET" in os.environ
                                                             else "settings file" if "realtime_reasoning_budget" in saved
                                                             else "default")},
+                                             "realtime_t3_mode": {
+                                                 "value": (self.realtime_front.t3_mode
+                                                           if self.realtime_front is not None
+                                                           else realtime_front.config_from_env_and_settings(self.args, saved)["t3_mode"]),
+                                                 "source": ("environment" if "ROOK_REALTIME_T3_MODE" in os.environ
+                                                            else "settings file" if "realtime_t3_mode" in saved
+                                                            else "default")},
                                              **agent}}
         if command != "apply":
             return {"ok": False, "error": f"Unknown settings request {command!r}."}

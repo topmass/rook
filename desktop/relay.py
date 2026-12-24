@@ -741,11 +741,15 @@ def settings_command(argv):
                 values["realtime_reasoning_budget"] = {"value": 512, "source": "default"}
         for rt_key, rt_default in (("realtime_front", "off"), ("realtime_front_url", None),
                                    ("realtime_front_model", None), ("realtime_audio_input", "on"),
+                                   ("realtime_t3_mode", "full"),
                                    ("realtime_vision_url", None), ("realtime_compact_tokens", 150000),
                                    ("realtime_first_token_timeout", 8.0)):
             if rt_key not in values:
-                values[rt_key] = {"value": saved_file.get(rt_key, rt_default),
-                                  "source": "settings file" if rt_key in saved_file else "default"}
+                if rt_key == "realtime_t3_mode" and os.environ.get("ROOK_REALTIME_T3_MODE"):
+                    values[rt_key] = {"value": os.environ["ROOK_REALTIME_T3_MODE"].strip().lower(), "source": "environment"}
+                else:
+                    values[rt_key] = {"value": saved_file.get(rt_key, rt_default),
+                                      "source": "settings file" if rt_key in saved_file else "default"}
         for key in keys:
             if key.startswith("build_threads."):
                 name = key[len("build_threads."):].strip().lower()
@@ -779,9 +783,9 @@ def settings_command(argv):
     key = POINT_ALIASES.get(raw_key, raw_key)
     is_build_thread_key = key.startswith("build_threads.")
     cloud_config_keys = ("cloud_voice_url", "cloud_voice_model", "cloud_voice")
-    if key not in SETTINGS and key not in ("medium_voice_url", *cloud_config_keys, "github_user", "realtime_reasoning_budget") and not is_build_thread_key:
+    if key not in SETTINGS and key not in ("medium_voice_url", *cloud_config_keys, "github_user", "realtime_reasoning_budget", "realtime_t3_mode") and not is_build_thread_key:
         leave(f"{raw_key} is not a setting Rook can change itself. Such changes go through the build thread "
-                 f"with relay.py handoff. Settings: {', '.join((*DISPLAY_SETTINGS, 'medium_voice_url', *cloud_config_keys, 'github_user', 'realtime_reasoning_budget', 'build_threads.<name>'))}.")
+                 f"with relay.py handoff. Settings: {', '.join((*DISPLAY_SETTINGS, 'medium_voice_url', *cloud_config_keys, 'github_user', 'realtime_reasoning_budget', 'realtime_t3_mode', 'build_threads.<name>'))}.")
     label = POINT_SETTINGS[key][0] if key in POINT_SETTINGS else key
     try:
         saved, previous = read_settings(strict=True)
@@ -848,6 +852,24 @@ def settings_command(argv):
             utter(f"Saved realtime_reasoning_budget = {desc}. Rook uses it now.{note}")
         else:
             utter(f"Saved realtime_reasoning_budget = {desc}. It takes effect at Rook's next start.{note}")
+        return
+
+    if key == "realtime_t3_mode":
+        import realtime_front
+        lower = value.lower()
+        if lower == "previous":
+            if key not in previous:
+                leave("There is no previous realtime_t3_mode to go back to.")
+            parsed = previous[key]
+        else:
+            parsed = realtime_front.parse_t3_mode(value)
+        if not settings.valid({key: parsed}):
+            leave("realtime_t3_mode must be single_thread, full, default, or previous.")
+        if key in saved and saved[key] != parsed:
+            previous[key] = saved[key]
+        left = save_checked({**saved, key: parsed}, previous, updated={key})
+        note = f" (left alone: {', '.join(left)})" if left else ""
+        utter(f"Saved realtime_t3_mode = {parsed}. It takes effect at Rook's next start.{note}")
         return
 
     if key in ("medium_voice_url", *cloud_config_keys, "github_user") or is_build_thread_key:
@@ -3414,7 +3436,7 @@ def realtime_command(argv):
     """relay.py realtime status|setup|enable|disable|probe: opt-in experimental realtime front end setup and linking."""
     import realtime_front
     usage = ("Usage: relay.py realtime status | setup [--dry-run] | probe | disable | "
-             "enable --url URL [--model MODEL] [--audio on|off] [--vision-url URL] [--no-probe]")
+             "enable --url URL [--model MODEL] [--audio on|off] [--t3-mode single_thread|full] [--vision-url URL] [--no-probe]")
     if not argv or argv[0] not in ("status", "setup", "enable", "disable", "probe"):
         sys.exit(usage)
     sub, rest = argv[0], argv[1:]
@@ -3431,7 +3453,7 @@ def realtime_command(argv):
         audio = "on" if cfg["audio_input"] else "off"
         api_note = "set (env)" if cfg["api_key"] else "not set"
         print(f"Experimental realtime mode: {state} (off by default).")
-        print(f"Endpoint: {cfg['url']}  Model: {cfg['model']}  Audio input: {audio}  API key: {api_note}.")
+        print(f"Endpoint: {cfg['url']}  Model: {cfg['model']}  Audio input: {audio}  T3 mode: {cfg['t3_mode']}  API key: {api_note}.")
         if cfg["vision_url"]:
             print(f"Vision sidecar: {cfg['vision_url']}.")
         if sub == "probe" or cfg["enabled"]:
@@ -3451,7 +3473,7 @@ def realtime_command(argv):
         print("Experimental realtime mode is now off. Restart Rook (relay.py restart) to apply.")
         return
     # sub == "enable"
-    opts = {"url": None, "model": None, "audio": None, "vision-url": None}
+    opts = {"url": None, "model": None, "audio": None, "t3-mode": None, "vision-url": None}
     no_probe = False
     while rest:
         flag = rest.pop(0)
@@ -3466,6 +3488,8 @@ def realtime_command(argv):
         sys.exit(f"Invalid realtime endpoint URL {url!r}. Give an http:// or https:// URL.")
     if opts["audio"] is not None and opts["audio"].lower() not in ("on", "off"):
         sys.exit("--audio takes on or off.")
+    if opts["t3-mode"] is not None and not realtime_front.parse_t3_mode(opts["t3-mode"]):
+        sys.exit("--t3-mode takes single_thread or full.")
     if opts["vision-url"] and not realtime_front.valid_web_url(opts["vision-url"]):
         sys.exit(f"Invalid vision URL {opts['vision-url']!r}. Give an http:// or https:// URL.")
     updated = {"realtime_front": "on", "realtime_front_url": url.rstrip("/")}
@@ -3473,6 +3497,8 @@ def realtime_command(argv):
         updated["realtime_front_model"] = opts["model"]
     if opts["audio"] is not None:
         updated["realtime_audio_input"] = opts["audio"].lower()
+    if opts["t3-mode"] is not None:
+        updated["realtime_t3_mode"] = realtime_front.parse_t3_mode(opts["t3-mode"])
     if opts["vision-url"] is not None:
         updated["realtime_vision_url"] = opts["vision-url"].rstrip("/")
     merged = {**saved, **updated}

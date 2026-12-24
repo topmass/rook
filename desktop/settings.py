@@ -340,7 +340,7 @@ SETTINGS = ("voice", "voice_engine", "voice_medium", "font", "light_dust", "them
             "headset_claim", "headset_reply_seconds", "headset_device")
 CONFIG_SETTINGS = ("medium_voice_url", "cloud_voice_url", "cloud_voice_model", "cloud_voice", "github_user", "build_threads", "plugins",
                    "realtime_front", "realtime_front_url", "realtime_front_model", "realtime_vision_url",
-                   "realtime_audio_input",
+                   "realtime_audio_input", "realtime_t3_mode",
                    "realtime_compact_tokens", "realtime_first_token_timeout", "realtime_reasoning_budget")
 # The text fields a build thread entry may hold when it is an object: its id, and what started it.
 BUILD_THREAD_FIELDS = ("thread", "machine", "provider", "model", "effort", "subagents")
@@ -539,6 +539,8 @@ def valid(data):
             found[key] = value
         elif key == "realtime_reasoning_budget" and type(value) is int and (value in (-1, 0) or 64 <= value <= 4096):
             found[key] = value
+        elif key == "realtime_t3_mode" and isinstance(value, str) and value.strip().lower() in ("single_thread", "full"):
+            found[key] = value.strip().lower()
         elif key in ("cloud_voice_model", "cloud_voice", "realtime_front_url", "realtime_front_model", "realtime_vision_url") and isinstance(value, str):
             cleaned = value.strip()
             if "\n" not in cleaned and "\r" not in cleaned:
