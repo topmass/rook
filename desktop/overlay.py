@@ -15308,6 +15308,8 @@ class Overlay(Gtk.Application):
 
     def _media_texture(self, media, surface, version):
         """The media frame as a GPU texture, made once per frame: the box and the media cost the CPU nothing more."""
+        if isinstance(surface, Gdk.Texture):
+            return surface
         texture = media.textures.get(version)
         if texture is None:
             surface.flush()
