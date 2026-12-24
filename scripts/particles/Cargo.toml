@@ -52,3 +52,7 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "unwind"
+
+[profile.release.package.rook-particles]
+opt-level = 3
+strip = "symbols"

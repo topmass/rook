@@ -91,6 +91,8 @@ fn seeds() -> Vec<Seeds> {
                 }
             }
             let mut rows = vec![[0.; 14]; GRAINS];
+            // Without this bound, LLVM 23 spends minutes vectorizing the inner loop at opt-level 3.
+            assert!(width <= rows[0].len());
             for column in 0..width {
                 for row in &mut rows {
                     row[column] = read();
