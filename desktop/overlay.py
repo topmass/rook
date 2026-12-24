@@ -1479,13 +1479,18 @@ def _form(name):
     return _FORMS[key]
 
 
+def _prewarm_names():
+    """The active icons the Python renderer builds ahead, including those without a flat silhouette."""
+    activities = {name for value in ACTIVITY_FORMS.values()
+                  for name in (value if isinstance(value, tuple) else (value,))}
+    return [*SHAPES, *SPIN, "cloud", "sink", "rows", FORM_FOR_STATE["listening"],
+            *devs_pack.SEND_FORMS, *devs_pack.THINK_OTHERS, *activities]
+
+
 @lru_cache(maxsize=1)
 def _prewarm_forms():
     """Build the active icons once, before the Python renderer needs its first frame."""
-    activities = {name for value in ACTIVITY_FORMS.values()
-                  for name in (value if isinstance(value, tuple) else (value,))}
-    for name in [*SHAPES, *SPIN, "cloud", "sink", "rows", FORM_FOR_STATE["listening"],
-                 *devs_pack.SEND_FORMS, *devs_pack.THINK_OTHERS, *activities]:
+    for name in _prewarm_names():
         _form(name)
 
 
@@ -12970,6 +12975,15 @@ class Overlay(Gtk.Application):
             GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, sys.stdin.fileno(), GLib.IO_IN | GLib.IO_HUP, self._on_stdin)
             self._rail_serve()
         self._timer = GLib.timeout_add(TICK_MS, self._tick)
+        # The native engine needs none of the Python forms, but the viewer, reading and a fallback do. Build them one
+        # per idle pass after the first frame, so they are ready by then without holding the start.
+        pending = _prewarm_names()
+
+        def warm_next():
+            if pending:
+                _form(pending.pop(0))
+            return bool(pending)
+        GLib.idle_add(warm_next, priority=GLib.PRIORITY_LOW)
         self.hold()
 
     def _build_window(self):
