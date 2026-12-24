@@ -3355,7 +3355,7 @@ def _run_check_body(root, now, relay_script):
                     "ci": "passing",
                     "review_decision": None,
                     "head_ref": "main",
-                    "updated_at": "2026-11-23T12:00:00Z",
+                    "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600)),
                     "age": "updated 1 hour ago",
                     "thread": None,
                 }
