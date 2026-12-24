@@ -137,7 +137,7 @@ def export(checkout: Path, commit: str, folder: Path) -> None:
 def probe(root: Path, python: str) -> Optional[str]:
     """Run root's rook.py --probe. Return None when it passes, else the reason."""
     try:
-        done = subprocess.run([python, str(root / "desktop/rook.py"), "--probe"], cwd=root, capture_output=True,
+        done = subprocess.run([python, *desk.script_args(root / "desktop/rook.py"), "--probe"], cwd=root, capture_output=True,
                               text=True, timeout=PROBE_SECONDS, stdin=subprocess.DEVNULL, **desk.subprocess_kwargs())
     except subprocess.TimeoutExpired:
         return f"the probe took over {PROBE_SECONDS} seconds"

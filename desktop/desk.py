@@ -3811,6 +3811,12 @@ def python_exe():
     return PLATFORM.python_exe()
 
 
+def script_args(script):
+    """Keep the script path in the command line, including for older checkouts without the bytecode launcher."""
+    launcher = script.with_name("launch.py")
+    return [str(launcher), str(script)] if launcher.is_file() else [str(script)]
+
+
 def python3_exe():
     return PLATFORM.python3_exe()
 

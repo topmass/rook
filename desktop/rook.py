@@ -9309,7 +9309,7 @@ class Companion:
 
     async def start_overlay(self):
         self.overlay = await asyncio.create_subprocess_exec(
-            _desk.python_exe(), str(ROOT / "desktop/overlay.py"), "--listen", self.args.listen_style,
+            _desk.python_exe(), *_desk.script_args(ROOT / "desktop/overlay.py"), "--listen", self.args.listen_style,
             *(["--wow"] if self.game else []),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
         self.scene_at = self.staged = self.staged_item = None  # A new overlay shows no scene.
@@ -11041,7 +11041,7 @@ class Companion:
         is never reported twice. A command that ends with an error is started again by keep."""
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "ROOK_GAME_EVENTS": "1" if self.game else "0"}
         proc = await asyncio.create_subprocess_exec(
-            _desk.python_exe(), str(ROOT / "desktop/relay.py"), name, stdin=asyncio.subprocess.DEVNULL,
+            _desk.python_exe(), *_desk.script_args(ROOT / "desktop/relay.py"), name, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, env=env, **_desk.subprocess_kwargs())
         try:
             while line := await proc.stdout.readline():
@@ -12455,7 +12455,7 @@ class Companion:
         """Execute an active plugin's validated front_tools command in a relay subprocess (zero shell, zero direct import)."""
         if plugin_loader.active_command(plugin_id, relay_command) is None:
             return {"ok": False, "error": f"Plugin {plugin_id!r} is not active or does not own {relay_command!r}."}
-        argv = [_desk.python_exe(), str(ROOT / "desktop/relay.py"), relay_command, tool_name]
+        argv = [_desk.python_exe(), *_desk.script_args(ROOT / "desktop/relay.py"), relay_command, tool_name]
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -14377,7 +14377,7 @@ class Companion:
             # ponytail: one relay start per hold command a second, only while an update waits.
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    _desk.python_exe(), str(ROOT / "desktop/relay.py"), name, stdin=asyncio.subprocess.DEVNULL,
+                    _desk.python_exe(), *_desk.script_args(ROOT / "desktop/relay.py"), name, stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, **_desk.subprocess_kwargs())
             except OSError:
                 continue

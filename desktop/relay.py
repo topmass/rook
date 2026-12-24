@@ -4444,7 +4444,7 @@ def mac_access_command(argv):
         write_note(f"Onboarding restarted Rook for the {grant} permission. Load the onboarding skill, run "
                    "relay.py mac-access check to confirm it took, and immediately continue onboarding from the next "
                    "step whether the person was speaking or typing.")
-        subprocess.Popen([desk.python_exe(), str(SCRIPT), "mac-access", "kick", grant], start_new_session=True,
+        subprocess.Popen([desk.python_exe(), *desk.script_args(SCRIPT), "mac-access", "kick", grant], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         print("Rook restarts through launchd once this turn ends, and onboarding goes on from this step.")
 
@@ -4985,7 +4985,7 @@ def peek_command(argv):
         try:
             mode = settings.presence_mode_in_force(read_settings(strict=True)[0])[0]
             if action == "reset":
-                result = subprocess.run([sys.executable, str(SCRIPT.with_name("rook.py")), "--reset-peek"],
+                result = subprocess.run([sys.executable, *desk.script_args(SCRIPT.with_name("rook.py")), "--reset-peek"],
                                         text=True, capture_output=True)
                 if result.returncode:
                     leave(result.stderr.strip() or "Rook could not reset the Peek position.")

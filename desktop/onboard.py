@@ -662,7 +662,7 @@ def herdr_starters(sids, folder, deadline, have):
                 ["herdr", "start", folder, "--kind", chosen["herdr"], "--model", chosen["id"], "--effort", chosen["effort"],
                  "--name", name, "-"])
         try:
-            ran = subprocess.run([sys.executable, str(SCRIPT), *argv], input=starter_brief(sid, folder, have),
+            ran = subprocess.run([sys.executable, *desk.script_args(SCRIPT), *argv], input=starter_brief(sid, folder, have),
                                  capture_output=True, text=True, timeout=left(deadline, T3_WAIT),
                                  **desk.subprocess_kwargs())
         except subprocess.TimeoutExpired:
@@ -676,7 +676,7 @@ def herdr_starters(sids, folder, deadline, have):
 
 def research_project(deadline):
     """Make the research project with relay.py project new research. One that exists already counts as made."""
-    ran = subprocess.run([sys.executable, str(SCRIPT), "project", "new", "research"], capture_output=True, text=True,
+    ran = subprocess.run([sys.executable, *desk.script_args(SCRIPT), "project", "new", "research"], capture_output=True, text=True,
                          timeout=left(deadline, T3_WAIT), **desk.subprocess_kwargs())
     words = ran.stdout.split()
     if ran.returncode or words[:1] not in (["created"], ["exists"]):
