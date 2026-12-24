@@ -1484,6 +1484,16 @@ def _form(name):
     return _FORMS[key]
 
 
+@lru_cache(maxsize=1)
+def _prewarm_forms():
+    """Build the active icons once, before the Python renderer needs its first frame."""
+    activities = {name for value in ACTIVITY_FORMS.values()
+                  for name in (value if isinstance(value, tuple) else (value,))}
+    for name in [*SHAPES, *SPIN, "cloud", "sink", "rows", FORM_FOR_STATE["listening"],
+                 *devs_pack.SEND_FORMS, *devs_pack.THINK_OTHERS, *activities]:
+        _form(name)
+
+
 def _word_weight(word):
     pause = 8 if word[-1] in ".!?" else 4 if word[-1] in ",;:" else 0
     return len(word) + 1 + pause
@@ -6872,6 +6882,7 @@ class Scene:
         self.home = self.is_home(now, held)
         if self.orbit_fit and engine and engine.layout and not engine.supports("orbit_fit2"):
             engine = None  # An older library can still draw the Python model's fitted rows.
+            _prewarm_forms()
         self.engine = engine if engine and self.native_points() else None
         if self.state == "speaking" and self.paused:
             # Keep level 0 fresh every frame so both the GPU engine and Python particles stay calm while paused.
@@ -12093,6 +12104,7 @@ class _NativeDust(_DustGL):
         if self.engine:
             self.engine.close()
             self.engine = scene.engine = None
+            _prewarm_forms()
 
     def draw_main(self, scene, w, h, centre, scale, under, window=False):
         if self.engine and scene.engine is self.engine:
@@ -12962,12 +12974,6 @@ class Overlay(Gtk.Application):
         else:
             GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, sys.stdin.fileno(), GLib.IO_IN | GLib.IO_HUP, self._on_stdin)
             self._rail_serve()
-        # Build the active icons before their first frame, including those without a flat silhouette.
-        activities = {name for value in ACTIVITY_FORMS.values()
-                      for name in (value if isinstance(value, tuple) else (value,))}
-        for name in [*SHAPES, *SPIN, "cloud", "sink", "rows", FORM_FOR_STATE["listening"],
-                     *devs_pack.SEND_FORMS, *devs_pack.THINK_OTHERS, *activities]:
-            _form(name)
         self._timer = GLib.timeout_add(TICK_MS, self._tick)
         self.hold()
 
@@ -15422,7 +15428,10 @@ class Overlay(Gtk.Application):
 
     def _main_gl(self):
         """The GL frame that draws the main window's grains: the dust surface's while it is up, else GTK's."""
-        return self._surface.gl if self._surface is not None else self._gl()
+        gl = self._surface.gl if self._surface is not None else self._gl()
+        if not isinstance(gl, _NativeDust) or not gl.engine:
+            _prewarm_forms()
+        return gl
 
     def _disable_gl(self):
         if isinstance(self._dust_gl, _NativeDust) and self._dust_gl.engine:
