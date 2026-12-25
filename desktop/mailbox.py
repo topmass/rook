@@ -1313,7 +1313,7 @@ def _set_closed(item_id, state, reason, now, path, expected_revision=None):
             if not changed.rowcount:
                 raise StaleRevision(item_id)
             if state == "done" and row["work_id"]:
-                work.close_by_ids([row["work_id"]], conn=conn, path=target.with_name("work.json"), now=ts)
+                work.close_by_ids([row["work_id"]], conn=conn, path=target.with_name("work.json"), now=ts, waiting=True)
             return _row_to_item(conn.execute("SELECT * FROM items WHERE id = ?", (row["id"],)).fetchone())
 
 
@@ -2311,6 +2311,14 @@ def _run_check_body(root, now, relay_script):
         assert [e.get("closed_by") for e in work.load(work_path)["entries"]] == ["heard", "heard", None]
         with _connect(linked) as conn:
             assert [r[0] for r in conn.execute("SELECT work FROM promises WHERE closed IS NULL")] == [3]
+        # Done on a decision closes the entry that waits on it, and only that one.
+        with work.changing(work_path) as data:
+            for _ in range(2):
+                work.add(data, {"state": "waiting"}, "rook", now)
+        decision = add("decision", "Pick a name", work_id=4, path=linked)
+        done(decision["id"], path=linked)
+        assert [(e["state"], bool(e.get("closed"))) for e in work.load(work_path)["entries"][3:]] == [
+            ("done", True), ("waiting", False)]
 
         # 1. Missing database creates empty with 0600 permissions and 0700 parent folder.
         assert items(path=db, now=now) == []

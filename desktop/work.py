@@ -414,14 +414,18 @@ def heard(data, ids, now):
     return closed
 
 
-def close_by_ids(ids, *, conn, path=None, now=None):
-    """Close finished work and its promises during the mailbox write. A retry also settles outstanding promises."""
+def close_by_ids(ids, *, conn, path=None, now=None, waiting=False):
+    """Close finished work and its promises during the mailbox write. A retry also settles outstanding promises.
+    With waiting, an entry that still waits finishes first: the mailbox item it waited on is done."""
     import journal
     now = time.time() if now is None else now
     wanted = {str(number) for number in ids if number is not None}
     if not wanted:
         return []
     with changing(path) as data:
+        for entry in data["entries"]:
+            if waiting and str(entry["id"]) in wanted and entry["state"] == "waiting":
+                change(entry, {"state": "done"}, "mailbox", now)
         finished = [e for e in data["entries"] if str(e["id"]) in wanted and e["state"] in FINISHED]
         closed = heard(data, {e["id"] for e in finished}, now)
         journal.close_promises(conn, [e["id"] for e in finished if e.get("closed_by") == "heard"], now)
