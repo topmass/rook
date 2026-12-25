@@ -941,6 +941,26 @@ def _stream_message(lines, on_sentence, timings_out=None):
     return message, usage
 
 
+def _quiet(*args, **kwargs):
+    return None
+
+
+@dataclass(frozen=True)
+class TurnSink:
+    """Where one turn's words and status go instead of the desk, such as a phone's own reply. speak and speak_chunk
+    take the on_speak and on_speak_chunk arguments. tool_start gets each tool's name before it runs. followup makes the
+    sink for a handoff's completion turn, and finish gets that turn's result."""
+    speak: object
+    speak_chunk: object
+    status: object
+    followup: object = None
+    tool_start: object = None
+    finish: object = None
+
+
+SILENT_SINK = TurnSink(_quiet, _quiet, _quiet)
+
+
 @dataclass(frozen=True)
 class TurnContext:
     turn_id: str
@@ -949,6 +969,7 @@ class TurnContext:
     window_label: str
     glance_note: str
     started_at: float
+    sink: object = None  # A TurnSink: this turn speaks there and never at the desk.
 
 
 def dispatch_receipt(outcomes):
@@ -1035,6 +1056,10 @@ class RealtimeFront:
         self._stream_conn = None
         self._active_socket = None
         self._active_turn_task = None
+        self._active_turn_id = None
+        self._active_turn_sink = None
+        self._turn_tasks = {}  # turn_id: the task running that turn, from before it waits for the lock.
+        self._cancelled_turns = set()
         self._turn_gen = 0
         self.busy = False
         self.last_prompt_tokens = 0
@@ -1177,8 +1202,23 @@ class RealtimeFront:
         self._health_task = asyncio.create_task(_probe())
         return self._health_task
 
-    def interrupt(self):
-        """Immediately abort any in-flight front-end stream and invalidate queued sentence callbacks."""
+    def interrupt(self, turn_id=None, *, desktop_only=False):
+        """Immediately abort any in-flight front-end stream and invalidate queued sentence callbacks. With turn_id, stop
+        only that turn, running or still waiting for the lock. With desktop_only, a running sink turn goes on."""
+        if turn_id is not None:
+            self._cancelled_turns.add(turn_id)
+            if (task := self._turn_tasks.get(turn_id)) and not task.done():
+                task.cancel()
+            if self._active_turn_id == turn_id:
+                if sock := self._active_socket:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                self._drop_stream_conn()
+            return
+        if desktop_only and self._active_turn_sink is not None:
+            return
         self.cancel_warm()
         self._turn_gen += 1
         if sock := self._active_socket:
@@ -1639,12 +1679,18 @@ class RealtimeFront:
                 instruction, context=context, urgent=urgent, handoff_id=handoff_id, **extra_kwargs)
         except Exception as exc:
             result = {"ok": False, "error": str(exc)}
-        await self._on_backend_done(handoff_id, instruction, result)
+        await self._on_backend_done(handoff_id, instruction, result, origin=extra_kwargs.get("turn_context"))
 
-    async def _on_backend_done(self, handoff_id, instruction, result):
+    async def _on_backend_done(self, handoff_id, instruction, result, origin=None):
         summary = result.get("summary") or result.get("error") or "No summary returned."
         update = {"handoff_id": handoff_id, "instruction": instruction, "ok": result["ok"], "summary": summary}
-        await self._turn("Completion update: " + json.dumps(update), details=summary)
+        context = None
+        if origin is not None and origin.sink is not None:  # A sink turn's completion never speaks at the desk.
+            sink = origin.sink.followup() if origin.sink.followup else SILENT_SINK
+            context = TurnContext(uuid4().hex, origin.raw_text, origin.source, "", "", time.monotonic(), sink)
+        done = await self._turn("Completion update: " + json.dumps(update), details=summary, turn_context=context)
+        if context is not None and context.sink.finish:
+            context.sink.finish(done)
 
     async def handle_turn(self, text="", *, audio_wav=None, source="spoken", context_note="",
                           glance_note="", shots_cb=None, turn_context=None) -> dict:
@@ -1784,31 +1830,57 @@ class RealtimeFront:
         return task
 
     @asynccontextmanager
-    async def _turn_slot(self):
+    async def _turn_slot(self, turn_context=None):
         async with self._lock:
             self.busy = True
             try:
                 self._active_turn_task = asyncio.current_task()
+                if turn_context is not None:
+                    self._active_turn_id, self._active_turn_sink = turn_context.turn_id, turn_context.sink
                 yield
             finally:
                 self.busy = False
                 self._bridge(self.on_bridge_turn)
                 self._active_turn_task = None
+                self._active_turn_id = self._active_turn_sink = None
                 self.schedule_flush_deferred()
 
     async def _turn(self, text, *, audio_wav=None, details=None, context_note="", shots_cb=None, turn_context=None):
         turn_context = turn_context or TurnContext(uuid4().hex, text, "spoken", "", "", time.monotonic())
+        turn_id, task = turn_context.turn_id, asyncio.current_task()
+        self._turn_tasks[turn_id] = task
+        try:
+            return await self._turn_body(text, audio_wav=audio_wav, details=details, context_note=context_note,
+                                         shots_cb=shots_cb, turn_context=turn_context)
+        except asyncio.CancelledError:
+            if turn_id not in self._cancelled_turns or task is None:
+                raise
+            task.uncancel()  # Its own stop, such as while it waited for the lock: this turn alone ends.
+            return {"ok": False, "interrupted": True, "spoken": "", "thought": "", "tools": [], "handoffs": []}
+        finally:
+            if self._turn_tasks.get(turn_id) is task:
+                del self._turn_tasks[turn_id]
+            self._cancelled_turns.discard(turn_id)
+
+    async def _turn_body(self, text, *, audio_wav, details, context_note, shots_cb, turn_context):
+        sink = turn_context.sink
         expected_gen = self._turn_gen
         self.cancel_warm()
-        async with self._turn_slot():
+        async with self._turn_slot(turn_context):
             if self._closed:
                 return {"ok": False, "error": "The voice agent has stopped."}
             followup = details is not None
             if not followup:
                 self._preempt_compaction()
-            if not followup and expected_gen != self._turn_gen:
-                return {"ok": False, "interrupted": True, "spoken": "", "thought": "", "tools": [], "handoffs": []}
             gen = self._turn_gen
+
+            def stale():
+                """A sink turn ends only by its own stop. A desk turn also ends when the desk cuts every turn."""
+                return (self._closed or turn_context.turn_id in self._cancelled_turns
+                        or sink is None and gen != self._turn_gen)
+
+            if not followup and (turn_context.turn_id in self._cancelled_turns or sink is None and expected_gen != gen):
+                return {"ok": False, "interrupted": True, "spoken": "", "thought": "", "tools": [], "handoffs": []}
             previous = self._prompt_key, self._sections
             delta = await asyncio.to_thread(self._check_prompt_updates)
             main_delta_note, main_delta_seq = "", 0
@@ -1832,6 +1904,9 @@ class RealtimeFront:
             used, handoffs, thoughts, chunks, audible, failed_audio = [], [], [], [], [], []
 
             def queue(callback, sentence, **kwargs):
+                if sink is not None:
+                    callback(sentence, **kwargs)
+                    return
                 speech_id = self.queue_audio(None if followup else turn_context.turn_id, callback, sentence, **kwargs)
                 if speech_id:
                     self._queued_chunks[speech_id] = (sentence, audible)
@@ -1868,34 +1943,50 @@ class RealtimeFront:
                 loop.call_soon_threadsafe(speak, sentence)
 
             held_chunks = []
+            # A sink turn speaks to its own device: the desk's microphone and playback never hold it.
+            can_speak = (lambda: not self._closed) if sink is not None else self._can_speak_now
+            speak_chunk = sink.speak_chunk if sink is not None else self.on_speak_chunk
 
             def speak(sentence):
-                if followup and (held_chunks or not self._can_play_update(continuing=bool(chunks))):
+                if followup and sink is None and (held_chunks or not self._can_play_update(continuing=bool(chunks))):
                     held_chunks.append(sentence)
                     return
-                if (gen == self._turn_gen and self._can_speak_now()
+                if (not stale() and can_speak()
                         and not turn.cancelling() and not turn.done()):
                     chunks.append(sentence)
                     self._bridge(self.on_bridge_live, "speaking", "", " ".join(chunks))
-                    queue(self.on_speak_chunk, sentence, first=len(chunks) == 1, answer=followup or not handoffs)
+                    queue(speak_chunk, sentence, first=len(chunks) == 1, answer=followup or not handoffs)
+
+            def show_status(state, activity=""):
+                if sink is None:
+                    self._emit_status(state, activity)
+                else:
+                    self._bridge(self.on_bridge_live, state, activity, "")
+                    sink.status(state, activity)
+
+            def use(name):
+                used.append(name)
+                if sink is not None and sink.tool_start:
+                    sink.tool_start(name)
 
             if not followup:
-                self._emit_status("thinking", "")
+                show_status("thinking", "")
             try:
                 for round_no in range(MAX_TOOL_ROUNDS + 1):
                     # Check the thread name before speaking a direct send receipt.
-                    callback = enqueue if self.on_speak_chunk and not outcomes else None
+                    callback = enqueue if speak_chunk and not outcomes else None
                     round_began = time.monotonic()
                     round_timings = {}
                     rounds += 1
                     message = await asyncio.to_thread(self._complete_stream, messages, self.tools,
-                                                      on_sentence=callback, gen=gen, timings_out=round_timings)
+                                                      on_sentence=callback, gen=None if sink is not None else gen,
+                                                      timings_out=round_timings)
                     round_ms.append(round((time.monotonic() - round_began) * 1000))
                     if round_timings:
                         last_timings = round_timings
                     if BUDGET_DONE_MARKER in (message.get("reasoning_content") or ""):
                         budget_hits += 1
-                    if self._closed or gen != self._turn_gen:
+                    if stale():
                         interrupted = True
                         break
                     if not followup and round_no == 0:
@@ -1923,14 +2014,14 @@ class RealtimeFront:
                         status == "uncertain" for _, _, status in outcomes)
                     round_had_error = False
                     for call in calls:
-                        if self._closed or gen != self._turn_gen:
+                        if stale():
                             interrupted = True
                             break
                         function = call["function"]
                         name = function["name"]
                         if name not in ("send_to_t3_thread", "launch_t3_thread", "handoff_to_rook", "read_clipboard", "look_at_screen"):
                             round_terminal_only = False
-                        self._emit_status("thinking", TOOL_ACTIVITY.get(name, ""))
+                        show_status("thinking", TOOL_ACTIVITY.get(name, ""))
                         try:
                             args = json.loads(function.get("arguments") or "{}")
                             if not isinstance(args, dict):
@@ -1941,11 +2032,13 @@ class RealtimeFront:
                             if name in ("send_to_t3_thread", "launch_t3_thread", "handoff_to_rook"):
                                 outcomes.append((name, "that target", "failed"))
                         else:
-                            used.append(name)
+                            use(name)
                             mutating_t3 = name in ("send_to_t3_thread", "launch_t3_thread", "organize_t3_thread",
                                                    "organize_t3_threads", "rename_t3_thread", "interrupt_t3_thread") or (
                                                    name == "answer_t3_question" and args.get("action") == "respond")
-                            if not restricted and (name in self.actions or mutating_t3):
+                            # A plugin tool may change the desk, so a later failure never replays it on Main Rook.
+                            plugin_acts = name in self._plugin_tools and not self._plugin_tools[name].get("read_only")
+                            if not restricted and (name in self.actions or mutating_t3 or plugin_acts):
                                 acted = True
                             call_args = dict(args)
                             if name == "handoff_to_rook" and shots_cb is not None and call_args.get("include_screenshot"):
@@ -1978,7 +2071,7 @@ class RealtimeFront:
                                 self._remember(name, f"{result.get('title', '')} {json.dumps(args, ensure_ascii=False)}")
                             if name == "read_clipboard" and result.get("kind") == "image" and result.get("use_handoff"):
                                 img_bytes = result.pop("image_bytes", None)
-                                used.append("handoff_to_rook")
+                                use("handoff_to_rook")
                                 result = await self._call("handoff_to_rook", {
                                     "instruction": text or "Inspect the image copied to the clipboard.",
                                     "context": result.get("reason", "Owner copied an image to the clipboard."),
@@ -1987,7 +2080,7 @@ class RealtimeFront:
                             elif name == "read_clipboard":
                                 round_terminal_only = False
                             elif name == "look_at_screen" and result.get("use_handoff"):
-                                used.append("handoff_to_rook")
+                                use("handoff_to_rook")
                                 result = await self._call("handoff_to_rook", {
                                     "instruction": args.get("question") or text or "Inspect what is on screen.",
                                     "context": result.get("reason", "Local vision sidecar escalated screenshot."),
@@ -2000,7 +2093,7 @@ class RealtimeFront:
                                 work_note = f" Work item name: {args['new_work_name']}." if args.get("new_work_name") else ""
                                 context = (f"Use rook:delegate for T3 thread {args['thread_id']} on {args['machine']}. "
                                            f"{result.get('reason', '')}{work_note} {args.get('brief_summary', '')}").strip()
-                                used.append("handoff_to_rook")
+                                use("handoff_to_rook")
                                 result = await self._call("handoff_to_rook", {
                                     "instruction": args["verbatim_words"], "context": context}, handoffs, False, turn_context)
                             elif name == "launch_t3_thread" and result.get("use_handoff") and not result.get("uncertain"):
@@ -2008,14 +2101,14 @@ class RealtimeFront:
                                 mach_note = f" on {args['machine']}" if args.get("machine") else ""
                                 context = (f"Use rook:delegate to launch a T3 thread on project {args.get('project') or 'from context'}{mach_note}."
                                            f"{role_note} {result.get('reason', '')} {args.get('brief_summary', '')}").strip()
-                                used.append("handoff_to_rook")
+                                use("handoff_to_rook")
                                 result = await self._call("handoff_to_rook", {
                                     "instruction": args["verbatim_words"], "context": context}, handoffs, False, turn_context)
                             elif (isinstance(result, dict) and result.get("use_handoff") and not result.get("uncertain")
                                   and name not in ("send_to_t3_thread", "launch_t3_thread", "read_clipboard", "look_at_screen")):
                                 context = (f"Realtime tool {name} handed off ({result.get('reason') or result.get('error') or 'unavailable'}). "
                                            f"Tool args: {json.dumps(args, ensure_ascii=False)}").strip()
-                                used.append("handoff_to_rook")
+                                use("handoff_to_rook")
                                 result = await self._call("handoff_to_rook", {
                                     "instruction": text or f"Complete {name}.", "context": context}, handoffs, False, turn_context)
                             if mutating_t3 and result is not original:
@@ -2050,7 +2143,7 @@ class RealtimeFront:
             except asyncio.CancelledError:
                 interrupted = True
             except Exception as exc:
-                if gen != self._turn_gen or self._closed:
+                if stale():
                     interrupted = True
                 # A later failure must never replay an action or a sentence.
                 elif chunks:
@@ -2082,13 +2175,14 @@ class RealtimeFront:
                     pass
             if spoken:
                 self._remember("Rook", spoken)
-                if followup and (held_chunks or not chunks and not self._can_play_update()):
+                if followup and sink is None and (held_chunks or not chunks and not self._can_play_update()):
                     remaining = " ".join(held_chunks) if chunks else spoken
                     item = {"spoken": remaining, "details": details or spoken, "source": "handoff", "on_delivered": None}
                     self._deferred_updates.append(item)
                     self._log_deferred(item)
-                elif not chunks and self._can_speak_now():
-                    queue(self.on_speak, spoken, details=details or spoken, answer=followup or not handoffs)
+                elif not chunks and can_speak():
+                    queue(sink.speak if sink is not None else self.on_speak, spoken, details=details or spoken,
+                          answer=followup or not handoffs)
             self._maybe_schedule_compaction()
             if audio_wav and self.config.get("warm_prefix"):
                 loop.call_soon(self.schedule_warm)
@@ -3282,6 +3376,66 @@ async def _check():
             assert vision_calls == [("Status?", "monitor")]
             assert plugin_calls == [("omarchy", "omarchy-window", "window", {"action": "center", "target": "Shell"})]
             assert "[Screen glance (DP-1)]" in requests[-2]["messages"][-1]["content"]
+            # A phone's sink turn: its words go to the sink alone, even while the desk records. A stop of one turn
+            # leaves the others, the desk's talk key leaves it, a broken stream after a plugin tool never falls back,
+            # and its handoff answers on the sink's own follow-up, quiet on PASS, never at the desk.
+            desk_said, phone_said, phone_status, phone_tools, follow_said, finished = [], [], [], [], [], []
+
+            async def handed(instruction, **kw):
+                return {"ok": True, "summary": "Built."}
+
+            front_sink = RealtimeFront(
+                dict(config, compact_tokens=240000), dispatch_backend=handed,
+                on_speak=lambda text, **kw: desk_said.append(text), can_speak_cb=lambda: False,
+                on_speak_chunk=lambda text, **kw: desk_said.append(text),
+                plugin_tools=[{"plugin": "omarchy", "name": "window", "description": "Window control",
+                               "parameters": {"type": "object", "properties": {"action": {"type": "string"}}},
+                               "relay_command": "omarchy-window", "timeout_s": 3.0}],
+                plugin_tool_cb=lambda pid, rcmd, tname, a, t, turn_context: {"ok": True})
+
+            def heard_chunk(text, **kw):
+                phone_said.append(text)
+                heard.set()
+
+            phone_sink = TurnSink(lambda text, **kw: phone_said.append(text), heard_chunk,
+                                  lambda state, activity="": phone_status.append((state, activity)),
+                                  followup=lambda: TurnSink(lambda text, **kw: follow_said.append(text),
+                                                            lambda text, **kw: follow_said.append(text), _quiet,
+                                                            finish=finished.append),
+                                  tool_start=phone_tools.append)
+
+            def on_phone(turn_id, text="Hi"):
+                return TurnContext(turn_id, text, "typed", "", "", time.monotonic(), phone_sink)
+
+            replies.append([{"content": "Phone hello. "}])
+            r_phone = await front_sink.handle_turn("Hi", source="typed", turn_context=on_phone("p1"))
+            assert r_phone["ok"] and r_phone["spoken"] == "Phone hello." and phone_said and not desk_said, r_phone
+            assert ("thinking", "") in phone_status
+            heard.clear()
+            hold.clear()
+            replies.append([{"content": "Long phone answer. "}, "hold", {"content": "Never said."}])
+            running = asyncio.create_task(front_sink.handle_turn("Story", turn_context=on_phone("p2")))
+            assert await asyncio.to_thread(heard.wait, 0.8)
+            waiting = asyncio.create_task(front_sink.handle_turn("Next", turn_context=on_phone("p3")))
+            await asyncio.sleep(0.05)
+            front_sink.interrupt(desktop_only=True)
+            front_sink.interrupt(turn_id="p3")
+            assert (await waiting)["interrupted"] and not running.done()
+            front_sink.interrupt(turn_id="p2")
+            hold.set()
+            assert (await running)["interrupted"] and "Never said." not in " ".join(phone_said)
+            replies.extend([{"tool_calls": [call("window", action="close", target="Shell")]}, ["disconnect"]])
+            r_plugin = await front_sink.handle_turn("Close Shell.", turn_context=on_phone("p4"))
+            assert r_plugin["ok"] and not r_plugin.get("fallback") and phone_tools[-1] == "window", r_plugin
+            replies.extend([{"tool_calls": [call("handoff_to_rook", instruction="Build it.")]}, {"content": "PASS"}])
+            r_hand = await front_sink.handle_turn("Build it.", turn_context=on_phone("p5", "Build it."))
+            assert r_hand["spoken"] == "Working on that now." and phone_said[-1] == r_hand["spoken"]
+            await asyncio.gather(*front_sink.active_handoffs)
+            assert len(finished) == 1 and not follow_said and not desk_said, (finished, follow_said)
+            replies.append([{"content": "The build is done. "}])
+            await front_sink._on_backend_done("h1", "Build it.", {"ok": True, "summary": "Built."}, origin=on_phone("p6"))
+            assert follow_said == ["The build is done."] and len(finished) == 2 and not desk_said, follow_said
+            await front_sink.close()
             # Verify deferred proactive update is NOT swallowed by a deterministic 1-round send receipt,
             # flushes immediately afterward, and runs on_delivered once actually spoken.
             speak_allowed = [False]

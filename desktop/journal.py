@@ -23,6 +23,7 @@ from uuid import uuid4
 
 FRONT_RELAY_SOURCES = frozenset({"watch", "inbox", "status", "job", "batch", "back", "timer", "nudge", "startup"})
 SILENT_FRONT_SOURCES = frozenset({"realtime_handoff", "realtime_audit"})
+SILENT_SQL = "('realtime_audit', 'realtime_handoff')"  # SILENT_FRONT_SOURCES, as SQL: phones never show them.
 
 ENDED = ("closed", "interrupted", "empty")  # A row in any of these states owes the owner nothing.
 TABLES = (
@@ -680,7 +681,7 @@ class Journal:
     def roam_turns_since(self, seq):
         rows = self.read(
             "SELECT t.turn_id, t.seq, t.prompt_override, r.source, r.text AS request_text, "
-            "f.user_text AS front_prompt, coalesce(r.answer, f.assistant_text) AS reply, "
+            "f.user_text AS front_prompt, f.source AS front_source, coalesce(r.answer, f.assistant_text) AS reply, "
             "CAST(coalesce(r.at, f.at) * 1000 AS INTEGER) AS created_at "
             "FROM roam_turns t LEFT JOIN requests r ON r.turn = t.turn_id "
             "LEFT JOIN front_turns f ON f.turn_id = t.turn_id WHERE t.seq > ? ORDER BY t.seq", (seq,))
@@ -691,7 +692,7 @@ class Journal:
                 continue
             override = row["prompt_override"]
             if row["front_prompt"] is not None:
-                source = "spoken"
+                source = "typed" if row["front_source"] == "typed" else "spoken"
                 prompt = override if override else row["front_prompt"]
                 label = None
             else:
@@ -1800,9 +1801,10 @@ def read_snapshot(file, brain):
         conn.execute("BEGIN")
         high = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
         rows = conn.execute(
-            f"SELECT * FROM requests WHERE coalesce(brain, client) = ? AND source != 'realtime_audit' AND state != 'empty' AND (state IN {IN_FLIGHT} "
-            f"OR seq IN (SELECT seq FROM requests WHERE coalesce(brain, client) = ? AND state NOT IN {IN_FLIGHT} "
-            "AND state != 'empty' AND source != 'realtime_audit' ORDER BY seq DESC LIMIT ?)) ORDER BY seq",
+            f"SELECT * FROM requests WHERE coalesce(brain, client) = ? AND source NOT IN {SILENT_SQL} AND state != 'empty' "
+            f"AND (state IN {IN_FLIGHT} OR seq IN (SELECT seq FROM requests WHERE coalesce(brain, client) = ? AND state "
+            f"NOT IN {IN_FLIGHT} AND state != 'empty' AND source NOT IN {SILENT_SQL} ORDER BY seq DESC LIMIT ?)) "
+            "ORDER BY seq",
             (brain, brain, SNAPSHOT_EXCHANGES)).fetchall()
         notices = conn.execute("SELECT id, kind, at FROM notices WHERE cleared IS NULL AND client = ? ORDER BY at, id",
                                (brain,)).fetchall()
@@ -1829,7 +1831,7 @@ def read_events(file, cursor, upto):
             return None
         rows = conn.execute("SELECT seq, kind, body FROM events WHERE seq > ? AND seq <= ? "
                             "AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.turn = events.turn "
-                            "AND r.source = 'realtime_audit') ORDER BY seq",
+                            f"AND r.source IN {SILENT_SQL}) ORDER BY seq",
                             (cursor, upto)).fetchall()
         conn.execute("COMMIT")
     finally:

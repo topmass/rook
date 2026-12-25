@@ -16756,6 +16756,126 @@ def check_phone():
         c.phone.speech_workers.pop("p-other", None)
         c.stop_voice, c.stamp, agent.held = real_stop_voice, None, False
 
+        # Realtime mode on a phone: the front answers the phone's request, and its words, speech and activity go to
+        # that device alone, never to the desk. A stop, images, or a device whose window Rook looks at go to Main
+        # Rook. Only a front that says fallback hands a request on, and a stop or the desk's talk key cut only their own.
+        class Front:
+            busy = False
+
+            def __init__(self):
+                self.scripts, self.seen, self.stops, self.cut = [], [], [], asyncio.Event()
+                self._deferred_updates = []
+
+            def __getattr__(self, name):  # Main Rook's own front hooks do nothing here.
+                return lambda *a, **k: None
+
+            async def handle_turn(self, text="", *, turn_context=None, **kw):
+                self.seen.append((text, kw.get("context_note"), turn_context))
+                return await self.scripts.pop(0)(turn_context.sink)
+
+            def interrupt(self, turn_id=None, *, desktop_only=False):
+                self.stops.append((turn_id, desktop_only))
+                if turn_id is not None:
+                    self.cut.set()
+
+        async def noon(sink, words="It is noon.", tools=("get_local_time",)):
+            sink.status("thinking", "")
+            for tool in tools:
+                sink.tool_start(tool)
+            sink.speak_chunk(words, first=True, answer=True)
+            return {"ok": True, "spoken": words, "tools": list(tools), "handoffs": []}
+
+        async def clip(text):
+            return "audio/ogg", b"OggS" + text.encode()
+
+        def clips(turn):
+            return {entry[0] for entry in c.phone.speech_store._items.values() if entry[1] == turn}
+
+        front, count, desk_words, real_render = Front(), len(agent.turns), len(said), c.render_speech
+        c.realtime_front, c.render_speech = front, clip
+        front.scripts.append(noon)
+        _, typed_rt, _ = await http(c, "POST", "/command", {"id": "c-rt1", "kind": "ask", "text": "What time?"}, cookie)
+        await until(lambda: state_of(c, typed_rt["turn"])[0] == "closed")
+        row = c.journal.read("SELECT answer, tools, source FROM requests WHERE turn = ?", (typed_rt["turn"],))[0]
+        assert tuple(row) == ("It is noon.", "get_local_time", "typed"), tuple(row)
+        assert len(agent.turns) == count and len(said) == desk_words and not clips(typed_rt["turn"])
+        assert front.seen[-1][0] == "What time?" and "typed this on" in front.seen[-1][1], front.seen[-1]
+        assert c.journal.read("SELECT source FROM front_turns WHERE turn_id = ?", (typed_rt["turn"],))[0][0] == "typed"
+        front.scripts.append(noon)  # Spoken: its speech renders for that device alone.
+        c.phone.voice_turns["t-rt2"] = "dev-rt"
+        await c.phone.run_ask("dev-rt", "c-rt2", "t-rt2", "What time is it?", source="spoken")
+        await until(lambda: clips("t-rt2") == {"dev-rt"} and not c.phone.speech_workers.get("t-rt2"))
+        assert len(said) == desk_words and len(agent.turns) == count and "t-rt2" not in c.phone.voice_turns
+        assert c.phone.realtime_route("dev-rt", "c-x", None)  # The gate: a stop, images or a looked-at window go on.
+        c.phone.images[("dev-rt", "c-img")] = [{"data": b"x", "label": None, "copies": 1, "at": time.monotonic()}]
+        assert not c.phone.realtime_route("dev-rt", "c-img", None) and not c.phone.realtime_route("dev-rt", "c-x", "")
+        c.phone.images.pop(("dev-rt", "c-img"))
+        with patch.object(c.phone, "surface", return_value=SimpleNamespace(abilities=session.SURFACE_LOOK)):
+            assert not c.phone.realtime_route("dev-rt", "c-x", None)
+        seen = len(front.seen)
+        assert await c.phone_realtime_turn("dev-rt", "t-rt6", "Stop.", "typed", "") == "fallback"
+        assert len(front.seen) == seen
+
+        async def fall(sink):
+            return {"ok": False, "fallback": True, "error": "The server is down."}
+        front.scripts.append(fall)  # The front said nothing and did nothing: Main Rook takes it, voice kept.
+        c.phone.voice_turns["t-rt4"] = "dev-rt"
+        await c.phone.run_ask("dev-rt", "c-rt4", "t-rt4", "Plan my day.", source="spoken")
+        await until(lambda: state_of(c, "t-rt4")[0] == "closed" and clips("t-rt4") == {"dev-rt"})
+        assert agent.turns[-1][0] == "t-rt4" and len(agent.turns) == count + 1
+        assert c.journal.read("SELECT count(*) FROM requests WHERE turn = 't-rt4'")[0][0] == 1
+
+        async def broke(sink):
+            sink.tool_start("window")
+            return {"ok": False, "error": "The stream broke.", "tools": ["window"], "handoffs": []}
+        front.scripts.append(broke)  # It may have acted: it never goes again.
+        await c.phone.run_ask("dev-rt", "c-rt5", "t-rt5", "Close the shell.", source="typed")
+        await until(lambda: state_of(c, "t-rt5")[0] == "interrupted")
+        assert len(agent.turns) == count + 1
+
+        async def held_turn(sink):
+            sink.tool_start("get_local_time")
+            await front.cut.wait()
+            return {"ok": False, "interrupted": True, "spoken": "", "tools": ["get_local_time"], "handoffs": []}
+        front.scripts.append(held_turn)
+        holding = asyncio.create_task(c.phone.run_ask("dev-rt", "c-rt3", "t-rt3", "Count slowly.", source="typed"))
+        await until(lambda: c.rt_phone_turn == "t-rt3")
+        assert [line["turn"] for line in c.phone.running_activity()] == ["t-rt3"]  # A phone that attaches sees it.
+        c.phone.activity("t-rt3", "thinking")
+        c.phone.turn_ended()  # Main Rook's turn ends: the phone turn keeps its line.
+        assert [line["turn"] for line in c.phone.lines] == ["t-rt3"]
+        c.owner_cut()  # The desk's talk key leaves it.
+        assert front.stops[-1] == (None, True) and not holding.done()
+        assert c.stop_turn("t-rt3") and front.stops[-1] == ("t-rt3", False)
+        await asyncio.wait_for(holding, 3)
+        await until(lambda: state_of(c, "t-rt3")[0] == "interrupted")
+        assert c.journal.read("SELECT tools FROM front_turns WHERE turn_id = 't-rt3'")[0][0] == "get_local_time"
+        assert c.journal.read("SELECT tools FROM requests WHERE turn = 't-rt3'")[0][0] == "get_local_time"
+        assert not c.phone.lines and c.rt_phone_turn is None
+
+        async def handed(sink):
+            sink.speak_chunk("Working on that now.", first=True, answer=False)
+            return {"ok": True, "spoken": "Working on that now.", "tools": ["handoff_to_rook"], "handoffs": ["h1"]}
+        front.scripts.append(handed)  # A handoff answers later as a new turn on that device, and PASS stays quiet.
+        c.phone.voice_turns["t-rt7"] = "dev-rt"
+        await c.phone.run_ask("dev-rt", "c-rt7", "t-rt7", "Build it.", source="spoken")
+        sink = front.seen[-1][2].sink
+        sink.followup().finish({"ok": True, "spoken": ""})
+        done = sink.followup()
+        done.speak_chunk("The build is done.", first=True, answer=True)
+        done.finish({"ok": True, "spoken": "The build is done."})
+        completions = lambda: c.journal.read("SELECT turn, client, answer, state FROM requests WHERE source = 'handoff'")
+        await until(lambda: len(completions()) == 1 and completions()[0]["state"] == "closed")
+        completion = completions()[0]
+        assert (completion["client"], completion["answer"]) == ("dev-rt", "The build is done."), tuple(completion)
+        await until(lambda: clips(completion["turn"]) == {"dev-rt"})
+        assert [line for line in said[desk_words:] if b'"warm"' not in line] == [], said[desk_words:]  # The cut warms.
+        mark = c.journal.high  # Main Rook's handoff prompts never show on a phone.
+        c.journal.accept("t-hidden", c.run_id, "realtime_handoff", "A handoff prompt.", client="desktop")
+        assert "t-hidden" not in {r["turn"] for r in (await http(c, "GET", "/snapshot", cookie=cookie))[1]["requests"]}
+        assert not [e for e in await c.phone.events_after(mark, c.journal.high) if e.data.get("turn") == "t-hidden"]
+        c.realtime_front, c.render_speech = None, real_render
+
         # Early test 2: a late tap cannot answer the next card. Card A on two clients, A answered, B opened, then A's
         # late answer from the other client: B stays waiting. A late answer from the overlay is refused the same way.
         first, second = await attach(c, cookie), await attach(c, cookie)

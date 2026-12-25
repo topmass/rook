@@ -3484,6 +3484,7 @@ class Companion:
     sends_task = None  # The start's lookup of sends whose outcome the last runs never saw.
     phone = None  # The session for clients that attach, such as the owner's phone, from __init__.
     realtime_front = None
+    rt_phone_turn = None  # The phone turn the realtime front answers now, beside any Main Rook turn.
     backend_silent_turns = frozenset()
     front_relay_turns = frozenset()
     phone_turns = frozenset()  # Turns a device sent, whose answers go to that device and are not spoken here.
@@ -6535,7 +6536,7 @@ class Companion:
                     self.retrying = False
                     self.turn_sent_quotes = {}
                     self.pending_quote_calls = {}
-                if self.phone and (self.phone.lines or self.phone.draft_timer) and not self.pending_turns:
+                if self.phone and (self.phone.lines or self.phone.draft_timers) and not self.pending_turns:
                     self.phone.turn_ended()
                 answer = message.get("result") or "\n".join(message.get("errors") or [])
                 # A failed turn is said in one sentence. A signed-out agent: the person hears how to sign in, and a
@@ -7617,6 +7618,10 @@ class Companion:
     def stop_turn(self, turn=None):
         """The owner's Stop: the overlay's button, or a device's stop that names its turn. A turn that ended, or that is not
         the running one, is not stopped, so two stops at once stop it once. Return whether a turn was stopped."""
+        if turn is not None and turn == self.rt_phone_turn and self.realtime_front is not None:
+            self.realtime_front.interrupt(turn_id=turn)  # That phone turn alone: the desk's turn goes on.
+            self.phone.stop_speech(turn)
+            return True
         has_phone_speech = bool(turn is not None and self.phone and self.phone.has_speech(turn))
         if turn is not None and turn not in self.pending_turns and not has_phone_speech:
             return False
@@ -7626,7 +7631,7 @@ class Companion:
             self.interrupt()
             if turn is None:
                 self.clear_playback(list(self.deliveries))
-            if self.phone and (self.phone.lines or self.phone.draft_timer):
+            if self.phone and (self.phone.lines or self.phone.draft_timers):
                 self.phone.turn_ended()
             if self.last_reply:
                 self.show("result", details=self.last_reply["details"])
@@ -13542,6 +13547,90 @@ class Companion:
             self.show(None, activity="")
             self.show_resting()
 
+    async def phone_realtime_turn(self, device_id, turn, text, source, said):
+        """A phone's request in realtime mode, as PhoneSession.run_ask routes it: the realtime front answers it, and
+        its speech, drafts and activity go to that device alone, never to the desk. A handoff it makes answers later on
+        that device too, as a new turn, unless Rook answers PASS. Return "fallback" when Main Rook should take it
+        instead, "error" when it failed after it may have acted, so it never goes again, or None when it ended."""
+        if self.realtime_front is None or stop_intent(text):  # A typed stop goes as Main Rook takes it.
+            return "fallback"
+        phone, began, words = self.phone, time.monotonic(), []
+        phone.note_turn_origin(turn, device_id, source)
+        wants_voice = phone.wants_voice(turn)
+        self.accept_request(turn, source, text, client=device_id)
+        self.away_asked = None
+
+        def put(sentence, **_):
+            words.append(sentence)
+            if self.live_clients():
+                phone.draft(turn, " ".join(words))
+            if phone.wants_voice(turn):
+                phone.queue_speech(turn, [part for _, part in voice_parts(sentence)])
+
+        def status(state, activity=""):
+            if state == "thinking" and not activity and self.live_clients():
+                phone.activity(turn, "thinking")
+
+        def tool_start(name):
+            self.journal_write("tools", turn, [name])  # Before it runs: a restart or a stop knows what it did.
+            if self.live_clients():
+                phone.tool(turn, name, {})
+
+        def followup():
+            completion, parts = str(uuid4()), []  # A new turn: the phone plays clips only of turns it knows.
+
+            def put_done(sentence, **_):
+                if not parts:
+                    phone.note_turn_origin(completion, device_id, "handoff")
+                    if wants_voice:
+                        phone.voice_turns[completion] = device_id
+                    self.journal_write("accept", completion, self.run_id, "handoff", f"Follow-up to: {text}", None,
+                                       True, (), device_id)
+                parts.append(sentence)
+                if wants_voice:
+                    phone.queue_speech(completion, [part for _, part in voice_parts(sentence)])
+
+            def finish(result):
+                if not parts:  # PASS: the phone hears nothing more.
+                    return
+                if wants_voice:
+                    phone.finish_speech_queue(completion)
+                self.journal_write("answer", [completion], " ".join(parts))
+                self.journal_write("close", [completion])
+
+            return realtime_front.TurnSink(put_done, put_done, realtime_front._quiet, finish=finish)
+
+        sink = realtime_front.TurnSink(put, put, status, followup=followup, tool_start=tool_start)
+        self.rt_phone_turn = turn
+        try:
+            result = await self.realtime_front.handle_turn(
+                text=text, source=source, context_note=said,
+                turn_context=realtime_front.TurnContext(turn, text, source, "", "", began, sink))
+        finally:
+            if self.rt_phone_turn == turn:
+                self.rt_phone_turn = None
+            phone.turn_ended(turn=turn)
+        self.log("realtime_turn", source=source, client=device_id, seconds=round(time.monotonic() - began, 2),
+                 tools=result.get("tools") or [], handoffs=len(result.get("handoffs") or ()),
+                 spoken_chars=len(result.get("spoken") or ""), interrupted=bool(result.get("interrupted")),
+                 fallback=bool(result.get("fallback")), **({"error": result["error"]} if result.get("error") else {}))
+        if result.get("fallback") is True:  # Nothing was said or done: Main Rook takes it, with its voice kept.
+            return "fallback"
+        if result.get("ok") or result.get("interrupted") and result.get("tools"):
+            if self.journal:
+                try:
+                    self.journal.record_front_turn(turn, text, result.get("spoken") or "", source=source,
+                                                   tools=result.get("tools") or ())
+                except Exception as exc:
+                    self.log("realtime_transcript_failed", turn=turn, error=repr(exc))
+        if result.get("ok"):
+            phone.finish_speech_queue(turn)
+            self.settle_request([turn], result.get("spoken") or "", False, False)
+            return None
+        phone.stop_speech(turn)
+        self.journal_write("close", [turn], "interrupted", "stop" if result.get("interrupted") else "error")
+        return None if result.get("interrupted") else "error"
+
     async def ask_typed(self, text, images=()):
         """Go as the owner's spoken words go once heard (record): Enter cuts Rook's speech as the talk key does, and
         the words steer a running turn or start one, with the same screenshot. A typed message waits only for the one
@@ -13591,8 +13680,8 @@ class Companion:
         heard = (self.stamp if speaking and self.stamp and self.stamp.get("turns") and self.stamp.get("began")
                  and self.latest_turn not in self.pending_turns else None)
         self.stop_voice()
-        if self.realtime_front is not None:
-            self.realtime_front.interrupt()
+        if self.realtime_front is not None:  # The desk's talk key never cuts a phone's realtime turn.
+            self.realtime_front.interrupt(desktop_only=True)
         if self.voice and self.voice.returncode is None:  # An idle medium voice server wakes while the owner talks.
             send(self.voice, {"type": "warm"})
         return speaking, heard

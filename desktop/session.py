@@ -414,7 +414,7 @@ class PhoneSession:
         self.marks = None  # The lists' marks as a client last read them, the watcher's baseline.
         self.lines = deque(maxlen=ACTIVITY_LINES)  # The running turn's activity, while a client is attached.
         self.draft_at = 0.0  # When the last draft went out, on the monotonic clock.
-        self.draft_timer = None  # A draft that waits for the end of its window.
+        self.draft_timers = {}  # turn: a draft that waits for the end of its window.
         self.drafted = (None, None)  # The turn and text of the last draft sent.
         self.speech_store = SpeechStore()  # Rendered phone audio clips, bounded in count, bytes, and age.
         self.voice_turns = {}  # turn: device_id for phone turns whose answers should be rendered as speech.
@@ -513,9 +513,9 @@ class PhoneSession:
         push_always = os.environ.get("ROOK_PUSH_ALWAYS", "").strip() == "1"
         if isinstance(data, dict):
             turn = data.get("turn")
-            if data.get("source") == "realtime_audit":
-                self._turn_origin[turn] = {"source": "realtime_audit"}
-            if self._turn_origin.get(turn, {}).get("source") == "realtime_audit":
+            if data.get("source") in journal.SILENT_FRONT_SOURCES:  # Rook's own prompts: never on a phone.
+                self._turn_origin[turn] = {"source": data["source"]}
+            if self._turn_origin.get(turn, {}).get("source") in journal.SILENT_FRONT_SOURCES:
                 return
             if kind == "speech" and turn and data.get("id"):
                 self._turn_speech[turn] = data["id"]
@@ -853,27 +853,39 @@ class PhoneSession:
     def draft(self, turn, text, force=False):
         """The answer so far, whole, at most four times a second: a draft inside the window waits for its end, so a
         pause never leaves the phone behind. force sends it at once, as an empty draft when a tool call clears the
-        commentary before it."""
+        commentary before it. Each turn's waiting draft is its own, so two turns at once never drop each other's."""
         now = time.monotonic()
-        if self.draft_timer:
-            self.draft_timer.cancel()
-            self.draft_timer = None
+        if timer := self.draft_timers.pop(turn, None):
+            timer.cancel()
         if (turn, text) == self.drafted:  # Nothing new, such as a second tool call in a row.
             return
         if force or turn != self.drafted[0] or now - self.draft_at >= DRAFT_SECONDS:
             self.draft_at, self.drafted = now, (turn, text)
             self.live("draft", {"turn": turn, "text": text})
         else:
-            self.draft_timer = self.c.loop.call_later(self.draft_at + DRAFT_SECONDS - now, self.draft, turn, text, True)
+            self.draft_timers[turn] = self.c.loop.call_later(self.draft_at + DRAFT_SECONDS - now, self.draft, turn,
+                                                             text, True)
 
-    def turn_ended(self):
-        """No turn runs any more: its activity lines go, and a draft still waiting is dropped."""
+    def turn_ended(self, turn=None):
+        """A turn ended: its activity lines go, and its draft still waiting is dropped. With no turn, every turn's
+        go, except a phone's realtime turn that still runs."""
+        keep = getattr(self.c, "rt_phone_turn", None)
+        ended = (lambda t: t == turn) if turn is not None else (lambda t: keep is None or t != keep)
+        kept = [line for line in self.lines if not ended(line["turn"])]
         self.lines.clear()
-        self.drafted = (None, None)
+        self.lines.extend(kept)
+        if ended(self.drafted[0]):
+            self.drafted = (None, None)
         self._notify_bridge()
-        if self.draft_timer:
-            self.draft_timer.cancel()
-            self.draft_timer = None
+        for waiting in [t for t in self.draft_timers if ended(t)]:
+            self.draft_timers.pop(waiting).cancel()
+
+    def note_turn_origin(self, turn, device_id, source):
+        """Record the device a turn came from, for its routing, where no accepted event says so."""
+        self._turn_origin[turn] = {"client": device_id, "source": source}
+        if len(self._turn_origin) > 64:
+            self._turn_origin.pop(next(iter(self._turn_origin)))
+        self._phone_session_at = time.monotonic()
 
     # Phone voice rendering and clip serving.
     def wants_voice(self, turn):
@@ -978,8 +990,8 @@ class PhoneSession:
                     data["turn"],
                     {"client": str(data.get("client") or ""), "source": str(data.get("source") or "")},
                 )
-            if isinstance(data, dict) and (data.get("source") == "realtime_audit" or
-                    self._turn_origin.get(data.get("turn"), {}).get("source") == "realtime_audit"):
+            if isinstance(data, dict) and (data.get("source") in journal.SILENT_FRONT_SOURCES or
+                    self._turn_origin.get(data.get("turn"), {}).get("source") in journal.SILENT_FRONT_SOURCES):
                 continue
             out.append(server.Event(kind, self._annotate_route(kind, data, replay=True, seq=seq), seq))
         return out
@@ -1019,10 +1031,15 @@ class PhoneSession:
         """The running turn's latest activity lines. A client that attaches mid-turn, with none kept while nobody was
         attached, gets one line from what the desk shows now, as it is known."""
         turn = self.c.latest_turn if self.c.latest_turn in self.c.pending_turns else None
-        if turn is None:
+        realtime = getattr(self.c, "rt_phone_turn", None)  # A phone's realtime turn runs beside Main Rook's.
+        if turn is None and realtime is None:
             return []
-        if self.lines:
-            return [line for line in self.lines if line["turn"] == turn]
+        if self.lines or turn is None:
+            found = [line for line in self.lines if line["turn"] in (turn, realtime) and line["turn"] is not None]
+            if realtime is not None and not any(line["turn"] == realtime for line in found):
+                kind, label = ACTIVITY["thinking"]
+                found.append({"turn": realtime, "kind": kind, "label": relay.settings.render(label), "icon": kind})
+            return found
         state = self.c.overlay_last.get("state")
         key = {"thinking": "thinking", "permission": "card", "speaking": "speaking"}.get(state)
         if state == "thinking" and self.c.overlay_last.get("activity"):
@@ -1390,6 +1407,14 @@ class PhoneSession:
                 shots += [image["data"] for image in images]
         return f"{first} {said}".rstrip() + (f"\n{data}" if data else ""), shots
 
+    def realtime_route(self, device_id, command_id, heeded):
+        """Whether this request goes to the realtime front: only in realtime mode, and never a stop, a request with
+        images, or one from a device whose own window Rook looks at. Those go to Main Rook, as at the desk."""
+        here = self.surface(device_id)
+        return (self.c.realtime_front is not None and heeded is None and not self.c.exit.is_set()
+                and not self.c.stopping() and not self.images.get((device_id, command_id))
+                and not (here and SURFACE_LOOK <= here.abilities))
+
     def request_state(self, turn):
         conn = journal.reader(self.c.journal.file)
         try:
@@ -1403,7 +1428,7 @@ class PhoneSession:
         Rook. No screenshot of the desk: the desk is not the device. A device with a surface gives its own window
         instead (request_label). A stop word cuts the running turn first, as at the desk. Its images stay in the store,
         counted and unpruned, until the turn goes."""
-        images = None
+        images, routed = None, None
         try:
             heeded = await self.c.heed_stop(text, client=device_id) if source == "spoken" else None
             if heeded is True:  # A bare stop: nothing goes to the agent.
@@ -1412,6 +1437,13 @@ class PhoneSession:
                 self.c.journal_write("command_done", device_id, command_id, "done")
                 return
             async with self.c.turn_lock:
+                if self.realtime_route(device_id, command_id, heeded):  # It never waits for Main Rook to be idle.
+                    said = (await self.request_label(device_id, label, source, []))[0]
+                    routed = "fallback"  # Until it returns: a failure inside closes a row the front took.
+                    routed = await self.c.phone_realtime_turn(device_id, turn, text, source, said)
+                    if routed != "fallback":
+                        self.c.journal_write("command_done", device_id, command_id, "dispatched")
+                        return
                 await self.c.ensure_agent()
                 while True:  # A turn that started inside submit sends this one back here, to wait again.
                     while not self.c.idle():
@@ -1428,6 +1460,8 @@ class PhoneSession:
         except Exception as error:  # Its row stays queued, and the next start gives it again.
             self.voice_turns.pop(turn, None)
             self.c.log("phone_ask_failed", turn=turn, error=repr(error))
+            if routed == "fallback" and await asyncio.to_thread(self.request_state, turn) == "accepted":
+                self.c.journal_write("close", [turn], "interrupted", "error")  # The front took it: no start gives it.
             self.c.journal_write("command_done", device_id, command_id, "failed")
             return
         finally:
