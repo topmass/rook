@@ -1142,7 +1142,7 @@ def onboard_command(argv):
     t3_build = (len(parts) == 3 and parts[0] in EFFORT_OPTIONS and re.fullmatch(word, parts[1])
                 and parts[2] in settings.EFFORTS)
     if builder != "skip" and not t3_build and not re.fullmatch(rf"{word}(:{word})?", builder):
-        sys.exit("--builder takes skip, a thread id, or provider:model:effort, such as claudeAgent:claude-opus-5-6:high, "
+        sys.exit("--builder takes skip, a thread id, or provider:model:effort, such as claudeAgent:claude-opus-5-5:high, "
                  f"with a provider of {' or '.join(EFFORT_OPTIONS)} and an effort of {', '.join(settings.EFFORTS)}.")
     if choices["everystate"] not in ("yes", "no") or choices["shared-agents"] not in ("yes", "no"):
         sys.exit("--everystate and --shared-agents take yes or no.")

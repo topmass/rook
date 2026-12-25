@@ -85,7 +85,7 @@ Speech recognition may write "soul" or "sole" for Sol, "terror" or "tera" for Te
 
 When ⟦owner⟧ splits the work between models, such as "use Sol for the backend and Opus for the UI", the work still goes to one main thread. It is the project's existing main thread, or a new one on the `build` role. Look each part's model up with one `relay.py models pick` call per family, made side by side. Put one delegation line per part in the constraints:
 
-> ⟦Owner⟧ asked for this split. Delegate the backend work to provider codex, model gpt-6.2-sol, with reasoningEffort=high. Delegate the UI work to provider claudeAgent, model claude-opus-5-6, with effort=high. You orchestrate, integrate, and verify both parts yourself.
+> ⟦Owner⟧ asked for this split. Delegate the backend work to provider codex, model gpt-6.2-sol, with reasoningEffort=high. Delegate the UI work to provider claudeAgent, model claude-opus-5-5, with effort=high. You orchestrate, integrate, and verify both parts yourself.
 
 When ⟦owner⟧ names a model that matches no family and no role, start nothing. Tell ⟦him⟧ the name you heard and that you could not match it. The `pi` provider also exists. Use it only when ⟦owner⟧ names Pi.
 

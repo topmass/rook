@@ -47,9 +47,9 @@ PAPER = (0.91, 0.895, 0.86)  # A light desktop behind the light theme's stills.
 LIGHT = "--light" in sys.argv
 SCALE = 2.0 if "--2x" in sys.argv else 1.0  # The camera's scale, for the clip mode's 2x frames.
 SWEEP = False  # The sweep mode: every count, the big lists and the model's full self-check (see check).
-FAMILIES = [("claudeAgent", "claude-opus-5-6"), ("antigravity", "gemini-3-pro"), ("codex", "gpt-6.2-sol"),
+FAMILIES = [("claudeAgent", "claude-opus-5-5"), ("antigravity", "gemini-3-pro"), ("codex", "gpt-6.2-sol"),
             ("herdr", None), ("claudeAgent", "claude-fable-5-2"), ("pi", None), ("codex", "gpt-6.1-terra"),
-            ("antigravity", "claude-opus-5-6"), ("claudeAgent", "claude-haiku-5-5"), ("herdr", None)]
+            ("antigravity", "claude-opus-5-5"), ("claudeAgent", "claude-haiku-5-5"), ("herdr", None)]
 NAMES = [  # Invented thread titles at real length, 27 to 45 characters.
     "Installer suites from a tagless clone", "Neon review of the landing pass",
     "Feed reader keeps its place on reload", "Herdr pane titles follow the thread",
@@ -580,8 +580,8 @@ def check():
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # A stopped check still reaps its children.
         core = child(os.path.abspath(fc.__file__), "core")
         apart = child(os.path.abspath(__file__), "cases")  # CASES_APART, beside this process's own.
-    assert fm.family_of("claudeAgent", "claude-opus-5-6") == "bell" and fm.family_of("antigravity", None) == "whorl"
-    assert fm.family_of("antigravity", "claude-opus-5-6") == "bell" and fm.family_of("codex", "gpt-6.2-sol") == "star"
+    assert fm.family_of("claudeAgent", "claude-opus-5-5") == "bell" and fm.family_of("antigravity", None) == "whorl"
+    assert fm.family_of("antigravity", "claude-opus-5-5") == "bell" and fm.family_of("codex", "gpt-6.2-sol") == "star"
     assert fm.family_of("herdr", None) == fm.family_of(None, None) == fm.family_of("pi", "x") == "pod"
     assert [fm.family_of(agent, None) for agent in ("claudeAgent", "codex", "antigravity", "pi")] == [
         "bell", "star", "whorl", "pod"], "an agent kind with no model"

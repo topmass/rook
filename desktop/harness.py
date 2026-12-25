@@ -730,7 +730,7 @@ class Claude(Harness):
     short = "Claude"  # In the permission card: "Claude requests Bash."
     # Its stream names a tool before the tool can run, so a request with no tool mark ran no tool.
     marks_tools_first = True
-    model, effort = "claude-opus-5-6", "medium"  # The defaults, when the settings name none.
+    model, effort = "claude-opus-5-5", "medium"  # The defaults, when the settings name none.
     can_fork = True
 
     def signin_status(self, env=None):

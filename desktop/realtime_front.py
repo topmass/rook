@@ -3409,7 +3409,7 @@ async def _check():
 
             # Verify direct T3 MCP delegation tools (list projects, launch, multi-thread settle, rename, interrupt, pending).
             proj_cb = AsyncMock(return_value={"ok": True, "machine": "local", "projects": [{"project_id": "p1", "name": "demo-research"}]})
-            launch_cb = AsyncMock(return_value={"ok": True, "thread_id": "t-9", "title": "New thread", "project": "demo-research", "model": "Opus 5.6 high"})
+            launch_cb = AsyncMock(return_value={"ok": True, "thread_id": "t-9", "title": "New thread", "project": "demo-research", "model": "Opus 5.5 high"})
             org_cb = AsyncMock(return_value={"ok": True, "thread_id": "t-1", "action": "settle", "title": "Research 1"})
             org_many_cb = AsyncMock(return_value={"ok": True, "action": "settle", "matched": 9, "succeeded": 9, "failed": 0, "titles": ["R1"]})
             upd_cb = AsyncMock(return_value={"ok": True, "thread_id": "t-9", "title": "GPU Notes"})

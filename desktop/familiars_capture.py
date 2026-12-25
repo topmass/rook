@@ -370,7 +370,7 @@ def orrery(out, at):
     sc = new_scene(W / SCALE)
     flock = orrery_flock(fm.COMPANION, ORRERY, {"t0": 3, "t2": 2, "t3": 1}, asking=("t1",), measure=cam.measure,
                          measure_label=cam.measure_label)
-    flock.detail("t0", model="claude-opus-5-6", doing="Writing the landing copy", since=-260.0)
+    flock.detail("t0", model="claude-opus-5-5", doing="Writing the landing copy", since=-260.0)
     flock.land("d0", "Docs Pass", -250.0)  # Two earlier flights, landed 4 min and 1 min ago.
     flock.land("d1", "Voice Takes", -70.0)
     pre = 8.0
@@ -743,7 +743,7 @@ def landed_room(n=20, seconds=120.0):
     st, ns = flock.stage, flock.stage.name_scale
     tids = list(flock.bodies)
     for tid in tids:
-        flock.detail(tid, model="claude-opus-5-6", doing="Writing the landing copy for the new release page",
+        flock.detail(tid, model="claude-opus-5-5", doing="Writing the landing copy for the new release page",
                      since=-260.0)
     worst, gone = 1e9, False
     for f in range(-120, round(seconds * FPS)):
@@ -1969,7 +1969,7 @@ def check(timed=True):
     # An agent kind with no model picks its family by its own name, camel case and all.
     kinds = {("claudeAgent", None): "bell", ("codex", None): "star", ("codexAgent", None): "star",
              ("antigravity", None): "whorl", ("antigravityAgent", None): "whorl", ("piAgent", None): "pod",
-             ("herdr", None): "pod", ("pi", "claude-opus-5-6"): "bell", ("antigravity", "claude-sonnet-5-6"): "bell",
+             ("herdr", None): "pod", ("pi", "claude-opus-5-5"): "bell", ("antigravity", "claude-sonnet-5-6"): "bell",
              ("claudeAgent", "gpt-6.2-sol"): "star", ("someAgent", None): "pod"}
     wrong = {k: fm.family_of(*k) for k, want in kinds.items() if fm.family_of(*k) != want}
     print(f"families: {len(kinds) - len(wrong)} of {len(kinds)} agent and model pairs right" +
@@ -1986,7 +1986,7 @@ def check(timed=True):
             keep_off.append((-st.hint[0] - 16.0, st.hint[1] - 16.0, st.hint[0] + 16.0, st.hint[2] + 16.0))
         tids = list(flock.bodies)
         for tid in tids:
-            flock.detail(tid, model="claude-opus-5-6", doing="Writing the landing copy for the new release page",
+            flock.detail(tid, model="claude-opus-5-5", doing="Writing the landing copy for the new release page",
                          since=-260.0)
         for f in range(0, round(60.0 * FPS), 5):
             now = f / FPS

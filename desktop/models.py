@@ -270,7 +270,7 @@ def _family_version(slug, family, prefix):
     m = re.fullmatch(rf"{pre}-(\d+)(?:[.-](\d+))?-{fam}", low)
     if m:
         return (int(m.group(1)), int(m.group(2) or 0))
-    # Style B: claude-opus-5-6, claude-fable-5-2, claude-opus-5
+    # Style B: claude-opus-5-5, claude-fable-5-2, claude-opus-5
     m = re.fullmatch(rf"{pre}-{fam}-(\d+)(?:[.-](\d+))?", low)
     if m:
         return (int(m.group(1)), int(m.group(2) or 0))
@@ -278,7 +278,7 @@ def _family_version(slug, family, prefix):
 
 
 def _spoken_version(family, ver):
-    """Format an auto-upgraded spoken label such as 'Astra 6.4' or 'Opus 5.6'."""
+    """Format an auto-upgraded spoken label such as 'Astra 6.4' or 'Opus 5.7'."""
     name = family[0].upper() + family[1:]
     return f"{name} {ver[0]}.{ver[1]}" if ver[1] else f"{name} {ver[0]}"
 
@@ -689,7 +689,7 @@ def lookup(data, text, have):
 
 
 def said(chosen):
-    """A pick as a person says it, such as "Opus 5.6 high"."""
+    """A pick as a person says it, such as "Opus 5.5 high"."""
     return f"{chosen['spoken']} {chosen['effort']}"
 
 
@@ -1027,7 +1027,7 @@ def check():
                      "t3: --provider codex --model gpt-6.1-terra --option reasoningEffort=high",
                      "herdr: --kind codex --model gpt-6.1-terra --effort high"], lines
     lines = pick_lines(lookup(data, "build", every), "herdr")
-    assert lines == ["Model: Opus 5.6 high.", "herdr: --kind claude --model claude-opus-5-6 --effort high",
+    assert lines == ["Model: Opus 5.5 high.", "herdr: --kind claude --model claude-opus-5-5 --effort high",
                      "Next if it fails: Neon high."], lines
     assert "Note: Fable 5.2 is expensive" in pick_lines(lookup(data, "plan_lead", every))[0]
     assert "fresh context" in pick_lines(lookup(data, "checker", {"claudeAgent"}))[0]
@@ -1035,19 +1035,19 @@ def check():
     # The brief block: single picks, ordered candidates for the differs roles, the planning line, and the mixed line
     # only when Opus and Neon are both here.
     block = render_brief_block(data, every)
-    for words in ("## Model routing", "Build and UI design: Opus 5.6 high.", "3D design: Opus 5.6 high.",
+    for words in ("## Model routing", "Build and UI design: Opus 5.5 high.", "3D design: Opus 5.5 high.",
                   "Backend with no AI in it: Sol 6.2 high.", "Writing and machine learning: Neon high.",
                   "Bulk fixes and research: Terra 6.1 high.", "Research swarms: Luna 6 max.",
-                  "Post-work checker: first of Neon high, Sol 6.2 high, Terra 6.1 high, Opus 5.6 high that did not do "
-                  "the work.", "Pre-PR review: first of Opus 5.6 high, Neon high, Astra 6.3 high, Sol 6.2 high that did "
+                  "Post-work checker: first of Neon high, Sol 6.2 high, Terra 6.1 high, Opus 5.5 high that did not do "
+                  "the work.", "Pre-PR review: first of Opus 5.5 high, Neon high, Astra 6.3 high, Sol 6.2 high that did "
                   "not do the work.", "Planning: Fable 5.2 high writes the plan, Astra 6.3 high reviews and adds notes, "
-                  "Fable 5.2 settles consensus and finalizes, Opus 5.6 high orchestrates implementation.",
+                  "Fable 5.2 settles consensus and finalizes, Opus 5.5 high orchestrates implementation.",
                   "Work that mixes Opus and Neon: Fable 5.2 high may coordinate both", "models brief` anytime"):
         assert words in block, (words, block)
     assert len(block.splitlines()) <= 10 and "⟦" not in block, block
     alone = render_brief_block(data, {"claudeAgent"})
-    assert "Post-work checker: Opus 5.6 high, in a fresh context that did not see the work." in alone, alone
-    assert "Planning: Fable 5.2 high writes the plan, Opus 5.6 high reviews" in alone and "mixes" not in alone, alone
+    assert "Post-work checker: Opus 5.5 high, in a fresh context that did not see the work." in alone, alone
+    assert "Planning: Fable 5.2 high writes the plan, Opus 5.5 high reviews" in alone and "mixes" not in alone, alone
     gemini = render_brief_block(data, {"antigravity"})
     assert "a fresh-context Neon high reviews" in gemini and "Bulk fixes and research: Neon medium." in gemini, gemini
     assert "Work that mixes" not in render_brief_block(data, {"claudeAgent", "codex"})
@@ -1068,7 +1068,7 @@ def check():
         # set: comments and other keys stay, the line is replaced in place or added, and the file parses back.
         own.write_text("# The owner's routes.\n[roles]\n# Reviews.\npr_review = [\"sol:high\"]  # since Monday\n\n"
                        "[providers.codex]\navailable = false\n")
-        assert "Saved checker: Sol 6.2 high, Opus 5.6 xhigh" in set_role("checker", "sol, opus:xhigh", own)
+        assert "Saved checker: Sol 6.2 high, Opus 5.5 xhigh" in set_role("checker", "sol, opus:xhigh", own)
         text = own.read_text()
         assert text == ("# The owner's routes.\n[roles]\n# Reviews.\npr_review = [\"sol:high\"]  # since Monday\n"
                         "checker = [\"sol:high\", \"opus:xhigh\"]\n\n[providers.codex]\navailable = false\n"), text
@@ -1109,7 +1109,7 @@ def check():
         # Graceful offline fallback when T3 userdata and cache are absent.
         off_snap, off_block = render_prompt_table(
             own=own, live_by_machine={}, which=lambda cli: f"/bin/{cli}", acp=base / "none")
-        assert not off_snap["t3_live"] and "T3 unreachable" in off_block and "claude-opus-5-6" in off_block, off_block
+        assert not off_snap["t3_live"] and "T3 unreachable" in off_block and "claude-opus-5-5" in off_block, off_block
         assert len(off_block) < 3500, len(off_block)
         # On-disk T3 userdata reader (runtime + manifest + settings).
         (t3_dir / "server-runtime.json").write_text(json.dumps({"serverVersion": "0.1.18", "startedAt": "2026-12-14T10:00:00Z"}))
@@ -1168,15 +1168,15 @@ def check():
             opt_key, opt_val = next(iter(opts.items()))
             assert opt_key in EFFORT_OPTIONS and isinstance(opt_val, str) and opt_val, parsed
         # Owner explicit family pin and provider disable are respected over live T3.
-        own.write_text('[families.opus]\nid = "claude-opus-5-6"\n[providers.codex]\navailable = false\n')
+        own.write_text('[families.opus]\nid = "claude-opus-5-5"\n[providers.codex]\navailable = false\n')
         snap_pin, block_pin = render_prompt_table(
             own=own, live_by_machine=live, which=lambda _: None, acp=base / "none")
-        assert snap_pin["families"]["opus"][1] == "claude-opus-5-6" and snap_pin["roles"]["backend"][0] != "codex"
+        assert snap_pin["families"]["opus"][1] == "claude-opus-5-5" and snap_pin["roles"]["backend"][0] != "codex"
         own.unlink()
         # Delta detection: identical snapshot emits "", added/upgraded model emits a concise change-note.
         assert render_table_delta(snap1, snap1, block1) == ""
         delta = render_table_delta(off_snap, snap1, block1)
-        assert "upgraded opus claude-opus-5-6 -> claude-opus-5-7" in delta and "--- Live model table ---" in delta, delta
+        assert "upgraded opus claude-opus-5-5 -> claude-opus-5-7" in delta and "--- Live model table ---" in delta, delta
         # stat_stamp changes when a watched file changes.
         st1 = stat_stamp(own=own, userdata=t3_dir, cache=cache_file)
         (t3_dir / "server-runtime.json").write_text(json.dumps({"serverVersion": "0.1.19"}))

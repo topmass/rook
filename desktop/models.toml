@@ -5,7 +5,7 @@
 #   available = false
 
 [families]
-opus   = { provider = "claudeAgent", id = "claude-opus-5-6",   spoken = "Opus 5.6" }
+opus   = { provider = "claudeAgent", id = "claude-opus-5-5",   spoken = "Opus 5.5" }
 fable  = { provider = "claudeAgent", id = "claude-fable-5-2",  spoken = "Fable 5.2",  note = "expensive; use sparingly for big-picture planning" }
 sonnet = { provider = "claudeAgent", id = "claude-sonnet-5-6", spoken = "Sonnet 5.6" }
 haiku  = { provider = "claudeAgent", id = "claude-haiku-5-5",  spoken = "Haiku 5.5" }

@@ -2220,8 +2220,8 @@ def check_agent():
     real = harness.HARNESSES["antigravity"]
     harness.HARNESSES["antigravity"] = Standin
     claude, problem = harness.pick({})
-    assert type(claude) is harness.Claude and (claude.model, claude.effort, problem) == ("claude-opus-5-6", "medium", None)
-    assert claude.command("p", {}, "s", "d", ())[2:6] == ["--model", "claude-opus-5-6", "--effort", "medium"]
+    assert type(claude) is harness.Claude and (claude.model, claude.effort, problem) == ("claude-opus-5-5", "medium", None)
+    assert claude.command("p", {}, "s", "d", ())[2:6] == ["--model", "claude-opus-5-5", "--effort", "medium"]
     chosen, problem = harness.pick({"agent": "antigravity", "agent_effort": "high"})
     assert type(chosen) is Standin and (chosen.model, chosen.effort, problem) == ("gemini-4-neon", "high", None)
     Standin.problem = "agy is not installed"
@@ -2250,7 +2250,7 @@ def check_agent():
                                                                                      "agent_model": "gemini-4-neon"}
     assert relay.valid({"agent": "codex", "agent_model": "gpt-6.2-sol"}) == {"agent": "codex",
                                                                               "agent_model": "gpt-6.2-sol"}
-    assert relay.valid({"agent": "codex", "agent_model": "claude-opus-5-6"}) == {"agent": "codex"}
+    assert relay.valid({"agent": "codex", "agent_model": "claude-opus-5-5"}) == {"agent": "codex"}
     assert relay.settings.render(f"Agent line.\n\nTell {OWNER}") in startup_turn(time.time(), "", None, "Agent line.")
 
     # An approval echoes the tool's input byte for byte: owner tokens in data are never filled in.
@@ -4011,7 +4011,7 @@ def check_agent():
                 assert c.health["claude"]["quota"]["seven_day"]["percent"] == 90
                 # Resetting non-default agent_model back to default does not short-circuit as "already running".
                 c.agent_name, c.fallback, c.switch_task = "claude", None, None
-                c.agent_choice = {"agent": "claude", "agent_model": "claude-opus-5-6"}
+                c.agent_choice = {"agent": "claude", "agent_model": "claude-opus-5-5"}
                 c.pick_agent = lambda *a, **k: (None, "stub refusal")
                 reset_res = await c.agent_use_request(["claude"], "{}")
                 assert not reset_res["ok"] and "stub refusal" in reset_res["error"], reset_res
@@ -4400,7 +4400,7 @@ def check_agent():
                 # The flights list: from T3's state and the roster's Herdr rows, state only from them. A thread whose
                 # run ended, on a machine that still answers, lands and stays KEEP_SECONDS. One on a machine that does
                 # not answer is dropped. Every string is cleaned and cut as the send fan's are.
-                live = {"thread": "t1", "title": "Build the feed", "model": "claude-opus-5-6", "provider": "claudeAgent",
+                live = {"thread": "t1", "title": "Build the feed", "model": "claude-opus-5-5", "provider": "claudeAgent",
                         "started": "2026-12-05T10:00:00Z", "questions": 0, "approvals": 0, "children": [
                             {"id": "s1", "thread": "c1", "title": "Design A", "model": "claude-haiku-5-5",
                              "provider": "claudeAgent", "origin": "provider_native", "started": "2026-12-05T10:01:00Z",
@@ -4420,7 +4420,7 @@ def check_agent():
                 assert list(first) == ["herdr:host-b/cc", "herdr:pi-1", f"{local_m}/t3", f"{local_m}/t1"], list(first)
                 one = first[f"{local_m}/t1"]
                 assert {k: one[k] for k in ("name", "agent", "model", "machine", "state", "finished")} == {
-                    "name": "Build the feed", "agent": "claudeAgent", "model": "claude-opus-5-6", "machine": local_m,
+                    "name": "Build the feed", "agent": "claudeAgent", "model": "claude-opus-5-5", "machine": local_m,
                     "state": "working", "finished": None}
                 assert one["since"] == int(datetime(2026, 12, 5, 10, tzinfo=timezone.utc).timestamp())
                 assert one["doing"].startswith("Wire the flights feed w") and len(one["doing"]) == t3_state.TEXT_CAP
@@ -4504,13 +4504,13 @@ def check_agent():
                     # roster reads that machine, and lands when a read that began after the launch does not name it.
                     c.show = lambda *args, **kwargs: None
                     c.fan = {"turn": 1, "new": False, "rows": [{"id": "k-l", "name": "Far work", "outcome": "pending",
-                                                                "machine": "host-b", "model": "claude-opus-5-6"}]}
+                                                                "machine": "host-b", "model": "claude-opus-5-5"}]}
                     c.fan_flight("k-l", "host-b/tl")
 
                     def far():
                         return next(f for f in [m["flights"] for m in heard if "flights" in m][-1] if f["id"] == "host-b/tl")
                     await asyncio.sleep(0.06)
-                    assert (far()["state"], far()["model"], far()["machine"]) == ("working", "claude-opus-5-6", "host-b")
+                    assert (far()["state"], far()["model"], far()["machine"]) == ("working", "claude-opus-5-5", "host-b")
                     c.roster.flights["host-b"] = (time.monotonic(), [])
                     await asyncio.sleep(0.06)
                     assert far()["state"] == "working", far()  # A read that began before the launch says nothing of it.
@@ -4522,14 +4522,14 @@ def check_agent():
                     # Launch with generateTitle=True spawns an unnamed planet (preserving model/agent/machine), stays
                     # unnamed while T3 holds "New thread", then adopts T3's generated title live and syncs roster.
                     c.fan = {"turn": 1, "new": False, "rows": [{"id": "k-gen", "name": "rook", "outcome": "pending",
-                                                                "machine": local_m, "model": "claude-opus-5-6",
+                                                                "machine": local_m, "model": "claude-opus-5-5",
                                                                 "agent": "claudeAgent", "launch": True, "unnamed": True}]}
                     c.roster.put({"machine": local_m, "id": "t-gen", "project": "rook", "scope": "p-rook",
                                   "title": "", "status": "running", "settled": False, "snoozed": False})
                     c.fan_flight("k-gen", f"{local_m}/t-gen")
                     await asyncio.sleep(0.06)
                     gen_f = next(f for f in [m["flights"] for m in heard if "flights" in m][-1] if f["id"] == f"{local_m}/t-gen")
-                    assert (gen_f["name"], gen_f["model"], gen_f["agent"]) == ("", "claude-opus-5-6", "claudeAgent"), gen_f
+                    assert (gen_f["name"], gen_f["model"], gen_f["agent"]) == ("", "claude-opus-5-5", "claudeAgent"), gen_f
                     feed["now"] = [live, {**live, "thread": "t-gen", "title": "New thread"}]
                     await asyncio.sleep(0.06)
                     gen_f2 = next(f for f in [m["flights"] for m in heard if "flights" in m][-1] if f["id"] == f"{local_m}/t-gen")
@@ -4550,7 +4550,7 @@ def check_agent():
                     c.remote_flights_wake = asyncio.Event()
                     c.flights_sent = [
                         {"id": f"{local_m}/t-live", "name": "Live work", "agent": "claudeAgent",
-                         "model": "claude-opus-5-6", "machine": local_m, "state": "working", "children": []},
+                         "model": "claude-opus-5-5", "machine": local_m, "state": "working", "children": []},
                         {"id": "host-b/t-idle", "name": "Idle remote", "agent": "codex",
                          "model": "gpt-6.3-astra", "machine": "host-b", "state": "landed", "children": []},
                     ]
@@ -5462,7 +5462,7 @@ print(json.dumps({{"type": "result", "is_error": "FAIL" in text, "result": "Fork
         assert asyncio.run(claude.fork_once(question, claude.workspace, env)) == f"Fork heard {len(question)}"
         argv = json.loads((scratch / "argv.json").read_text())
         fork = argv[argv.index("--session-id") + 1]
-        assert argv[:6] == ["-p", "--model", "claude-opus-5-6", "--effort", "medium", "--resume"], argv
+        assert argv[:6] == ["-p", "--model", "claude-opus-5-5", "--effort", "medium", "--resume"], argv
         assert argv[argv.index("--resume") + 1] == "main-1" and "--fork-session" in argv and fork != "main-1"
         assert argv[argv.index("--tools") + 1] == "" and "--strict-mcp-config" in argv, argv
         assert "--disable-slash-commands" in argv and argv[-2:] == ["--output-format", "json"], argv

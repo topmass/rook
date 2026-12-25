@@ -599,7 +599,7 @@ def check():
     assert decide("Write", {"TargetFile": "~/.ssh/authorized_keys"}, ()) == "deny"  # A protected root, too.
     assert decide("Read", {"Path": f"{Path.home()}/.agents/skills/some-skill/SKILL.md"}, ()) == "allow"
     assert bash("t3 thread start /home/x/rook - --json --title \"Pair the link remover\" --provider claudeAgent "
-                "--model claude-opus-5-6 <<'B'\nRemove the project link.\nB") == "allow"
+                "--model claude-opus-5-5 <<'B'\nRemove the project link.\nB") == "allow"
     assert [bash(c) for c in ("touch x", "rm -rf /tmp/x", "ls; rm x", "ls $(rm x)", "git push", "rg --pre sh x",
                               "python3 /tmp/relay.py set")] == ["ask"] * 7
     # A program is safe only by its bare name or the exact path PATH finds: never ./ls or /tmp/x/cat.
@@ -668,7 +668,7 @@ def check():
     assert [bash(c) for c in ("t3 thread send abc - --json",
                               "t3 thread send abc - --json <<'BRIEF'\nGo; rm -rf /\nBRIEF",
                               "t3 thread start /home/x/rook - --json --title \"Fix the bar\" --provider claudeAgent "
-                              "--model claude-opus-5-6 --option effort=high <<'BRIEF'\nThe brief.\nBRIEF"
+                              "--model claude-opus-5-5 --option effort=high <<'BRIEF'\nThe brief.\nBRIEF"
                               )] == ["allow"] * 3
     assert [bash(c) for c in ("t3 thread send abc - --json; rm x", "t3 thread send abc && rm x",
                               "t3 thread send a | tee o",
