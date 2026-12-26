@@ -120,7 +120,7 @@ OWN_STARTERS = desk.LazyPath(lambda: CONFIG.with_name("starters"))
 STARTER_TITLES = {"lead": "{project}", "architect": "Architect: {project}", "designer": "Designer: {project}"}
 STARTER_ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 STARTER_USAGE = ("Usage: relay.py starter list | starter new ID --project FOLDER [--general] [--orchestrator t3|herdr] "
-                 "[--dry-run]")
+                 "[--dry-run]. Deprecated: start a standing thread only when the owner asks for one.")
 GENERAL = "All projects"  # A general starter's title word: one set that lives in one project and serves them all.
 
 
@@ -685,51 +685,70 @@ def research_project(deadline):
             f"The research project at {words[-1]} already exists.")
 
 
-def starter_runs():
-    """The spoken models the starters run on here, and the turn that asks to set them up, or None with no model."""
-    have = models.available(CATALOG)
-    try:
-        picks = {sid: starter_pick(sid, have) for sid in ("architect", "lead", "designer")}
-    except ValueError:
-        return None
-    labels = {"architect": "Architect", "lead": "Tech Builder", "designer": "Designer"}
-    runs = ", ".join(f"the {labels[sid]} on {p['spoken']} at {p['effort']} effort" for sid, p in picks.items())
-    plan_lead = models.resolve(CATALOG, "plan_lead", have)
-    plan_review = models.resolve(CATALOG, "plan_review", have, against=plan_lead["family"]) if plan_lead else None
-    if plan_lead and plan_review and not plan_review["fresh_context"]:
-        planning = f" For planning, {plan_lead['spoken']} writes the plan and {plan_review['spoken']} reviews it."
-    elif plan_lead:
-        planning = f" For planning, {plan_lead['spoken']} writes the plan and reviews it in a fresh pass."
-    else:
-        planning = ""
-    costly = {p["spoken"] for p in (*picks.values(), plan_lead, plan_review) if p and p["note"]}
-    notes = "".join(f" {spoken} costs more, so it stays for that one job." for spoken in sorted(costly))
-    return (f"  Models: \"I'd run {runs}.{planning}{notes} You can change these any time in the models file in my "
-            "settings folder, or just by asking me.\" Share this in the same starter-threads turn (naming only the "
-            "roles offered or chosen, and including the planning line for Architect).\n")
+# The work the scan names a model for, as a person says it, and the app each provider comes with.
+WORK_ROLES = (("plan_lead", "plans"), ("plan_review", "reviews plans"), ("build", "builds"), ("design_ui", "designs UI"),
+              ("backend", "handles backend work"), ("research", "researches"))
+PROVIDER_APPS = {"claudeAgent": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
 
 
-# The offer of starters bundled into one turn.
-STARTER_OFFER = ("  Offer the recommended Architect (planning) and Tech Builder (building) pair (plus optional "
-                 "Designer), where new builds are planned with the strongest available model and checked by another "
-                 "model when available before coding starts. You can always add them later.\n")
-NO_STARTERS = "Starter threads: no Claude Code, Antigravity or Codex is here to run one. Ask nothing, and give no --starters."
+def spoken_list(names):
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
-def starter_line():
-    """The scan's starter thread lines: with Herdr, standing threads for the project the person works on most, on the
-    models this machine runs, bundled into one turn. With T3 Code, relay.py onboard --projects gives them."""
-    runs = starter_runs()
-    if runs is None:
-        return NO_STARTERS
-    return ("Starter threads: only with T3 Code or Herdr from the coding tool step. With Pi or no tool, ask nothing and "
-            "give no --starters. With T3 Code, follow the Starter threads lines of relay.py onboard --projects. With "
-            "Herdr, bundle into one turn:\n"
-            + STARTER_OFFER
-            + "  Ask: \"Want me to start the recommended Architect and Tech Builder threads (or another mix), and "
-              "which project do you work on most?\" If they have none, ask for a first project name and use its "
-              "folder for --main-project.\n"
-            + runs + "  Values: --starters architect,lead[,designer] --main-project <folder>.")
+def work_models_line(have=None):
+    """The scan's work models line: who plans, reviews plans, builds, designs UI, handles backend work and researches,
+    from the apps found here, for one short turn. Nothing is written unless the person asks for a change."""
+    have = models.available(CATALOG) if have is None else have
+    picks = {}
+    for role, _ in WORK_ROLES:
+        against = (picks.get("plan_lead") or {}).get("family") if role == "plan_review" else None
+        picks[role] = models.resolve(CATALOG, role, have, against=against)
+    chosen = [(job, picks[role]) for role, job in WORK_ROLES if picks[role]]
+    if not chosen:
+        return "Work models: no Claude Code, Antigravity or Codex is here to run work. Ask nothing, and give no --roles."
+    same = len({p["effort"] for _, p in chosen}) == 1
+    groups = {}
+    for job, p in chosen:
+        name = p["spoken"] if same else f"{p['spoken']} at {p['effort']} effort"
+        groups.setdefault(name, []).append(job + (" in a fresh context" if p["fresh_context"] else ""))
+    who = [f"{name} {spoken_list(jobs)}" for name, jobs in groups.items()]
+    who = ", ".join(who[:-1]) + ", and " + who[-1] if len(who) > 1 else who[0]
+    costly = sorted({p["spoken"] for _, p in chosen if p["note"]})
+    apps = spoken_list([app for pid, app in PROVIDER_APPS.items() if pid in have])
+    return (f"Work models: from {apps}. Say: \"Based on {apps}, {who}"
+            + (f", all at {chosen[0][1]['effort']} effort" if same else "") + "."
+            + (f" {spoken_list(costly)} " + ("costs more, so it stays for that one job." if len(costly) == 1 else
+                                             "cost more, so they stay for those jobs.") if costly else "")
+            + " I start a fresh thread for each task, and keep one standing build thread only for my own code.\" "
+            "Ask: \"Sound good, or want to change any of them?\" On yes, give no --roles. For a change, give --roles "
+            "\"ROLE=FAMILY:EFFORT[,FAMILY:EFFORT] ...\" with the roles plan_lead, plan_review, build, design_ui, backend "
+            "and research, such as --roles \"plan_lead=astra:high design_ui=neon:high\".")
+
+
+def parse_roles(text):
+    """--roles as ({role: "family:effort,..."}, catalog): space-separated ROLE=CANDIDATE[,CANDIDATE] assignments,
+    each role once, every candidate a family Rook knows at an effort it takes. Exit with the reason before any file
+    changes."""
+    data = models.load()
+    found = {}
+    for item in text.split():
+        role, sep, value = item.partition("=")
+        role = role.strip().lower()
+        if not sep or not role or not value.strip(", "):
+            sys.exit(f"{item!r} is not a role choice. --roles takes ROLE=FAMILY:EFFORT[,FAMILY:EFFORT], separated by "
+                     "spaces, such as \"plan_lead=astra:high design_ui=neon:high\".")
+        if role in found:
+            sys.exit(f"--roles names {role} twice. Give each role once.")
+        if role not in data["roles"]:
+            sys.exit(f"{role!r} is not a role. --roles takes {', '.join(data['roles'])}. A new role comes later, "
+                     "with relay.py models set ROLE \"FAMILY:EFFORT\" --new.")
+        try:
+            found[role] = [models.candidate(data, part) for part in value.split(",") if part.strip()]
+        except ValueError as error:
+            sys.exit(f"--roles {role}: {error}")
+    if not found:
+        sys.exit("--roles needs at least one ROLE=FAMILY:EFFORT.")
+    return {role: ",".join(f"{family}:{effort}" for family, effort in picks) for role, picks in found.items()}, data
 
 
 def project_root(folder):
@@ -741,47 +760,30 @@ def project_root(folder):
 
 
 def projects_lines(folders):
-    """The coding tool and starter thread lines from T3 Code's projects, the folders t3_project_list gave: how many
-    there are, and whether most live in one folder. While projects exist, onboarding makes no new project: the
-    starters go into projects the person picks, or one general set lives in one of them, never in the folder that
-    holds them. With none, the person chooses one main folder, and onboarding makes the first project there."""
-    runs = starter_runs()
+    """The coding tool and first project lines from T3 Code's projects, the folders t3_project_list gave: how many
+    there are, and whether most live in one folder. While projects exist, onboarding makes no new project. With none,
+    the person chooses one main folder, and onboarding makes the first project there."""
     if not folders:
         return ("T3 Code projects: none yet, so T3 Code may be new here.\n"
                 "  Coding tool. Instead of its question, Say: \"You don't have any projects in T3 Code yet, so let's "
                 "choose one main folder for your coding and work projects, like a Code folder or a Work folder.\" Ask: "
                 "\"Where would you like it?\" Values: --orchestrator t3 --projects-folder <folder>.\n"
-                "Starter threads: bundle into one turn.\n"
-                "  Ask: \"What should your first project be called, and should I start the recommended Architect and "
-                "Tech Builder threads in it? If nothing comes to mind, I'll make a research project instead.\" A name: "
-                "give --first-project <projects folder>/<name>. Nothing in mind: give --research-project and no "
-                "--starters.\n"
-                + ("" if runs is None else STARTER_OFFER + runs +
-                   "  Values: --starters architect,lead[,designer] --main-project <the first project's folder>."))
+                "First project: Ask: \"What should your first project be called? If nothing comes to mind, I'll make a "
+                "research project instead.\" A name: give --first-project <projects folder>/<name>. Nothing in mind: "
+                "give --research-project.")
     roots = [project_root(folder) for folder in folders]
     top = max(dict.fromkeys(roots), key=roots.count)  # The most common, the first seen on a tie.
     most = roots.count(top) * 2 > len(roots)
     noticed = "your home folder" if top == Path.home() else f"your {top.name} folder"
     new = Path.home() / "Code" if top == Path.home() else top  # New projects get a folder of their own, never home.
-    lines = [f"T3 Code projects: {len(folders)}. " + (f"Most live in {top}." if most else
-                                                      f"They live in {len(set(roots))} different folders."),
-             "  Coding tool. Say: \"" + (f"I notice most of your projects live in {noticed}." if most else
-                                         "I notice your projects live in a few different folders.") + "\" Ask: \"Shall I "
-             f"send work to T3 Code, and start new projects in your {new.name} folder?\" Values: --orchestrator t3 "
-             f"--projects-folder {new}, or the folder they name."]
-    if runs is None:
-        return "\n".join(lines + [NO_STARTERS])
-    lines += ["Starter threads: standing helper threads inside the projects they already have. Make no new project for "
-              "them, and give no --research-project unless they ask for a research project. Bundle into one turn.",
-              "  Say: \"I can also set up my recommended Architect for planning and Tech Builder for coding (plus an "
-              "optional Designer), either inside the projects you pick, or I can make one general set that works across "
-              "all your projects. You can always ask me for them later.\"",
-              "  Ask: \"Want those set up now, and if so, which projects should get them or which project should hold "
-              "one general set?\" Keep each project's folder for --main-project, and give --general for one general "
-              "set. Only ask a quick follow-up if they pick a general set without naming the project.",
-              runs.rstrip("\n"),
-              "  Values: --starters architect,lead[,designer] --main-project <folder>[,<folder>] [--general]."]
-    return "\n".join(lines)
+    return "\n".join([f"T3 Code projects: {len(folders)}. " + (f"Most live in {top}." if most else
+                                                               f"They live in {len(set(roots))} different folders."),
+                      "  Coding tool. Say: \"" + (f"I notice most of your projects live in {noticed}." if most else
+                                                  "I notice your projects live in a few different folders.")
+                      + "\" Ask: \"Shall I send work to T3 Code, and start new projects in your "
+                      f"{new.name} folder?\" Values: --orchestrator t3 --projects-folder {new}, or the folder they name.",
+                      "First project: they have projects already. Make no new project, and give no --research-project "
+                      "unless they ask for a research project."])
 
 
 def require_t3_pair(saved):
@@ -988,7 +990,7 @@ def onboard_scan(as_tool=None):
                         + ("" if claude else " The shared system needs Claude Code, which is not installed."))
           + " The coding agent offers the shared memory during setup, so ask nothing about it.")
     print(build_thread_line(as_tool == "t3" if as_tool else bool(shutil.which("t3"))))
-    print(starter_line())
+    print(work_models_line())
     if as_tool:
         print(f"Rehearsal stand-in for {as_tool}, not this machine:")
         print("\n".join(STAND_INS[as_tool]))
@@ -1054,7 +1056,7 @@ def onboard_command(argv):
     memory is installed, and a build thread, the starter threads and the research project are started in T3 Code,
     side by side within one T3_WAIT, or the starters one at a time in Herdr. --dry-run prints what it would do and
     changes nothing. --scan prints what onboarding detects, and --as KIND makes it a rehearsal stand-in. --projects
-    FOLDER... prints the coding tool and starter lines for T3 Code's projects."""
+    FOLDER... prints the coding tool and first project lines for T3 Code's projects."""
     if argv[:1] == ["--scan"]:
         rest = argv[1:]
         if rest and (len(rest) != 2 or rest[0] != "--as" or rest[1] not in STAND_INS):
@@ -1071,7 +1073,7 @@ def onboard_command(argv):
     choices = {"name": None, "assistant-name": None, "pronouns": None, "key": None, "permissions": None, "voice": OFFERED[0],
                "model": None, "effort": None, "orchestrator": None, "projects-folder": None, "memory": None, "screenshots": None,
                "builder": "skip", "subagents": None, "as": None, "everystate": "no", "shared-agents": "no",
-               "omarchy-tools": None,
+               "omarchy-tools": None, "roles": None,
                "starters": None, "main-project": None, "first-project": None}
     dry = "--dry-run" in argv
     research = "--research-project" in argv
@@ -1083,8 +1085,9 @@ def onboard_command(argv):
             sys.exit("Usage: relay.py onboard [--name NAME] [--assistant-name NAME] [--pronouns he|she|they] [--key KEY[,KEY]] [--permissions MODE] "
                      "[--model MODEL] [--effort EFFORT] [--voice VOICE] [--orchestrator t3|herdr|pi|none] [--projects-folder PATH] [--memory shared|rook] "
                      "[--screenshots on|off] [--builder skip|THREAD|PROVIDER:MODEL:EFFORT] [--subagents MODEL] "
-                     "[--everystate yes|no] [--shared-agents yes|no] [--omarchy-tools yes|no] [--starters ID[,ID]] [--main-project FOLDER[,FOLDER]] "
-                     "[--general] [--first-project FOLDER] [--research-project] [--as t3|herdr|pi|none] [--dry-run]")
+                     "[--everystate yes|no] [--shared-agents yes|no] [--omarchy-tools yes|no] [--roles \"ROLE=FAMILY:EFFORT[,...] ...\"] "
+                     "[--starters ID[,ID]] [--main-project FOLDER[,FOLDER]] [--general] (deprecated: these three start standing threads) "
+                     "[--first-project FOLDER] [--research-project] [--as t3|herdr|pi|none] [--dry-run]")
         choices[flag[2:]] = args.pop(0).strip()
     saved = read_settings()[0]
     name = choices["name"]
@@ -1165,6 +1168,7 @@ def onboard_command(argv):
     if general and (orchestrator != "t3" or not starters or len(mains) != 1):
         sys.exit("--general needs T3 Code, --starters and one --main-project, the project that holds the general set.")
     general = os.path.expanduser(folder or projects_folder_in_force(saved)[0]) if general else None
+    roles, role_data = parse_roles(choices["roles"]) if choices["roles"] is not None else ({}, None)
     have = models.available(CATALOG)
     try:
         picks = {sid: starter_pick(sid, have) for sid in starters}
@@ -1232,6 +1236,10 @@ def onboard_command(argv):
                      "make no research project, because it needs T3 Code")
     if t3_build:
         steps.append(f"write the build thread choice to {PREFERENCES}")
+    if roles:
+        steps.append(f"save the work models in {models.OWN}: " + "; ".join(
+            f"{role} on " + ", ".join(models.said(models.pick(role_data, *part.split(":"))) for part in value.split(","))
+            for role, value in roles.items()))
     if folder and not os.path.isdir(folder):
         steps.append(f"make the folder {folder}")
     if shared == "shared" and not memory.is_shared():
@@ -1421,6 +1429,16 @@ def onboard_command(argv):
         step("start the starter agents", lambda main=main: start_herdr_starters(main))
     if t3_build:
         step("save the build thread choice", lambda: write_build_preferences(parts, choices["subagents"]))
+    if roles:
+        def save_roles():
+            lines = []
+            for role, value in roles.items():
+                try:
+                    lines.append(models.set_role(role, value))
+                except SystemExit as error:  # A refused write is one step's failure, never a stopped apply.
+                    raise StepFailed(str(error).rstrip(".")) from None
+            return " ".join(lines)
+        step("save the work models", save_roles)
     if shared == "shared":
         step("install the shared memory", install_memory)
     if choices["shared-agents"] == "yes":  # Before Everystate, so its skill lands in the shared folder.

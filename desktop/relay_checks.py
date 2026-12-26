@@ -1170,10 +1170,11 @@ esac
                 bad = run_cli("onboard", "--voice", "none", *args, **fake_path)
                 assert bad.returncode != 0 and words in bad.stderr, (args, bad.stdout, bad.stderr)
             scan = run_cli("onboard", "--scan", "--as", "t3")
-            assert "Starter threads: only with T3 Code or Herdr" in scan.stdout and "the Architect on Neon at high effort, " \
-                "the Tech Builder on Opus 5.5 at high effort, the Designer on Opus 5.5 at high effort" in scan.stdout \
-                and "For planning, Fable 5.2 writes the plan and Astra 6.3 reviews it." in scan.stdout \
-                and "--starters architect,lead[,designer]" in scan.stdout, scan.stdout
+            assert "Work models: from Claude Code, Codex and Antigravity." in scan.stdout and "Fable 5.2 plans, Astra " \
+                "6.3 reviews plans, Opus 5.5 builds and designs UI, Sol 6.2 handles backend work, and Terra 6.1 " \
+                "researches, all at high effort." in scan.stdout and "fresh thread for each task" in scan.stdout \
+                and "On yes, give no --roles." in scan.stdout and "Starter threads" not in scan.stdout \
+                and "--starters" not in scan.stdout, scan.stdout
             # Single-model provider (Antigravity/Neon only): planning falls back to a fresh-context review pass.
             models_file = cfg_home / "rook/models.toml"
             all_models = models_file.read_text()
@@ -1183,12 +1184,33 @@ esac
                     "[providers.antigravity]\navailable = true\n"
                 )
                 solo = run_cli("onboard", "--scan", "--as", "herdr")
-                assert "For planning, Neon writes the plan and reviews it in a fresh pass." in solo.stdout, solo.stdout
+                assert "Neon at high effort plans, reviews plans in a fresh context, builds" in solo.stdout \
+                    and "Neon at medium effort researches" in solo.stdout, solo.stdout
+            finally:
+                models_file.write_text(all_models)
+            # --roles: each role once, known roles and models only, planned in a dry run, and saved by a real apply.
+            for roles, words in (("plan_lead=astra:high plan_lead=sol", "names plan_lead twice"),
+                                 ("plan_lead", "is not a role choice"), ("build=", "is not a role choice"),
+                                 ("artsy=opus", "'artsy' is not a role"), ("build=sol:huge", "not huge")):
+                bad = run_cli("onboard", "--voice", "none", "--roles", roles, "--dry-run")
+                assert bad.returncode != 0 and words in bad.stderr, (roles, bad.stdout, bad.stderr)
+            planned = run_cli("onboard", "--voice", "none", "--roles", "plan_lead=astra:high design_ui=neon,opus:xhigh",
+                              "--dry-run")
+            assert planned.returncode == 0 and "save the work models in " in planned.stdout and "plan_lead on Astra " \
+                "6.3 high; design_ui on Neon high, Opus 5.5 xhigh" in planned.stdout \
+                and models_file.read_text() == all_models, (planned.stdout, planned.stderr)
+            try:
+                saved_roles = run_cli("onboard", "--voice", "none", "--roles", "research=sonnet:medium,terra:high")
+                assert saved_roles.returncode == 0 and "Saved research: Sonnet 5.6 medium, Terra 6.1 high" in \
+                    saved_roles.stdout and "Not done" not in saved_roles.stdout, (saved_roles.stdout, saved_roles.stderr)
+                assert models_file.read_text().startswith(all_models) \
+                    and 'research = ["sonnet:medium", "terra:high"]' in models_file.read_text(), models_file.read_text()
             finally:
                 models_file.write_text(all_models)
             # The t3 stand-in's projects all live in ~/Code: the scan notices it and offers no new project.
             assert "I notice most of your projects live in your Code folder." in scan.stdout \
-                and "Make no new project for them" in scan.stdout and "--first-project" not in scan.stdout, scan.stdout
+                and "Make no new project, and give no --research-project" in scan.stdout \
+                and "--first-project" not in scan.stdout, scan.stdout
             apply = ("onboard", "--voice", "none", "--orchestrator", "t3", "--projects-folder", str(projects),
                      "--builder", "claudeAgent:claude-opus-5-5:high", "--starters", "lead,architect",
                      "--main-project", str(demo), "--research-project")
@@ -1282,20 +1304,19 @@ esac
             common = run_cli("onboard", "--projects", str(here / "Code/a"), str(here / "Code/b"), str(here / "Work/c"))
             assert common.returncode == 0 and f"T3 Code projects: 3. Most live in {here / 'Code'}." in common.stdout \
                 and "I notice most of your projects live in your Code folder." in common.stdout \
-                and f"--projects-folder {here / 'Code'}" in common.stdout \
-                and "or I can make one general set that works across all your projects" in common.stdout \
-                and "Make no new project for them, and give no --research-project unless they ask" in common.stdout \
+                and f"--projects-folder {here / 'Code'}" in common.stdout and "Starter threads" not in common.stdout \
+                and "Make no new project, and give no --research-project unless they ask" in common.stdout \
                 and "--first-project" not in common.stdout and "I'll make a research project" not in common.stdout, \
                 common.stdout
             spread = run_cli("onboard", "--projects", str(here / "Code/a"), str(here / "Work/b"), "/srv/c")
             assert "T3 Code projects: 3. They live in 3 different folders." in spread.stdout \
                 and "I notice your projects live in a few different folders." in spread.stdout \
-                and "Most live" not in spread.stdout and "Make no new project for them" in spread.stdout \
+                and "Most live" not in spread.stdout and "Make no new project" in spread.stdout \
                 and "--first-project" not in spread.stdout, spread.stdout
             fresh = run_cli("onboard", "--projects")
             assert "T3 Code projects: none yet" in fresh.stdout and "let's choose one main folder for your coding and " \
                 "work projects" in fresh.stdout and "give --first-project <projects folder>/<name>" in fresh.stdout \
-                and "I'll make a research project" in fresh.stdout and "general set" not in fresh.stdout, fresh.stdout
+                and "I'll make a research project" in fresh.stdout and "Starter threads" not in fresh.stdout, fresh.stdout
 
             def project_marks():  # The projects the stand-in t3 holds.
                 return {p.name for p in (t3_bin / "projects").iterdir()}
