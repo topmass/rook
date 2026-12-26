@@ -3410,6 +3410,11 @@ def _build_threads_prompt_section():
     )
     flags = _join_names([f"--to {k}" for k, _ in items], "or")
     relay_py = f"{_desk.python_exe()} {ROOT}/desktop/relay.py"
+    # From the settings, not the thread directory, which leaves out a settled thread.
+    details = relay.settings.build_thread_details()
+    where = {k: v.get("machine") for k, v in details.items() if isinstance(v, dict)}
+    ids = _join_names([f"{k.capitalize()} is thread {tid} on {where.get(k) or watch.local_machine()}"
+                       for k, tid in items], "and")
     return (
         f"When {OWNER} asks you to improve, fix, or change how you work, look, or sound, or says to have {names_or} "
         f"work on something about you, hand it to a build thread. You have {count_word}, {names_and}, and "
@@ -3427,8 +3432,9 @@ def _build_threads_prompt_section():
         # No clientRequestId: T3 drops a send whose id it saw before, so a reused id loses a send unseen, while a
         # duplicate after a lost result is visible in the thread.
         f"them, what you think {pn('he means', 'they mean')}, and anything you saw or know that the builders need. Send "
-        "it with t3_thread_send in auto mode to that build thread's id from your thread directory, with no "
-        "clientRequestId. Begin the brief with \"New work on Rook's list: <a name of three to six words>.\" "
+        f"it with t3_thread_send in auto mode to that build thread's id, with no clientRequestId. {ids}. Use that id "
+        "even when your thread directory lacks the thread or lists it as settled, and never start another build "
+        "thread for it. Begin the brief with \"New work on Rook's list: <a name of three to six words>.\" "
         "Carry Rook's resolved project rules from its private AGENTS.md (including from the primary checkout when in a "
         "worktree) and copy the paragraph beginning \"Never add, lower or change\" under \"No unapproved token, "
         "context or character limits\" verbatim once into every Rook plan, build, or review brief, or preserve all "
@@ -6144,6 +6150,11 @@ class Companion:
             elif self._tool_checkins_changed:
                 now += " Tool check-in narration is back on."
                 self._tool_checkins_changed = False
+        # Every turn source gets the thread lifecycle settings, read from the file now, and only those off their default.
+        lifecycle = relay.read_settings()[0]
+        if off_default := [f"{key} is {lifecycle[key]}" for key, modes in relay.settings.LIFECYCLE_SETTINGS.items()
+                           if lifecycle.get(key, modes[0]) != modes[0]]:
+            now += f" Thread lifecycle settings, as the rook:delegate skill applies them: {', '.join(off_default)}."
         if client:  # Where this answer plays, as can_speak_stream and the phone's speech queue decide it.
             voiced = (self.phone and self.phone.wants_voice(self.latest_turn)
                       and self.voice and self.voice.returncode is None)  # render_speech's own test.

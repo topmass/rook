@@ -63,6 +63,8 @@ relay.py set KEY VALUE [--say TEXT]
                             tool_checkins off skips spoken pre-tool check-ins and handoff summaries by default.
                             media_key off stops Rook pressing play/pause for browsers and video players on macOS.
                             All four take on, off or previous.
+                            thread_reuse takes topic, always_new or standing. reopen_settled takes off or on.
+                            auto_settle takes off, done, merge or both. Each applies from Rook's next turn.
                             debug_replay takes off, on for visual replay, or live for real actions.
                             presence_mode takes overlay or peek. quick_key takes a chord such as Alt+Space or off.
                             With --say, Rook speaks TEXT as part of the change: a new voice says it, and a
@@ -192,6 +194,11 @@ relay.py work show ID       Every field of one entry, the kept brief included.
 relay.py work close ID      ⟦owner⟧ has heard the outcome, so the entry leaves the list. The file keeps it.
 relay.py work drop ID [REASON]
                             ⟦Owner⟧ gave the wish up. The entry leaves the list. The file keeps it.
+relay.py work close-after-merge ID|MERGE_THREAD TARGET|none [--machine NAME] [--merge-machine NAME]
+                            Save ⟦owner⟧'s wish to close out TARGET once the merge on this entry lands, or clear it
+                            with none. MERGE_THREAD finds the newest open entry of the thread that merges, on
+                            --merge-machine. TARGET is a T3 thread id or herdr:[MACHINE/]AGENT, on --machine.
+                            Both machines default to this one.
 relay.py notify ID TEXT     Keep what Rook promised ⟦owner⟧ about a work entry. It stays open until ⟦owner⟧ hears
                             that entry's outcome, and reaches Rook again if its thread is let go or goes quiet first.
 relay.py project new NAME [--machine NAME] [--path PATH] [--git]
@@ -706,6 +713,8 @@ def settings_command(argv):
             "value": saved_file.get(settings.AGENT_FALLBACKS, []),
             "source": "settings file" if settings.AGENT_FALLBACKS in saved_file else "default: Claude Code alone",
         }
+        for key in settings.LIFECYCLE_SETTINGS:  # Rook reads these from the file at each turn.
+            values[key] = dict(zip(("value", "source"), settings.lifecycle_in_force(saved_file, key)))
         values["talk_sound"] = dict(zip(("value", "source"), settings.talk_sound_in_force(saved_file)))  # Read at each press.
         for kind in ("start", "end"):
             values[f"talk_{kind}_sound"] = dict(zip(("value", "source"), settings.talk_cue_in_force(saved_file, kind)))
@@ -1212,6 +1221,19 @@ def settings_command(argv):
             leave(f"thread_milestones must be {' or '.join(settings.THREAD_MILESTONES_MODES)}. {value} is not one of them.")
         save_checked({**saved, key: value}, {**previous, key: old}, updated={key})
         utter(f"Saved thread_milestones = {value}. The thread watcher uses it from its next look, within a minute.")
+        return
+    if key in settings.LIFECYCLE_SETTINGS:  # Rook reads the file at each turn, so nothing is applied now.
+        value = value.strip().lower()
+        old = settings.lifecycle_in_force(saved, key)[0]
+        if value == "previous":
+            if key not in previous:
+                leave(f"There is no previous {key} to go back to.")
+            value = previous[key]
+        allowed = settings.LIFECYCLE_SETTINGS[key]
+        if value not in allowed:
+            leave(f"{key} must be {', '.join(allowed[:-1])} or {allowed[-1]}. {value} is not one of them.")
+        save_checked({**saved, key: value}, {**previous, key: old}, updated={key})
+        utter(f"Saved {key} = {value}. Rook uses it from its next turn.")
         return
     if key == "talk_sound":  # Rook reads the file at each talk key press, so nothing is applied now.
         value = value.strip().lower()
@@ -2624,6 +2646,27 @@ def work_command(argv):
         print("\n".join(work.line(entry, now) for entry in entries) or
               ("Nothing finished or went live then." if since else "The work list is empty." if args else
                "Nothing is open on the work list."))
+        return
+    if command == "close-after-merge":
+        usage = ("Usage: relay.py work close-after-merge ID|MERGE_THREAD TARGET|none [--machine NAME] "
+                 "[--merge-machine NAME]")
+        machine, merge_machine = take_option(args, "--machine"), take_option(args, "--merge-machine")
+        if len(args) != 2 or any(arg.startswith("--") for arg in args) or len(args[1].split()) != 1:
+            leave(usage)
+        for name in filter(None, (machine, merge_machine)):
+            if name not in watch.machines():
+                leave(no_machine_error(name))
+        target = None if args[1].lower() == "none" else args[1]
+        try:
+            with work.changing() as data:
+                entry = (work.find(data, int(args[0])) if args[0].isdigit()
+                         else work.open_for_thread(data, merge_machine, args[0]))
+                if entry is None:
+                    leave(f"The work list has no open entry for {args[0]}.")
+                work.close_after_merge(entry, machine, target)
+        except work.Unreadable as error:
+            leave(str(error))
+        print(work.line(entry, now))
         return
     words, fields, at = [], {}, 0
     while at < len(args):

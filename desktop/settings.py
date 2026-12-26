@@ -298,6 +298,13 @@ SPEAK_THOUGHTS = "off"
 # Single-turn overrides stay pure prompt behavior with no config write.
 TOOL_CHECKINS_MODES = ("on", "off")
 TOOL_CHECKINS = "on"
+# How Rook handles agent threads over their life. thread_reuse is how Rook picks a thread or Herdr agent for new work.
+# reopen_settled is whether Rook may send new work to a settled T3 thread on its own. auto_settle is when Rook closes
+# out a finished thread or agent without being asked. The first value of each is its default. Rook reads them from the
+# file at each turn, so a change applies from the next turn.
+LIFECYCLE_SETTINGS = {"thread_reuse": ("topic", "always_new", "standing"),
+                      "reopen_settled": ("off", "on"),
+                      "auto_settle": ("off", "done", "merge", "both")}
 # 0.75 avoids coin-flip mid-clause cutoffs while keeping finished turns fast.
 SMART_TURN_THRESHOLD = 0.75
 # Longest single recording in minutes before Rook stops and sends it. Applies to the next recording.
@@ -338,7 +345,7 @@ DEFAULT_THEME_PACK = "devs"
 THEMES_DIR = Path(__file__).resolve().parent.parent / "themes"
 SETTINGS = ("voice", "voice_engine", "voice_medium", "font", "light_dust", "theme", "stage", "companion_screen", "companion_home", "listen_after", "smart_turn",
             "thread_milestones", "talk_sound", "talk_start_sound", "talk_end_sound", "debug_replay", "flights_view", "flight_titles", "roam_busy_mode", "planet_colors", "update_check", "nightly_reflection", "memory", "speak_thoughts",
-            "call_hold", "voice_muted", "pair_on_loopback", "tool_checkins", "recording_minutes", "context_trigger_tokens", *RANGES, *AGENT_SETTINGS, AGENT_FALLBACKS,
+            "call_hold", "voice_muted", "pair_on_loopback", "tool_checkins", *LIFECYCLE_SETTINGS, "recording_minutes", "context_trigger_tokens", *RANGES, *AGENT_SETTINGS, AGENT_FALLBACKS,
             "owner_name", "owner_pronouns", "talk_keys", "side_chat", "side_keys", "orchestrator", "projects_folder", "screenshots", "assistant_name",
             "recogniser_model", "presence_mode", "quick_key", "media_key",
             "headset_claim", "headset_reply_seconds", "headset_device")
@@ -494,6 +501,8 @@ def valid(data):
         elif key == "speak_thoughts" and isinstance(value, str) and value.strip().lower() in SPEAK_THOUGHTS_MODES:
             found[key] = value.strip().lower()
         elif key == "tool_checkins" and isinstance(value, str) and value.strip().lower() in TOOL_CHECKINS_MODES:
+            found[key] = value.strip().lower()
+        elif key in LIFECYCLE_SETTINGS and isinstance(value, str) and value.strip().lower() in LIFECYCLE_SETTINGS[key]:
             found[key] = value.strip().lower()
         elif (key == "recording_minutes" and isinstance(value, int) and not isinstance(value, bool)
               and RECORDING_MINUTES_RANGE[0] <= value <= RECORDING_MINUTES_RANGE[1]):
@@ -1099,6 +1108,13 @@ def tool_checkins_in_force(saved):
     if saved.get("tool_checkins") in TOOL_CHECKINS_MODES:
         return saved["tool_checkins"], "settings file"
     return TOOL_CHECKINS, "default"
+
+
+def lifecycle_in_force(saved, key):
+    """Return (mode, source) for a LIFECYCLE_SETTINGS key: the saved mode while valid, else its default."""
+    if saved.get(key) in LIFECYCLE_SETTINGS[key]:
+        return saved[key], "settings file"
+    return LIFECYCLE_SETTINGS[key][0], "default"
 
 
 def smart_turn_threshold_in_force(saved):

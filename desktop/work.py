@@ -366,6 +366,22 @@ def for_send(data, tool, machine, thread, title, message, key, by, now, project=
     return entry
 
 
+def open_for_thread(data, machine, thread):
+    """The newest open entry of (machine, thread), or None."""
+    machine = _machine_name(machine)
+    return next((e for e in reversed(data["entries"]) if is_open(e) and e["machine"] == machine
+                 and e["thread"] == thread), None)
+
+
+def close_after_merge(entry, machine, thread):
+    """Save the owner's wish to close out a T3 thread or Herdr agent once this entry's merge lands, or clear it when
+    thread is None. The target is often not the thread that merges, so it stays apart from the entry's own thread."""
+    if thread:
+        entry["close_after_merge"] = {"machine": _machine_name(machine), "thread": one_line(thread)}
+    else:
+        entry.pop("close_after_merge", None)
+
+
 def send_failed(data, key):
     """The send that owns a draft failed: the draft says so, and stays a draft."""
     for entry in data["entries"]:
@@ -758,6 +774,9 @@ def line(entry, now, prefer_name=False):
         text += f" Quiet since {when(entry['quiet_since'], now)}."
     if entry["state"] != "live":
         text += f" Changed {when(entry['changed'], now)}."
+    target = entry.get("close_after_merge")
+    if isinstance(target, dict) and target.get("thread"):
+        text += f" Pending close-out: once this merge lands, close out {target['thread']} on {target.get('machine')}."
     return f"{text} [id {entry['id']}]"
 
 
@@ -1260,6 +1279,14 @@ def check():
         assert e_gen["title"] == "Voice Front End Research"
         thread_news(gen, "oak", "mcp:launch:abc123", "finished", "Done.", "finished its turn", now + 3)
         assert e_gen["state"] == "done", e_gen
+        # A close-out after a merge names another thread than the one that merges, outlives the merge's finish, shows
+        # on the entry's line, and clears.
+        assert open_for_thread(gen, "oak", "mcp:launch:abc123") is e_gen
+        close_after_merge(e_gen, "oak", "herdr:box/pi-1")
+        thread_news(gen, "oak", "mcp:launch:abc123", "finished", "Merged.", "finished its turn", now + 4)
+        assert e_gen["thread"] == "mcp:launch:abc123" and "close out herdr:box/pi-1 on oak." in line(e_gen, now + 4)
+        close_after_merge(e_gen, None, None)
+        assert "close_after_merge" not in e_gen and "Pending close-out" not in line(e_gen, now + 4)
         # Unwatched running entry whose T3 thread completed hours ago closes as done/completed, while a fresh one stays open.
         e_comp_old = add(rec, {"wish": "old completed build", "project": "rook", "thread": "t-comp-old", "machine": "oak",
                                "state": "running"}, "rook", now - STALE_COMPLETED_RUNNING - 120)

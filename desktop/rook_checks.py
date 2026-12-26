@@ -2193,7 +2193,8 @@ def check_restart():
             relay.BUILD_THREADS = {"fable": "mcp:t-f", "opus": "mcp:t-o", "neon": "mcp:t-n"}
             full_sec = _build_threads_prompt_section()
             assert "Fable, Opus, and Neon" in full_sec and "--to fable, --to opus, or --to neon" in full_sec
-            assert "mcp:t-" not in full_sec, full_sec  # The names only: the thread directory gives the id.
+            # Each id comes from the settings, so a settled build thread missing from the directory still gets work.
+            assert "Fable is thread mcp:t-f on " in full_sec and "lists it as settled" in full_sec, full_sec
             assert "New work on Rook's list: <a name" in full_sec and "docs/build-thread.md" in full_sec
             assert "Never add, lower or change" in full_sec and "private AGENTS.md" in full_sec
         finally:
@@ -7671,6 +7672,13 @@ def check_speech():
         await c.submit("One more check.", source="spoken")
         assert "Tool check-in narration is back on." not in submitted[-1], submitted[-1]
         assert "Tool check-in narration is off." not in submitted[-1], submitted[-1]
+        # 4i. Thread lifecycle settings reach every turn source, read from the file each turn, only off their defaults.
+        assert "Thread lifecycle settings" not in submitted[-1], submitted[-1]
+        c.pending_turns.clear()
+        with patch.object(relay, "read_settings", return_value=({"auto_settle": "merge", "thread_reuse": "topic"}, {})):
+            await c.submit("A thread finished.", source="watch")
+        assert ("Thread lifecycle settings, as the rook:delegate skill applies them: auto_settle is merge."
+                in submitted[-1]), submitted[-1]
 
         # 5. Interrupt mid-paragraph: sentence 2 is never spoken after interrupt().
         c, sent, _, _, _, _, _ = make_companion()

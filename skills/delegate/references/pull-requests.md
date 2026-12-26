@@ -25,3 +25,5 @@ Before you merge, verify with GitHub that the signed-in account has administrato
 ```
 
 When a third party approved the order, such as "merge ready, merge in this order", quote it in the "Authorized by:" line from brief.md.
+
+When ⟦owner⟧ also says to close it out, such as "merge that into dev and close it out", save the close-out in the same turn, as the "Close it out" section of conversation.md says. Close out the feature thread only after the merge is confirmed.

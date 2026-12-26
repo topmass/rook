@@ -279,6 +279,15 @@ def check_settings():
             assert f"Saved {key} = {new}." in run_cli("set", key, new).stdout
             assert f"{key}: {new} (settings file)" in run_cli("get", key).stdout
             assert f"Saved {key} = {old}." in run_cli("set", key, "previous").stdout
+        # The thread lifecycle settings: their defaults, a refused value that writes nothing, a change, and previous.
+        lifecycle = (("thread_reuse", "topic", "always_new"), ("reopen_settled", "off", "on"), ("auto_settle", "off", "both"))
+        defaults = run_cli("get", *(key for key, _, _ in lifecycle)).stdout
+        for key, old, new in lifecycle:
+            assert f"{key}: {old} (default)" in defaults, defaults
+            before = settings_path.read_bytes()
+            assert "is not one of them" in run_cli("set", key, "sometimes").stderr and settings_path.read_bytes() == before
+            assert f"Saved {key} = {new}." in run_cli("set", key, new).stdout
+            assert f"Saved {key} = {old}." in run_cli("set", key, "previous").stdout
         # Local status and a command that cannot reach Rook both honour the saved play/pause setting.
         import media
 

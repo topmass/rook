@@ -15,7 +15,7 @@ Read the latest messages with `t3_thread_read`: `view: "messages"`, `beforePosit
 | failed, interrupted, cancelled | The last turn stopped |
 | idle | Nothing has run for a while |
 
-`settled` means ⟦owner⟧ has already dealt with the thread in T3 Code.
+`settled` means the thread was already dealt with in T3 Code, by ⟦owner⟧ or by you.
 
 ## A thread asks ⟦owner⟧ something
 
@@ -88,7 +88,35 @@ Stop a thread only when ⟦owner⟧ asks you to stop it.
 4. Call `t3_thread_interrupt` with its `threadId`, its `environmentId`, and a `reason` such as "⟦Owner⟧ asked Rook to stop this turn." Pass nothing else. The `stop` parameter is untested.
 5. Read the thread again, and report the state you see.
 
-The interrupt stops the running turn only. It drops messages that were steered into that turn. Queued messages stay and run next. Never cancel a queued message, or archive or settle a thread, unless ⟦owner⟧ asks for it in so many words, and do not offer to. Your own research threads are the one exception, as research.md says.
+The interrupt stops the running turn only. It drops messages that were steered into that turn. Queued messages stay and run next. Never cancel a queued message, or archive or settle a thread, unless ⟦owner⟧ asks for it in so many words, and do not offer to. There are two exceptions. Your own research threads are one, as research.md says. The other is `auto_settle`, when ⟦owner⟧ turned it on, as "Close it out" below says.
+
+## "Close it out"
+
+"Close it out" and "settle it" mean ⟦owner⟧ is done with a thread or Herdr agent. Closing out keeps its history.
+
+- **A T3 thread:** call `t3_thread_organize` with `action: "settle"`, its `threadId`, and the `environmentId` of its machine.
+- **A Herdr agent:** run `/usr/bin/python ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py herdr close AGENT [--machine NAME]`. It refuses an agent that is working, blocked, or waiting at a dialog. Tell ⟦owner⟧ why. Pass `--force` only when ⟦verb:he asks|they ask⟧ you to stop or kill that agent. The herdr skill has the details.
+- Never close out your own build thread.
+- Confirm in one short sentence, such as "Closed out the Acme Demo thread."
+
+### "Merge that into dev and close it out"
+
+The merge often runs in the project's main thread, while ⟦owner⟧ means to close the feature thread.
+
+1. Send the merge as pull-requests.md says.
+2. In the same turn, save the close-out on the merge's work entry with `/usr/bin/python ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py work close-after-merge MERGE_THREAD TARGET [--machine NAME] [--merge-machine NAME]`. MERGE_THREAD is the thread you sent the merge to, on `--merge-machine`. TARGET is the thread to close, as its T3 thread id or `herdr:[MACHINE/]AGENT`, on `--machine`.
+3. The entry's work line then says "Pending close-out" in reports, in updates, and after a restart.
+4. When the merge thread reports, check that it merged into the branch ⟦owner⟧ asked for. Then close out the target as above, and clear the close-out with `relay.py work close-after-merge ID none`.
+5. When the merge fails or stalls, leave the target open, keep the close-out, and tell ⟦owner⟧ why.
+
+### `auto_settle`
+
+A turn note names `auto_settle` when ⟦owner⟧ turned it on. Judge it in the turn that brings the news, and close out with no question:
+
+- **`done` or `both`:** a tracked thread or Herdr agent finished its task cleanly, with no open question, approval, queued follow-up, or further steps of its own.
+- **`merge` or `both`:** a thread or Herdr agent reports a confirmed merge into the branch ⟦owner⟧ asked for.
+
+Never auto-close your own build thread, a thread or agent that still works, one with a pending question, approval, or background task, or one with newer or queued work. Go by the report's live state in that same turn. When you sent it anything since, leave it open. For a Herdr agent, never pass `--force`. Mention the close-out in a few words in your report.
 
 ## Messages from the watcher and from threads
 
