@@ -12,8 +12,7 @@ import settings
 
 
 # The owner's thread lifecycle settings, each with its allowed values. The first value is the default.
-LIFECYCLE = {"thread_reuse": ("topic", "always_new", "standing"), "reopen_settled": ("off", "on"),
-             "auto_settle": ("off", "done", "merge", "both")}
+LIFECYCLE = settings.LIFECYCLE_SETTINGS
 
 
 def lifecycle(saved=None):
