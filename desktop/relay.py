@@ -28,6 +28,8 @@ relay.py tell [--urgent] [TEXT|-]
                             it pauses the video while it talks and plays it again after.
 relay.py media [status|pause|play|toggle] [PLAYER]
                             Show active desktop media players in one line each, or pause, play, or toggle one.
+relay.py open URL [URL ...] Open one or more http/https links in the background in ⟦owner⟧'s default browser without
+                            stealing focus or moving the mouse.
 relay.py note [--restart|--turn] [TEXT|-]
                             Leave a note. A restart note (the default, or --restart) is the reason for a restart,
                             which the next Rook start reports. A turn note (--turn) reaches Rook with its next
@@ -3764,6 +3766,17 @@ def pronounce_command(argv):
     print(told + ("" if sense else " It applies from the next sentence."))
 
 
+def open_command(argv):
+    urls = [arg.strip() for arg in argv if arg.strip()]
+    if not urls or any(arg.startswith("-") for arg in urls):
+        sys.exit("Usage: relay.py open URL [URL ...]")
+    ok, error = desk.open_urls(urls)
+    if not ok:
+        sys.exit(error or "Could not open links.")
+    noun = "link" if len(urls) == 1 else "links"
+    print(f"Opened {len(urls)} {noun} in the background.")
+
+
 def clip_command(argv):
     text = (sys.stdin.read() if argv == ["-"] else " ".join(argv)).strip()
     if not text:
@@ -5587,6 +5600,8 @@ def main():
         return show_command(sys.argv[2:])
     if len(sys.argv) >= 2 and sys.argv[1] == "media":
         return media_command(sys.argv[2:])
+    if len(sys.argv) >= 2 and sys.argv[1] == "open":
+        return open_command(sys.argv[2:])
     if len(sys.argv) >= 2 and sys.argv[1] == "clip":
         return clip_command(sys.argv[2:])
     if len(sys.argv) >= 2 and sys.argv[1] == "handoff":

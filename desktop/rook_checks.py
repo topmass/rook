@@ -65,7 +65,8 @@ def check_steps():
             ("realtime status", "settings"), ("status", "settings"), ("refresh", "settings"), ("plugin list", "settings"),
             ("headset status", "settings"), ("dark on --for 30m", "dark"), ("dark off", "dark"), ("show a.png", "present"),
             ("timer set 5m tea", "timer"), ("handoff x", "handoff"), ("watch t-1", "threads"), ("watching", "threads"),
-            ("threads", "threads"), ("media pause", "media"), ("wow-data gear", "find_upgrades"),
+            ("threads", "threads"), ("media pause", "media"), ("open https://example.com", "WebFetch"),
+            ("wow-data gear", "find_upgrades"),
             ("wow-data quests", "find_quest"), ("wow-data flights", "find_item"), ("wow-data", "find_item"),
             ("clip '/way 1 2'", "waypoint"), ("why t-1", "Bash"), ("", "Bash")):
         for start in ("desktop/relay.py", "/usr/bin/python3 /x/desktop/relay.py", "timeout 15 python desktop/relay.py"):
@@ -23208,10 +23209,9 @@ def check_desktop():
                     "goes to the Omarchy agent, the way any handoff does."
                 )
                 p4_tail = (
-                    'run omarchy-launch-browser "URL1" "URL2" once, with every link quoted in one call. It '
-                    "opens them in ⟦his⟧ main browser window and returns at once, so never check windows, "
-                    "profiles, or history."
+                    'in the background without stealing focus or moving the mouse, run '
                 )
+                p4_cmd = 'desktop/relay.py open "URL1" "URL2" once, with every link quoted in one call.'
                 p5_exact = (
                     "Before you edit a config file under ~/.config, reload Hyprland "
                     "or the shell, or move ⟦his⟧ windows or desktops, say in one sentence what you will "
@@ -23247,8 +23247,9 @@ def check_desktop():
                                   + r" session with real access to this computer\.")
                         assert re.search(p1_pat, text), f"P1 missing/changed for {kind} ({state})"
                         assert (p3_exact in text) == on, f"P3 for {kind} ({state})"
-                        assert bool(re.search(r"To open links for [^,]+, " + re.escape(p4_tail), text)) == on, \
+                        assert bool(re.search(r"To open links for .+? " + re.escape(p4_tail), text)), \
                             f"P4 for {kind} ({state})"
+                        assert p4_cmd in text and "omarchy-launch-browser" not in text, f"P4 cmd for {kind} ({state})"
                         assert (p5_exact in text) == on, f"P5 for {kind} ({state})"
                         if not on:
                             assert "omarchy" not in text.lower(), f"Omarchy text left for {kind} ({state})"

@@ -616,6 +616,40 @@ class _Linux:
             return False, msg or f"busctl exited with code {done.returncode}."
         return True, None
 
+    def _hyprland_socket_path(self, discover=False):
+        import glob
+        sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "").strip()
+        if sig:
+            return os.path.join(str(self.runtime_dir()), "hypr", sig, ".socket.sock")
+        if not discover:
+            return None
+        matches = sorted(
+            glob.glob(os.path.join(str(self.runtime_dir()), "hypr", "*", ".socket.sock")),
+            key=lambda p: os.stat(p).st_mtime if os.path.exists(p) else 0,
+            reverse=True,
+        )
+        for path in matches:
+            if self.socket_alive(path):
+                return path
+        return None
+
+    def hyprland_send(self, command, timeout=0.5, *, discover=False, sock_path=None):
+        import socket
+        sock_path = sock_path or self._hyprland_socket_path(discover=discover)
+        if not sock_path:
+            return None
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(timeout)
+                sock.connect(sock_path)
+                sock.sendall(command.encode())
+                chunks = []
+                while chunk := sock.recv(65536):
+                    chunks.append(chunk)
+                return b"".join(chunks).decode("utf-8", errors="replace")
+        except OSError:
+            return None
+
     def hyprland_json(self, command, timeout=0.5):
         import json
         import socket
@@ -2385,6 +2419,9 @@ class _Mac(_HelperDesktop):
             return False, NOT_YET
         return self._mac_player_command(player, (method,), timeout)
 
+    def hyprland_send(self, command, timeout=0.5, *, discover=False, sock_path=None):
+        return None
+
     def hyprland_json(self, command, timeout=0.5):
         return None
 
@@ -3032,6 +3069,9 @@ class _Windows(_HelperDesktop):
             return not user.SwitchDesktop(desktop)
         finally:
             user.CloseDesktop(desktop)
+
+    def hyprland_send(self, command, timeout=0.5, *, discover=False, sock_path=None):
+        return None
 
     def hyprland_json(self, command, timeout=0.5):
         if command != "monitors":
@@ -4277,6 +4317,186 @@ def mpris_call(bus_name, method, timeout=1.0):
 
 def hyprland_json(command, timeout=0.5):
     return PLATFORM.hyprland_json(command, timeout=timeout)
+
+
+def hyprland_send(command, timeout=0.5, *, discover=False, sock_path=None):
+    return PLATFORM.hyprland_send(command, timeout=timeout, discover=discover, sock_path=sock_path)
+
+
+def valid_web_url(url):
+    """True when url is a clean http:// or https:// URL with a hostname and no whitespace or control characters."""
+    import re
+    from urllib.parse import urlsplit
+    if not isinstance(url, str) or re.search(r"[\s\x00-\x1f\\]", url):
+        return False
+    try:
+        parsed = urlsplit(url)
+        return parsed.scheme in ("http", "https") and bool(parsed.netloc and parsed.hostname)
+    except ValueError:
+        return False
+
+
+def _hyprland_focus_on_activate(discover=True, sock_path=None):
+    """Read Hyprland's misc:focus_on_activate boolean over the live socket, or None if unavailable."""
+    import json
+    raw = PLATFORM.hyprland_send("j/getoption misc:focus_on_activate", timeout=0.5,
+                                 discover=discover, sock_path=sock_path)
+    if not raw or raw[:1] != "{":
+        return None
+    try:
+        opt = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(opt, dict):
+        return None
+    if "bool" in opt:
+        return bool(opt["bool"])
+    if "int" in opt:
+        return bool(opt["int"])
+    return None
+
+
+def _background_linux_env():
+    """Child environment for background browser launches on Linux: keep Wayland, strip focus/activation triggers."""
+    import glob
+    env = dict(os.environ)
+    rt = str(PLATFORM.runtime_dir())
+    env.setdefault("XDG_RUNTIME_DIR", rt)
+    if not env.get("WAYLAND_DISPLAY"):
+        matches = sorted(
+            (p for p in glob.glob(os.path.join(rt, "wayland-*")) if not p.endswith(".lock")),
+            key=lambda p: os.stat(p).st_mtime if os.path.exists(p) else 0,
+            reverse=True,
+        )
+        for path in matches:
+            if getattr(PLATFORM, "socket_alive", lambda _p: False)(path):
+                env["WAYLAND_DISPLAY"] = os.path.basename(path)
+                break
+    for key in ("HYPRLAND_INSTANCE_SIGNATURE", "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"):
+        env.pop(key, None)
+    return env
+
+
+def open_urls(urls, *, background=True, settle_seconds=0.6):
+    """Open one or more http/https URLs in the user's browser without stealing focus or warping the cursor.
+
+    On macOS, uses `open -g` (background). On Linux/Omarchy/Hyprland, strips HYPRLAND_INSTANCE_SIGNATURE and
+    activation tokens so omarchy-launch-browser skips omarchy-hyprland-focus-app, and temporarily sets Hyprland's
+    misc:focus_on_activate false around the handoff so browser XDG activation cannot pull focus or warp the mouse.
+    Returns (True, None) on success or (False, error_message) on failure.
+    """
+    import shutil
+    import signal
+    import subprocess
+    import time
+
+    if isinstance(urls, str):
+        urls = [urls]
+    clean = [u.strip() for u in (urls or ()) if isinstance(u, str) and u.strip()]
+    if not clean:
+        return False, "Give at least one http:// or https:// URL to open."
+    for url in clean:
+        if not valid_web_url(url):
+            return False, f"Only http:// and https:// URLs can be opened (got {url!r})."
+
+    if IS_MAC:
+        cmd = ["open", "-g", *clean] if background else ["open", *clean]
+        try:
+            done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"Could not open links: {exc}"
+        if done.returncode != 0:
+            err = (done.stderr or "").strip() or f"open exited with code {done.returncode}."
+            return False, err
+        return True, None
+
+    if not IS_LINUX:
+        return False, NOT_YET
+
+    omarchy = shutil.which("omarchy-launch-browser")
+    xdg_open = None if omarchy else shutil.which("xdg-open")
+    if not omarchy and not xdg_open:
+        return False, "No browser launcher (omarchy-launch-browser or xdg-open) is available."
+
+    child_env = _background_linux_env() if background else dict(os.environ)
+
+    lock_fd = None
+    hypr_sock = None
+    toggled_focus = False
+    prev_sigterm = None
+    on_main = threading.current_thread() is threading.main_thread()
+
+    def _on_term(_signum, _frame):
+        raise SystemExit(128 + signal.SIGTERM)
+
+    try:
+        hypr_sock = PLATFORM._hyprland_socket_path(discover=True) if background else None
+        if hypr_sock:
+            try:
+                import fcntl
+                lock_path = PLATFORM.runtime_dir() / "rook-open-url.lock"
+                lock_path.parent.mkdir(parents=True, exist_ok=True)
+                lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            except OSError:
+                if lock_fd is not None:
+                    os.close(lock_fd)
+                    lock_fd = None
+            if _hyprland_focus_on_activate(discover=False, sock_path=hypr_sock) is True:
+                if on_main:
+                    prev_sigterm = signal.signal(signal.SIGTERM, _on_term)
+                reply = PLATFORM.hyprland_send("keyword misc:focus_on_activate false", timeout=0.5,
+                                               discover=False, sock_path=hypr_sock)
+                if reply is not None:
+                    toggled_focus = True
+
+        if omarchy:
+            try:
+                done = subprocess.run(
+                    [omarchy, *clean],
+                    env=child_env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=10,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                return False, f"Could not launch browser: {exc}"
+            if done.returncode != 0:
+                err = (done.stderr or "").strip() or f"omarchy-launch-browser exited with code {done.returncode}."
+                return False, err
+        else:
+            for url in clean:
+                try:
+                    subprocess.Popen(
+                        [xdg_open, url],
+                        env=child_env,
+                        start_new_session=True,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except OSError as exc:
+                    return False, f"Could not launch browser: {exc}"
+
+        if toggled_focus and settle_seconds > 0:
+            time.sleep(settle_seconds)
+        return True, None
+    finally:
+        if toggled_focus:
+            PLATFORM.hyprland_send("keyword misc:focus_on_activate true", timeout=0.5,
+                                   discover=False, sock_path=hypr_sock)
+        if prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, prev_sigterm)
+        if lock_fd is not None:
+            try:
+                import fcntl
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(lock_fd)
 
 
 def stable_monitor_name(monitor):
@@ -6454,6 +6674,162 @@ def _check_setup_helpers():
             assert codex.signin_status() == ("unknown", None)
         finally:
             os.environ["PATH"] = saved_path
+    _check_open_urls()
+
+
+def _check_open_urls():
+    """open_urls: background Omarchy/Hyprland guard, xdg-open fallback, macOS open -g, and URL validation."""
+    import json
+    import socket
+    import tempfile
+    from unittest.mock import patch
+
+    assert valid_web_url("https://example.com/a?b=1") and valid_web_url("http://localhost:8080/x")
+    for bad in ("", "file:///etc/passwd", "javascript:alert(1)", "https://example.com/a b", "https:///nohost", None):
+        assert not valid_web_url(bad), bad
+    ok, err = open_urls([])
+    assert not ok and "http://" in err
+    ok, err = open_urls(["file:///tmp/x"])
+    assert not ok and "http://" in err
+
+    saved_env = {k: os.environ.get(k) for k in ("PATH", "XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE",
+                                                "WAYLAND_DISPLAY", "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID")}
+    with tempfile.TemporaryDirectory(prefix="dk-url-", dir="/tmp") as run:
+        bin_dir = Path(run) / "bin"
+        bin_dir.mkdir()
+        log_file = Path(run) / "launch.json"
+        hypr_dir = Path(run) / "hypr" / "live"
+        hypr_dir.mkdir(parents=True)
+        sock_path = str(hypr_dir / ".socket.sock")
+        way_path = str(Path(run) / "wayland-1")
+        way_sock = socket.socket(socket.AF_UNIX)
+        way_sock.bind(way_path)
+        way_sock.listen()
+
+        # Stand-in Hyprland IPC socket recording every command and returning live focus_on_activate state.
+        focus_state = {"on": True}
+        hypr_log = []
+        hypr_srv = socket.socket(socket.AF_UNIX)
+        hypr_srv.bind(sock_path)
+        hypr_srv.listen(8)
+        stop_srv = threading.Event()
+
+        def serve():
+            hypr_srv.settimeout(0.05)
+            while not stop_srv.is_set():
+                try:
+                    conn, _ = hypr_srv.accept()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    break
+                with conn:
+                    cmd = conn.recv(4096).decode("utf-8", errors="replace")
+                    if not cmd:
+                        continue  # socket_alive() probe closes without writing.
+                    hypr_log.append(cmd)
+                    try:
+                        if cmd == "j/getoption misc:focus_on_activate":
+                            conn.sendall(json.dumps({"option": "misc:focus_on_activate", "bool": focus_state["on"]}).encode())
+                        elif cmd == "keyword misc:focus_on_activate false":
+                            focus_state["on"] = False
+                            conn.sendall(b"ok")
+                        elif cmd == "keyword misc:focus_on_activate true":
+                            focus_state["on"] = True
+                            conn.sendall(b"ok")
+                        else:
+                            conn.sendall(b"ok")
+                    except OSError:
+                        pass
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            # 1. Omarchy/Hyprland: strips HYPRLAND_INSTANCE_SIGNATURE & activation tokens, toggles focus_on_activate,
+            #    passes all URLs in one call, and restores focus_on_activate true afterwards.
+            browser = bin_dir / "omarchy-launch-browser"
+            browser.write_text(
+                f"#!{sys.executable}\n"
+                "import json, os, sys\n"
+                f"open({str(log_file)!r}, 'w').write(json.dumps({{'argv': sys.argv[1:], "
+                "'sig': os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'), "
+                "'token': os.environ.get('XDG_ACTIVATION_TOKEN'), "
+                "'startup': os.environ.get('DESKTOP_STARTUP_ID'), "
+                "'wayland': os.environ.get('WAYLAND_DISPLAY')}))\n"
+            )
+            browser.chmod(0o755)
+            os.environ["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+            os.environ["XDG_RUNTIME_DIR"] = run
+            os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = "live"
+            os.environ["XDG_ACTIVATION_TOKEN"] = "tok-1"
+            os.environ["DESKTOP_STARTUP_ID"] = "id-1"
+            os.environ.pop("WAYLAND_DISPLAY", None)
+            with patch.dict(globals(), PLATFORM=_Linux(), IS_LINUX=True, IS_MAC=False):
+                ok, err = open_urls(["https://example.com/1", "https://example.com/2"], settle_seconds=0.0)
+                assert ok and err is None, (ok, err)
+                seen = json.loads(log_file.read_text())
+                assert seen == {"argv": ["https://example.com/1", "https://example.com/2"],
+                                "sig": None, "token": None, "startup": None, "wayland": "wayland-1"}, seen
+                assert hypr_log == [
+                    "j/getoption misc:focus_on_activate",
+                    "keyword misc:focus_on_activate false",
+                    "keyword misc:focus_on_activate true",
+                ], hypr_log
+                assert focus_state["on"] is True
+
+                # 2. When misc:focus_on_activate is already false, never toggle or flip it to true.
+                focus_state["on"] = False
+                hypr_log.clear()
+                os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)  # Still discovers socket cleanly.
+                ok, err = open_urls(["https://example.com/3"], settle_seconds=0.0)
+                assert ok and err is None
+                assert hypr_log == ["j/getoption misc:focus_on_activate"], hypr_log
+                assert focus_state["on"] is False
+
+                # 3. Launcher failure still restores misc:focus_on_activate true.
+                focus_state["on"] = True
+                hypr_log.clear()
+                browser.write_text("#!/bin/sh\necho 'boom' >&2\nexit 1\n")
+                browser.chmod(0o755)
+                ok, err = open_urls(["https://example.com/fail"], settle_seconds=0.0)
+                assert not ok and "boom" in err
+                assert focus_state["on"] is True
+                assert hypr_log[-1] == "keyword misc:focus_on_activate true", hypr_log
+
+                # 4. Non-Omarchy Linux falls back to xdg-open per URL.
+                browser.unlink()
+                xdg_log = Path(run) / "xdg.log"
+                xdg = bin_dir / "xdg-open"
+                xdg.write_text(f"#!/bin/sh\necho \"$1\" >> '{xdg_log}'\n")
+                xdg.chmod(0o755)
+                ok, err = open_urls(["https://a.test", "https://b.test"], settle_seconds=0.0)
+                assert ok and err is None
+                import time
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and (not xdg_log.exists() or len(xdg_log.read_text().splitlines()) < 2):
+                    time.sleep(0.02)
+                assert sorted(xdg_log.read_text().splitlines()) == ["https://a.test", "https://b.test"]
+
+            # 5. macOS uses `open -g` for background opening with all URLs in one call.
+            mac_log = Path(run) / "mac.json"
+            mac_open = bin_dir / "open"
+            mac_open.write_text(
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                f"open({str(mac_log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+            )
+            mac_open.chmod(0o755)
+            with patch.dict(globals(), PLATFORM=_Mac(), IS_LINUX=False, IS_MAC=True):
+                ok, err = open_urls(["https://mac.test/1", "https://mac.test/2"], settle_seconds=0.0)
+                assert ok and err is None
+                assert json.loads(mac_log.read_text()) == ["-g", "https://mac.test/1", "https://mac.test/2"]
+        finally:
+            stop_srv.set()
+            hypr_srv.close()
+            way_sock.close()
+            thread.join(timeout=1.0)
+            for key, value in saved_env.items():
+                os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
 
 
 if __name__ == "__main__":

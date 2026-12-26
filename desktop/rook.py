@@ -968,6 +968,7 @@ RELAY_COMMANDS = {command: key for key, commands in {
     "settings": ("set", "get", "models", "voices", "realtime", "status", "refresh", "plugin", "headset"),
     "dark": ("dark",),
     "present": ("show",),
+    "WebFetch": ("open",),
     "clipboard": ("clip",),
 }.items() for command in commands}
 WOW_DATA = {"gear": "find_upgrades", "quests": "find_quest"}  # Any other relay.py wow-data lookup finds an item.
@@ -4854,6 +4855,10 @@ class Companion:
                      if self.realtime_front is not None else "")
                   + _slot("modes") +  # Additive paragraph slot: fragment must end with "\n\n".
                   f"To show {OWNER} a picture or a video on {pn('his')} screen, use the rook:show skill.\n\n"
+                  f"To open links for {OWNER} in the background without stealing focus or moving the mouse, "
+                  f"run {_desk.python_exe()} {ROOT}/desktop/relay.py open \"URL1\" \"URL2\" once, with every link "
+                  f"quoted in one call. It opens them in {pn('his')} main browser and returns at once, so never "
+                  "check windows, profiles, or history.\n\n"
                   "To check, pause, play, or toggle media in Chromium, Spotify, VLC, or mpv, use the rook:media skill or relay.py media.\n\n"
                   f"When {OWNER} asks to prepare, show, adjust, clear, or check a live replay, "
                   f"run {_desk.python_exe()} {ROOT}/desktop/relay.py replay. "
@@ -12113,14 +12118,12 @@ class Companion:
             return self.timer_request("cancel", target or label)
         return self.timer_request("set", json.dumps({"seconds": seconds, "label": label}))
 
-    def realtime_open_url(self, url, *, turn_context=None):
+    async def realtime_open_url(self, url, *, turn_context=None):
         if not realtime_front.valid_web_url(url) or not (_desk.IS_MAC or _desk.IS_LINUX):
             return {"ok": False, "error": "Rook cannot open that link."}
-        try:
-            subprocess.Popen(["open" if _desk.IS_MAC else "xdg-open", url], start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError as exc:
-            return {"ok": False, "error": str(exc)}
+        ok, error = await asyncio.to_thread(_desk.open_urls, [url])
+        if not ok:
+            return {"ok": False, "error": error or "Rook cannot open that link."}
         return {"ok": True}
 
     async def realtime_set_presence_mode(self, mode, *, turn_context=None):
