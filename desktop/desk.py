@@ -4336,10 +4336,10 @@ def valid_web_url(url):
         return False
 
 
-def _hyprland_focus_on_activate(discover=True, sock_path=None):
-    """Read Hyprland's misc:focus_on_activate boolean over the live socket, or None if unavailable."""
+def _hyprland_bool_option(option, discover=True, sock_path=None):
+    """Read a boolean Hyprland option over the live socket, or None if unavailable."""
     import json
-    raw = PLATFORM.hyprland_send("j/getoption misc:focus_on_activate", timeout=0.5,
+    raw = PLATFORM.hyprland_send(f"j/getoption {option}", timeout=0.5,
                                  discover=discover, sock_path=sock_path)
     if not raw or raw[:1] != "{":
         return None
@@ -4354,6 +4354,34 @@ def _hyprland_focus_on_activate(discover=True, sock_path=None):
     if "int" in opt:
         return bool(opt["int"])
     return None
+
+
+def _hyprland_set_options(changes, *, sock_path=None):
+    """Apply {section:key -> bool} Hyprland options dynamically.
+
+    Hyprland 0.57+ with Lua config rejects `keyword` with `unknown request` and uses `eval hl.config(...)`;
+    older Hyprland uses `keyword`. Try Lua `eval` first, falling back to `keyword` only if `eval` is rejected.
+    Return the subset of keys whose update Hyprland confirmed with `ok`.
+    """
+    if not changes:
+        return {}
+    by_section = {}
+    for option, value in changes.items():
+        section, _, key = option.partition(":")
+        by_section.setdefault(section, []).append(f"{key} = {'true' if value else 'false'}")
+    lua = ", ".join(f"{sec} = {{ {', '.join(pairs)} }}" for sec, pairs in by_section.items())
+    reply = PLATFORM.hyprland_send(f"eval hl.config({{ {lua} }})", timeout=0.5,
+                                   discover=False, sock_path=sock_path)
+    if reply is not None and reply.strip().lower() == "ok":
+        return dict(changes)
+    applied = {}
+    for option, value in changes.items():
+        val = "true" if value else "false"
+        reply = PLATFORM.hyprland_send(f"keyword {option} {val}", timeout=0.5,
+                                       discover=False, sock_path=sock_path)
+        if reply is not None and reply.strip().lower() == "ok":
+            applied[option] = value
+    return applied
 
 
 def _background_linux_env():
@@ -4377,13 +4405,14 @@ def _background_linux_env():
     return env
 
 
-def open_urls(urls, *, background=True, settle_seconds=0.6):
+def open_urls(urls, *, background=True, settle_seconds=1.0):
     """Open one or more http/https URLs in the user's browser without stealing focus or warping the cursor.
 
     On macOS, uses `open -g` (background). On Linux/Omarchy/Hyprland, strips HYPRLAND_INSTANCE_SIGNATURE and
     activation tokens so omarchy-launch-browser skips omarchy-hyprland-focus-app, and temporarily sets Hyprland's
-    misc:focus_on_activate false around the handoff so browser XDG activation cannot pull focus or warp the mouse.
-    Returns (True, None) on success or (False, error_message) on failure.
+    misc:focus_on_activate false and cursor:no_warps true around the handoff (via Lua `eval hl.config(...)` on
+    Hyprland 0.57+, falling back to `keyword` on older Hyprland) so browser XDG activation cannot pull focus or
+    warp the mouse. Returns (True, None) on success or (False, error_message) on failure.
     """
     import shutil
     import signal
@@ -4423,7 +4452,7 @@ def open_urls(urls, *, background=True, settle_seconds=0.6):
 
     lock_fd = None
     hypr_sock = None
-    toggled_focus = False
+    restore_opts = {}
     prev_sigterm = None
     on_main = threading.current_thread() is threading.main_thread()
 
@@ -4443,13 +4472,16 @@ def open_urls(urls, *, background=True, settle_seconds=0.6):
                 if lock_fd is not None:
                     os.close(lock_fd)
                     lock_fd = None
-            if _hyprland_focus_on_activate(discover=False, sock_path=hypr_sock) is True:
+            wanted = {}
+            if _hyprland_bool_option("misc:focus_on_activate", discover=False, sock_path=hypr_sock) is True:
+                wanted["misc:focus_on_activate"] = False
+            if _hyprland_bool_option("cursor:no_warps", discover=False, sock_path=hypr_sock) is False:
+                wanted["cursor:no_warps"] = True
+            if wanted:
                 if on_main:
                     prev_sigterm = signal.signal(signal.SIGTERM, _on_term)
-                reply = PLATFORM.hyprland_send("keyword misc:focus_on_activate false", timeout=0.5,
-                                               discover=False, sock_path=hypr_sock)
-                if reply is not None:
-                    toggled_focus = True
+                applied = _hyprland_set_options(wanted, sock_path=hypr_sock)
+                restore_opts = {opt: not val for opt, val in applied.items()}
 
         if omarchy:
             try:
@@ -4481,13 +4513,12 @@ def open_urls(urls, *, background=True, settle_seconds=0.6):
                 except OSError as exc:
                     return False, f"Could not launch browser: {exc}"
 
-        if toggled_focus and settle_seconds > 0:
+        if restore_opts and settle_seconds > 0:
             time.sleep(settle_seconds)
         return True, None
     finally:
-        if toggled_focus:
-            PLATFORM.hyprland_send("keyword misc:focus_on_activate true", timeout=0.5,
-                                   discover=False, sock_path=hypr_sock)
+        if restore_opts:
+            _hyprland_set_options(restore_opts, sock_path=hypr_sock)
         if prev_sigterm is not None:
             signal.signal(signal.SIGTERM, prev_sigterm)
         if lock_fd is not None:
@@ -6706,8 +6737,9 @@ def _check_open_urls():
         way_sock.bind(way_path)
         way_sock.listen()
 
-        # Stand-in Hyprland IPC socket recording every command and returning live focus_on_activate state.
-        focus_state = {"on": True}
+        # Stand-in Hyprland IPC socket supporting Lua eval (Hyprland 0.57+) or legacy keyword mode.
+        hypr_mode = {"lua": True}
+        hypr_opts = {"misc:focus_on_activate": True, "cursor:no_warps": False}
         hypr_log = []
         hypr_srv = socket.socket(socket.AF_UNIX)
         hypr_srv.bind(sock_path)
@@ -6729,24 +6761,39 @@ def _check_open_urls():
                         continue  # socket_alive() probe closes without writing.
                     hypr_log.append(cmd)
                     try:
-                        if cmd == "j/getoption misc:focus_on_activate":
-                            conn.sendall(json.dumps({"option": "misc:focus_on_activate", "bool": focus_state["on"]}).encode())
-                        elif cmd == "keyword misc:focus_on_activate false":
-                            focus_state["on"] = False
-                            conn.sendall(b"ok")
-                        elif cmd == "keyword misc:focus_on_activate true":
-                            focus_state["on"] = True
-                            conn.sendall(b"ok")
+                        if cmd.startswith("j/getoption "):
+                            opt = cmd[len("j/getoption "):].strip()
+                            conn.sendall(json.dumps({"option": opt, "bool": hypr_opts[opt]}).encode())
+                        elif cmd.startswith("eval hl.config("):
+                            if not hypr_mode["lua"]:
+                                conn.sendall(b"unknown request")
+                            else:
+                                if "focus_on_activate = false" in cmd:
+                                    hypr_opts["misc:focus_on_activate"] = False
+                                elif "focus_on_activate = true" in cmd:
+                                    hypr_opts["misc:focus_on_activate"] = True
+                                if "no_warps = true" in cmd:
+                                    hypr_opts["cursor:no_warps"] = True
+                                elif "no_warps = false" in cmd:
+                                    hypr_opts["cursor:no_warps"] = False
+                                conn.sendall(b"ok")
+                        elif cmd.startswith("keyword "):
+                            if hypr_mode["lua"]:
+                                conn.sendall(b"unknown request")
+                            else:
+                                _, opt, val = cmd.split(None, 2)
+                                hypr_opts[opt] = val == "true"
+                                conn.sendall(b"ok")
                         else:
-                            conn.sendall(b"ok")
+                            conn.sendall(b"unknown request")
                     except OSError:
                         pass
 
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         try:
-            # 1. Omarchy/Hyprland: strips HYPRLAND_INSTANCE_SIGNATURE & activation tokens, toggles focus_on_activate,
-            #    passes all URLs in one call, and restores focus_on_activate true afterwards.
+            # 1. Hyprland 0.57+ Lua mode: strips HYPRLAND_INSTANCE_SIGNATURE & activation tokens, uses eval hl.config
+            #    for misc:focus_on_activate and cursor:no_warps, passes all URLs in one call, and restores both.
             browser = bin_dir / "omarchy-launch-browser"
             browser.write_text(
                 f"#!{sys.executable}\n"
@@ -6772,31 +6819,46 @@ def _check_open_urls():
                                 "sig": None, "token": None, "startup": None, "wayland": "wayland-1"}, seen
                 assert hypr_log == [
                     "j/getoption misc:focus_on_activate",
-                    "keyword misc:focus_on_activate false",
-                    "keyword misc:focus_on_activate true",
+                    "j/getoption cursor:no_warps",
+                    "eval hl.config({ misc = { focus_on_activate = false }, cursor = { no_warps = true } })",
+                    "eval hl.config({ misc = { focus_on_activate = true }, cursor = { no_warps = false } })",
                 ], hypr_log
-                assert focus_state["on"] is True
+                assert hypr_opts == {"misc:focus_on_activate": True, "cursor:no_warps": False}
 
-                # 2. When misc:focus_on_activate is already false, never toggle or flip it to true.
-                focus_state["on"] = False
+                # 2. Legacy non-Lua Hyprland falls back from rejected eval to keyword and restores both cleanly.
+                hypr_mode["lua"] = False
+                hypr_log.clear()
+                ok, err = open_urls(["https://example.com/legacy"], settle_seconds=0.0)
+                assert ok and err is None
+                assert hypr_opts == {"misc:focus_on_activate": True, "cursor:no_warps": False}
+                assert "keyword misc:focus_on_activate false" in hypr_log
+                assert "keyword cursor:no_warps true" in hypr_log
+                assert "keyword misc:focus_on_activate true" in hypr_log
+                assert "keyword cursor:no_warps false" in hypr_log
+
+                # 3. When focus_on_activate is already false and no_warps is already true, never toggle either.
+                hypr_mode["lua"] = True
+                hypr_opts["misc:focus_on_activate"] = False
+                hypr_opts["cursor:no_warps"] = True
                 hypr_log.clear()
                 os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)  # Still discovers socket cleanly.
                 ok, err = open_urls(["https://example.com/3"], settle_seconds=0.0)
                 assert ok and err is None
-                assert hypr_log == ["j/getoption misc:focus_on_activate"], hypr_log
-                assert focus_state["on"] is False
+                assert hypr_log == ["j/getoption misc:focus_on_activate", "j/getoption cursor:no_warps"], hypr_log
+                assert hypr_opts == {"misc:focus_on_activate": False, "cursor:no_warps": True}
 
-                # 3. Launcher failure still restores misc:focus_on_activate true.
-                focus_state["on"] = True
+                # 4. Launcher failure still restores both Hyprland options.
+                hypr_opts["misc:focus_on_activate"] = True
+                hypr_opts["cursor:no_warps"] = False
                 hypr_log.clear()
                 browser.write_text("#!/bin/sh\necho 'boom' >&2\nexit 1\n")
                 browser.chmod(0o755)
                 ok, err = open_urls(["https://example.com/fail"], settle_seconds=0.0)
                 assert not ok and "boom" in err
-                assert focus_state["on"] is True
-                assert hypr_log[-1] == "keyword misc:focus_on_activate true", hypr_log
+                assert hypr_opts == {"misc:focus_on_activate": True, "cursor:no_warps": False}
+                assert hypr_log[-1] == "eval hl.config({ misc = { focus_on_activate = true }, cursor = { no_warps = false } })", hypr_log
 
-                # 4. Non-Omarchy Linux falls back to xdg-open per URL.
+                # 5. Non-Omarchy Linux falls back to xdg-open per URL.
                 browser.unlink()
                 xdg_log = Path(run) / "xdg.log"
                 xdg = bin_dir / "xdg-open"
