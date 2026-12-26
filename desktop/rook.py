@@ -6473,6 +6473,7 @@ class Companion:
             self.note_output(message)
             kind = message.get("type")
             audit = self.turn_source == "realtime_audit"
+            silent = self.turn_source in journal.SILENT_FRONT_SOURCES  # Rook's own prompts: never live on a phone.
             if audit and kind in ("thought", "rook_held", "rook_retry"):
                 continue
             if kind == "system" and message.get("subtype") == "init":
@@ -6795,7 +6796,7 @@ class Companion:
                         if block.get("type") == "tool_use":  # Its name comes before its input: the tool runs later.
                             for turn in self.pending_turns:  # Every turn the run carries, steered ones too.
                                 self.journal_write("tools", turn, [block.get("name")])  # Names only, never inputs.
-                            if (self.live_clients() and not self.warming
+                            if (not silent and self.live_clients() and not self.warming
                                     and self.latest_turn in self.pending_turns):
                                 self.phone.draft(self.latest_turn, "", force=True)
                         # A Bash call waits for its command, a read for its path, and a pending request for its
@@ -6814,7 +6815,7 @@ class Companion:
                         if "{" in self.stream_text:
                             self.take_slides()
                             self.take_diagram()
-                        if (self.live_clients() and not self.warming
+                        if (not silent and self.live_clients() and not self.warming
                                 and self.latest_turn in self.pending_turns):
                             self.phone.draft(self.latest_turn, unmarked(self.stream_text))
                         if (time.monotonic() - self.draft_at >= 1 and self.latest_turn in self.pending_turns
@@ -6844,7 +6845,7 @@ class Companion:
                     for block in message["message"]["content"]:
                         if block.get("type") == "tool_use":
                             self.turn_calls[block.get("id")] = [block.get("name") or "", block.get("input"), False]
-                if (not audit and self.live_clients() and message.get("parent_tool_use_id") is None
+                if (not silent and self.live_clients() and message.get("parent_tool_use_id") is None
                         and not self.warming and self.latest_turn in self.pending_turns):
                     for block in message["message"]["content"]:
                         if block.get("type") == "tool_use":

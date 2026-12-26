@@ -148,6 +148,12 @@ BUILT_INS = {"Grep": "search files", "Glob": "search files", "LS": "search files
 BUILT_INS.update(remote="remote", build="build", mailbox="read mailbox", work="edit work", settings="settings",
                  dark="dark", present="show", clipboard="clipboard", waypoint="waypoint", recall="read memory",
                  note="edit memory", forget="edit memory")
+# The realtime front's own tools (realtime_front.TOOLS), as a phone shows them.
+BUILT_INS.update(list_t3_threads="search threads", read_t3_thread="read thread", list_mailbox="read mailbox",
+                 list_active_work="read mailbox", recall_memory="read memory", read_clipboard="clipboard",
+                 list_timers="timer", manage_timer="timer", get_setting="settings", set_voice_setting="settings",
+                 set_presence_mode="settings", set_dark_mode="dark", send_to_t3_thread="send",
+                 launch_t3_thread="launch", answer_t3_question="answer", open_url="read web")
 def _build_names():
     return {thread: who.capitalize() for who, thread in relay.active_build_threads().items()}  # Said by name, never by id.
 QUIET_TOOLS = ("ToolSearch", "AskUserQuestion")  # Loading tools says nothing, and a question shows as its card.
@@ -489,7 +495,8 @@ class PhoneSession:
         c = self.c
         card = self.card()
         turn, draft = self.drafted
-        raw_draft = speech.shown(draft) if draft and turn in c.pending_turns else ""
+        silent = getattr(c, "turn_source", None) in journal.SILENT_FRONT_SOURCES  # Rook's own handoff or audit run.
+        raw_draft = speech.shown(draft) if draft and turn in c.pending_turns and not silent else ""
         owner_turn = self._has_owner_pending_turn()
         speaking = bool(c.voice_id or c.playing)
         real_proactive = (not owner_turn) and _is_real_proactive_draft(raw_draft)
@@ -499,6 +506,8 @@ class PhoneSession:
                  "thinking" if owner_turn else "ready")
         show_draft = raw_draft if (owner_turn or real_proactive) else ""
         activity = self.running_activity() if (owner_turn or proactive_replying) else []
+        if silent:
+            activity = [line for line in activity if line["turn"] != c.latest_turn]
         return {"draft": show_draft, "activity": activity, "state": state, "card": card, "connected": True}
 
     def publish(self, event):
@@ -1045,10 +1054,15 @@ class PhoneSession:
         if state == "thinking" and self.c.overlay_last.get("activity"):
             found = tool_activity(self.c.overlay_last["activity"], {}, lambda thread: None)
             key = found[0] if found else key
-        if not key:
-            return []
-        kind, label = ACTIVITY[key]
-        return [{"turn": turn, "kind": kind, "label": relay.settings.render(label.format(who="build")), "icon": kind}]
+        found = []
+        if key:
+            kind, label = ACTIVITY[key]
+            found.append({"turn": turn, "kind": kind, "label": relay.settings.render(label.format(who="build")),
+                          "icon": kind})
+        if realtime is not None:
+            kind, label = ACTIVITY["thinking"]
+            found.append({"turn": realtime, "kind": kind, "label": relay.settings.render(label), "icon": kind})
+        return found
 
     def restart(self):
         grant, wait = self.c.restart_grant if self.c.stopping() else None, self.c.active_restart_wait()
@@ -1460,7 +1474,7 @@ class PhoneSession:
         except Exception as error:  # Its row stays queued, and the next start gives it again.
             self.voice_turns.pop(turn, None)
             self.c.log("phone_ask_failed", turn=turn, error=repr(error))
-            if routed == "fallback" and await asyncio.to_thread(self.request_state, turn) == "accepted":
+            if routed == "fallback" and await asyncio.to_thread(self.request_state, turn) in ("accepted", "working"):
                 self.c.journal_write("close", [turn], "interrupted", "error")  # The front took it: no start gives it.
             self.c.journal_write("command_done", device_id, command_id, "failed")
             return

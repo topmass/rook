@@ -585,7 +585,7 @@ class Journal:
 
     def event(self, kind, data, turn=None, client=None):
         """Store an event in the open transaction. The caller holds the lock; the commit publishes it."""
-        if turn and self.conn.execute("SELECT 1 FROM requests WHERE turn = ? AND source = 'realtime_audit'",
+        if turn and self.conn.execute(f"SELECT 1 FROM requests WHERE turn = ? AND source IN {SILENT_SQL}",
                                       (turn,)).fetchone():
             return
         cur = self.conn.execute(

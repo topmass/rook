@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import socket
 import sys
+import threading
 import time
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -1060,6 +1061,7 @@ class RealtimeFront:
         self._active_turn_sink = None
         self._turn_tasks = {}  # turn_id: the task running that turn, from before it waits for the lock.
         self._cancelled_turns = set()
+        self._turn_cancels = {}  # turn_id: a sink turn's stop flag, which its stream thread reads after the turn ends.
         self._turn_gen = 0
         self.busy = False
         self.last_prompt_tokens = 0
@@ -1204,9 +1206,12 @@ class RealtimeFront:
 
     def interrupt(self, turn_id=None, *, desktop_only=False):
         """Immediately abort any in-flight front-end stream and invalidate queued sentence callbacks. With turn_id, stop
-        only that turn, running or still waiting for the lock. With desktop_only, a running sink turn goes on."""
+        only that turn, running or still waiting for the lock. With desktop_only, a running sink turn goes on, but
+        desk turns still waiting for the lock end. Without either, every turn ends, sink turns too."""
         if turn_id is not None:
             self._cancelled_turns.add(turn_id)
+            if cancel := self._turn_cancels.get(turn_id):
+                cancel.set()
             if (task := self._turn_tasks.get(turn_id)) and not task.done():
                 task.cancel()
             if self._active_turn_id == turn_id:
@@ -1218,7 +1223,14 @@ class RealtimeFront:
                 self._drop_stream_conn()
             return
         if desktop_only and self._active_turn_sink is not None:
+            self._turn_gen += 1  # Sink turns ignore the generation: only queued desk turns end.
             return
+        if not desktop_only:
+            for sink_turn, cancel in list(self._turn_cancels.items()):
+                self._cancelled_turns.add(sink_turn)
+                cancel.set()
+                if (task := self._turn_tasks.get(sink_turn)) and not task.done():
+                    task.cancel()
         self.cancel_warm()
         self._turn_gen += 1
         if sock := self._active_socket:
@@ -1253,7 +1265,7 @@ class RealtimeFront:
         self._prompt_key, self._sections = stamp, sections
         return "\n\n".join(notes)
 
-    def _request(self, messages, tools, *, stream=False, on_sentence=None, gen=None, timings_out=None):
+    def _request(self, messages, tools, *, stream=False, on_sentence=None, gen=None, timings_out=None, cancel=None):
         url = urlsplit(self.config["url"] + "/chat/completions")
         connection = {"http": http.client.HTTPConnection, "https": http.client.HTTPSConnection}[url.scheme]
         timeout = self.config["timeout"]
@@ -1276,6 +1288,12 @@ class RealtimeFront:
             headers["Authorization"] = "Bearer " + key
         body_bytes = json.dumps(payload).encode()
         attempts = 2 if stream else 1
+
+        def dead():
+            """The stream's turn ended: closed, cut by the desk, or a sink turn's own stop."""
+            return (self._closed or (gen is not None and gen != self._turn_gen)
+                    or (cancel is not None and cancel.is_set()))
+
         for attempt in range(attempts):
             reused = stream and attempt == 0 and self._stream_conn is not None
             conn = self._stream_conn if reused else connection(
@@ -1287,6 +1305,7 @@ class RealtimeFront:
                     conn.sock.settimeout(first_timeout)
             keep = False
             got_response = False
+            sock = None
             try:
                 if not stream and gen is not None and gen != self._compact_gen:
                     raise OSError("The owner interrupted compaction.")
@@ -1294,7 +1313,7 @@ class RealtimeFront:
                 sock = conn.sock
                 if stream:
                     self._active_socket = sock
-                    if self._closed or (gen is not None and gen != self._turn_gen):
+                    if dead():
                         raise OSError("The voice turn was interrupted.")
                 else:
                     self._compact_socket = sock
@@ -1327,16 +1346,17 @@ class RealtimeFront:
                         if not stream and choice.get("finish_reason") != "stop":
                             raise ValueError(f"Invalid summary finish_reason: {choice.get('finish_reason')!r}")
                         result = choice["message"], body.get("usage") or {}
-                    keep = (stream and not self._closed and (gen is None or gen == self._turn_gen)
+                    keep = (stream and not dead()
                             and not response.will_close and response.isclosed() and conn.sock is not None)
                     return result
             except (http.client.HTTPException, BrokenPipeError, ConnectionResetError, OSError):
-                if reused and not got_response and not self._closed and (gen is None or gen == self._turn_gen):
+                if reused and not got_response and not dead():
                     continue
                 raise
             finally:
                 if stream:
-                    self._active_socket = None
+                    if self._active_socket is sock:  # A stopped turn's thread never clears the next turn's socket.
+                        self._active_socket = None
                 else:
                     self._compact_socket = None
                 if keep:
@@ -1347,9 +1367,9 @@ class RealtimeFront:
                     except OSError:
                         pass
 
-    def _complete_stream(self, messages, tools, *, on_sentence=None, gen=None, timings_out=None):
+    def _complete_stream(self, messages, tools, *, on_sentence=None, gen=None, timings_out=None, cancel=None):
         message, usage = self._request(messages, tools, stream=True, on_sentence=on_sentence, gen=gen,
-                                       timings_out=timings_out)
+                                       timings_out=timings_out, cancel=cancel)
         self.last_prompt_tokens = usage.get("prompt_tokens") or sum(len(json.dumps(m)) for m in messages) // 4
         return message
 
@@ -1849,6 +1869,8 @@ class RealtimeFront:
         turn_context = turn_context or TurnContext(uuid4().hex, text, "spoken", "", "", time.monotonic())
         turn_id, task = turn_context.turn_id, asyncio.current_task()
         self._turn_tasks[turn_id] = task
+        if turn_context.sink is not None:  # Set by its stop and never cleared: its stream thread may outlive it.
+            self._turn_cancels[turn_id] = threading.Event()
         try:
             return await self._turn_body(text, audio_wav=audio_wav, details=details, context_note=context_note,
                                          shots_cb=shots_cb, turn_context=turn_context)
@@ -1860,6 +1882,7 @@ class RealtimeFront:
         finally:
             if self._turn_tasks.get(turn_id) is task:
                 del self._turn_tasks[turn_id]
+            self._turn_cancels.pop(turn_id, None)
             self._cancelled_turns.discard(turn_id)
 
     async def _turn_body(self, text, *, audio_wav, details, context_note, shots_cb, turn_context):
@@ -1980,7 +2003,8 @@ class RealtimeFront:
                     rounds += 1
                     message = await asyncio.to_thread(self._complete_stream, messages, self.tools,
                                                       on_sentence=callback, gen=None if sink is not None else gen,
-                                                      timings_out=round_timings)
+                                                      timings_out=round_timings,
+                                                      cancel=self._turn_cancels.get(turn_context.turn_id))
                     round_ms.append(round((time.monotonic() - round_began) * 1000))
                     if round_timings:
                         last_timings = round_timings
@@ -3424,6 +3448,58 @@ async def _check():
             front_sink.interrupt(turn_id="p2")
             hold.set()
             assert (await running)["interrupted"] and "Never said." not in " ".join(phone_said)
+            # The desk's talk key while a phone turn holds the lock: the queued desk turn ends, the phone turn goes on.
+            heard.clear()
+            hold.clear()
+            replies.append([{"content": "Phone story. "}, "hold", {"content": "Never said."}])
+            held = asyncio.create_task(front_sink.handle_turn("Story", turn_context=on_phone("p7")))
+            assert await asyncio.to_thread(heard.wait, 0.8)
+            queued_desk = asyncio.create_task(front_sink.handle_turn("Desk asks."))
+            await asyncio.sleep(0.05)
+            front_sink.interrupt(desktop_only=True)
+            assert not held.done()
+            front_sink.interrupt(turn_id="p7")
+            hold.set()
+            assert (await held)["interrupted"]
+            r_desk = await asyncio.wait_for(queued_desk, 2)
+            assert r_desk["interrupted"] and not r_desk.get("fallback"), r_desk
+            # A spoken stop cuts every turn: a running and a waiting phone turn end as stopped, never a fallback to
+            # Main Rook and never a bare cancel.
+            heard.clear()
+            hold.clear()
+            replies.append([{"content": "Phone story. "}, "hold", {"content": "Never said."}])
+            held = asyncio.create_task(front_sink.handle_turn("Story", turn_context=on_phone("p8")))
+            assert await asyncio.to_thread(heard.wait, 0.8)
+            queued_phone = asyncio.create_task(front_sink.handle_turn("Next", turn_context=on_phone("p9")))
+            await asyncio.sleep(0.05)
+            front_sink.interrupt()
+            hold.set()
+            for stopped in (await held, await queued_phone):
+                assert stopped["interrupted"] and not stopped.get("fallback"), stopped
+            # A sink turn stopped on a reused keep-alive connection never posts again, and its thread never clears
+            # the next turn's socket.
+            fresh, other = [], object()
+
+            class Kept:
+                sock, timeout = None, None
+
+                def request(self, *args):
+                    raise OSError("Shut down by the stop.")
+
+                def close(self):
+                    pass
+
+            stop_flag = threading.Event()
+            stop_flag.set()
+            front_sink._stream_conn, front_sink._active_socket = Kept(), other
+            with patch.object(http.client, "HTTPConnection", lambda *a, **k: fresh.append(a)):
+                try:
+                    front_sink._request([], [], stream=True, cancel=stop_flag)
+                    raise AssertionError("A stopped stream returned.")
+                except OSError:
+                    pass
+            assert not fresh and front_sink._active_socket is other, fresh
+            front_sink._active_socket = None
             replies.extend([{"tool_calls": [call("window", action="close", target="Shell")]}, ["disconnect"]])
             r_plugin = await front_sink.handle_turn("Close Shell.", turn_context=on_phone("p4"))
             assert r_plugin["ok"] and not r_plugin.get("fallback") and phone_tools[-1] == "window", r_plugin

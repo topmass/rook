@@ -16870,11 +16870,39 @@ def check_phone():
         assert (completion["client"], completion["answer"]) == ("dev-rt", "The build is done."), tuple(completion)
         await until(lambda: clips(completion["turn"]) == {"dev-rt"})
         assert [line for line in said[desk_words:] if b'"warm"' not in line] == [], said[desk_words:]  # The cut warms.
+        async def failed_after_tool(sink):
+            sink.tool_start("window")
+            await until(lambda: state_of(c, "t-rt8")[0] == "working")
+            raise RuntimeError("The front broke.")
+        front.scripts.append(failed_after_tool)  # A failure after a tool ran closes the row, never left working.
+        await c.phone.run_ask("dev-rt", "c-rt8", "t-rt8", "Close the shell.", source="typed")
+        await until(lambda: state_of(c, "t-rt8")[0] == "interrupted")
+        assert len(agent.turns) == count + 1
         mark = c.journal.high  # Main Rook's handoff prompts never show on a phone.
         c.journal.accept("t-hidden", c.run_id, "realtime_handoff", "A handoff prompt.", client="desktop")
+        assert not c.journal.read("SELECT 1 FROM events WHERE turn = 't-hidden'")
         assert "t-hidden" not in {r["turn"] for r in (await http(c, "GET", "/snapshot", cookie=cookie))[1]["requests"]}
         assert not [e for e in await c.phone.events_after(mark, c.journal.high) if e.data.get("turn") == "t-hidden"]
         c.realtime_front, c.render_speech = None, real_render
+        # A handoff run of Main Rook streams no draft or tool line to a phone or Pi Roam.
+        calls = []
+        real_tool, real_draft, real_seen = c.phone.tool, c.phone.draft, c._roam_bridge_last_seen
+        c.phone.tool = lambda *args, **kwargs: calls.append("tool") or real_tool(*args, **kwargs)
+        c.phone.draft = lambda *args, **kwargs: calls.append("draft") or real_draft(*args, **kwargs)
+        c._roam_bridge_last_seen, agent.held = time.monotonic(), True
+        await c.submit("Hand this over.", source="realtime_handoff")
+        agent.play("An internal summary.", ("Bash", {"command": "ls"}), "More of it.")
+        await until(lambda: c.turn_source == "realtime_handoff" and c.latest_turn in c.pending_turns)
+        await asyncio.sleep(0.1)
+        c.phone.drafted = (c.latest_turn, "An internal summary.")
+        c.phone.lines.append({"turn": c.latest_turn, "kind": "tool", "label": "Running a command.", "icon": "tool"})
+        hidden = c.phone.bridge_live_state()
+        assert hidden["draft"] == "" and not hidden["activity"], hidden
+        agent.answer()
+        await until(lambda: not c.pending_turns)
+        del c.phone.tool, c.phone.draft
+        c._roam_bridge_last_seen, agent.held = real_seen, False
+        assert calls == [], calls
 
         # Early test 2: a late tap cannot answer the next card. Card A on two clients, A answered, B opened, then A's
         # late answer from the other client: B stays waiting. A late answer from the overlay is refused the same way.
