@@ -3693,6 +3693,7 @@ class Companion:
     turn_answer_started = False  # True once the real answer paragraph has flushed in this turn.
     # The whole reply when it came before a tool call, as a dive's does. Text after the calls joins its written part.
     turn_reply = None
+    _saved_turn_reply = None
     block_text = ""  # The current top-level text block's words so far, spoken or not.
     answer_block = None  # The first complete answer block of this turn, preserved across later text blocks.
     playing_item = None
@@ -4919,6 +4920,17 @@ class Companion:
                   "write filler such as \"let me check\" or \"one moment\". Write nothing between later "
                   "tool calls. When you need no tools, start with the answer. When a task needs several files, "
                   "read them all in one step.\n\n"
+                  f"When {OWNER} asks you to handle something in the background, quietly, or without a spiel "
+                  "(such as \"handle this in the background\", \"quietly handle this\", or \"just handle this\"), "
+                  "skip lookup narration and thread summaries. Before your very first tool call, write one "
+                  "ultra-short spoken acknowledgment such as \"Got it, on it.\" or \"No problem, I'm on it.\", "
+                  "then a blank line and a short written note. That locks your spoken reply for the rest of the "
+                  "turn. Stay silent through every lookup, file read, and thread dispatch, and put thread and "
+                  "delivery details in the written part only or end silently. Speak again during that turn only "
+                  "if a lookup or send fails or requires a decision. When delegating a quiet background job, "
+                  "tell the thread in the brief to work end to end and report back only when finished or blocked "
+                  "on a real decision or error. Stay silent and answer PASS on any intermediate watcher update "
+                  f"until the finished end-to-end job completes, fails, or needs {OWNER}.\n\n"
                   f"A topic in {OWNER}'s request may deserve more thought than one turn gives. When a deeper look "
                   "would likely improve your suggestion, you may start a dive: a research thread that digs into it. "
                   f"Start one only in a turn {OWNER} spoke or typed, and never while you are dark. Never start one for a "
@@ -6035,7 +6047,7 @@ class Companion:
             note = f"{line}\n{note}" if note else line
         prior_tools = len(self.turn_tools) if steer else 0
         if steer and source in ("spoken", "typed"):  # What the run said before these words is not their answer.
-            self.spoken_from, self.turn_reply = len(self.turn_spoken), None
+            self.spoken_from, self.turn_reply, self._saved_turn_reply = len(self.turn_spoken), None, None
         self.finish_deferred(heard=False)
         if not steer:
             self.unheard(self.stamp)
@@ -6096,7 +6108,7 @@ class Companion:
                                if owner or self.debug_replay_on else None)
             if self.debug_replay_mode == "live":
                 self.replay_rec["calls"] = []
-            self.turn_spoken, self.spoken_from, self.turn_reply = [], 0, None
+            self.turn_spoken, self.spoken_from, self.turn_reply, self._saved_turn_reply = [], 0, None, None
             self.turn_thoughts = []
             self.reply_said = {}  # A new reply: a note holds the pieces of one reply only.
         self.first_speech, self.stream_text, self.stream_prefix, self.stream_ended = None, None, None, None
@@ -6932,7 +6944,10 @@ class Companion:
                     if block.get("type") == "tool_use" and (
                             block.get("name") in ("mcp__t3__t3_thread_send", "mcp__t3__t3_thread_launch",
                                                   "mcp__t3__t3_pending_request", *ROSTER_TOOLS)
-                            or block.get("name") == "Bash" and "t3 thread" in str((block.get("input") or {}).get("command"))):
+                            or block.get("name") == "Bash" and (
+                                "t3 thread" in str((block.get("input") or {}).get("command"))
+                                or re.search(r"relay\.py herdr (send|start)\b",
+                                             str((block.get("input") or {}).get("command"))))):
                         # One record per call: its tool, its input, and the items it named, which die with it.
                         held = self.delegating.get(block.get("id")) or ()
                         named = ((held[2] if len(held) > 2 else None) if twin
@@ -6966,6 +6981,14 @@ class Companion:
                                 break
                     if block.get("type") == "tool_result" and (call := (self.turn_calls or {}).get(block.get("tool_use_id"))):
                         call[2] = True
+                        if (block.get("is_error") and message.get("parent_tool_use_id") is None
+                                and self.turn_reply is not None and str(call[0]).startswith("mcp__t3__")
+                                and call[0] not in SEND_TOOLS):
+                            # A failed T3 lookup during a quiet background turn unlocks speech so an outage can be spoken.
+                            self._saved_turn_reply = self.turn_reply
+                            self.turn_reply = None
+                            self.answer_block = None
+                            self.turn_answer_started = False
                     if block.get("type") == "tool_result" and block.get("tool_use_id") in getattr(self, "closing_calls", ()):
                         self.closing_calls.discard(block.get("tool_use_id"))
                         # Rook's own calls close no flow of the owner's. A stand-in in the checks may not know the turn.
@@ -7013,8 +7036,15 @@ class Companion:
                         if send_failed and (call[0] in SEND_TOOLS or call[0] == "Bash"):
                             # A pre-send handoff reply must never mute the spoken report of a failed send or launch.
                             self.turn_reply = None
+                            self._saved_turn_reply = None
                             self.answer_block = None
                             self.turn_answer_started = False
+                        elif not send_failed and (call[0] in SEND_TOOLS or call[0] == "Bash"):
+                            # If an earlier T3 lookup failed but Rook recovered quietly and sent, restore silence.
+                            if self.turn_reply is None and self._saved_turn_reply and not self.turn_answer_started:
+                                self.turn_reply = self._saved_turn_reply
+                                self.turn_answer_started = True
+                            self._saved_turn_reply = None
                         if named and message.get("parent_tool_use_id") is not None:  # A subagent's, under its id.
                             self.share_note(block.get("tool_use_id"))
                         elif named and block.get("tool_use_id") not in getattr(self, "ids_shared", {}):
@@ -8858,6 +8888,7 @@ class Companion:
                 self.finish_speech(ended, heard=False)
             return
         self.turn_spoken.append(unshown(text))  # As the answer's own text reads: it has no {show N} marks.
+        self._saved_turn_reply = None
         if desk and self.phone and self.latest_turn:
             self.phone.mark_spoken_on_desktop(self.latest_turn)
         if self.first_speech is None:

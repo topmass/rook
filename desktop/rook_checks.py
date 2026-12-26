@@ -7512,6 +7512,126 @@ def check_speech():
             ], (tool_content, is_err, sent)
             assert c.last_reply == {"spoken": apology, "details": apology}, c.last_reply
 
+        # 4g. Quiet background job: an ultra-short two-part ack before the very first tool call (Read/list/send) locks
+        # speech across every intermediate and post-send text block and mutes live thoughts, while a T3 lookup failure
+        # unlocks speech for outages and automatically re-locks if Rook recovers quietly and sends.
+        quiet_ack = ("Got it, on it.\n\n", "Handling the build warning in the background.")
+        quiet_whole = "Got it, on it.\n\nHandling the build warning in the background."
+        read_call = {"name": "Read", "input": {"file_path": "/tmp/workspace.md"}}
+        list_call = {"name": "mcp__t3__t3_thread_list", "input": {"allProjects": True}}
+
+        def tool_events(call_id, call):
+            yield {"type": "stream_event", "parent_tool_use_id": None,
+                   "event": {"type": "content_block_start", "content_block": {"type": "tool_use", "name": call["name"]}}}
+            yield {"type": "stream_event", "parent_tool_use_id": None, "event": {"type": "content_block_stop"}}
+            yield {"type": "assistant", "parent_tool_use_id": None,
+                   "message": {"content": [{"type": "tool_use", "id": call_id, **call}]}}
+
+        c, sent, _, _, _, _, _ = make_companion()
+        await c.submit("Can you handle fixing the build warning in the background?", source="spoken")
+        thought_allowed = []
+
+        async def quiet_bg_success(_):
+            for event in blocks(quiet_ack):
+                yield event
+            thought_allowed.append(c.can_speak_thought())
+            for event in tool_events("q1", read_call):
+                yield event
+            yield {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "q1", "content": "workspace ok", "is_error": False}]}}
+            # Stray narration between tools must never leak into TTS.
+            for event in blocks(("Checking the thread list now.",)):
+                yield event
+            for event in tool_events("q2", list_call):
+                yield event
+            yield {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "q2", "content": "[]", "is_error": False}]}}
+            for event in tool_events("q3", send_call):
+                yield event
+            yield {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "q3",
+                 "content": '{"messageId": "m-2", "delivery": "steered"}', "is_error": False}]}}
+            for event in blocks(("Sent to Tech (steered on server).",)):
+                yield event
+            yield {"type": "result", "user_message_uuids": sorted(c.pending_turns),
+                   "result": "Sent to Tech (steered on server).", "terminal_reason": "completed"}
+
+        c.harness.read = quiet_bg_success
+        await c.read_stream()
+        assert thought_allowed == [False], thought_allowed
+        assert [m["text"] for _, m in sent] == ["Got it, on it."], sent
+        assert c.last_reply == {"spoken": "Got it, on it.",
+                                "details": quiet_whole + "\n\nSent to Tech (steered on server)."}, c.last_reply
+
+        # 4g-ii. Quiet background job ending silently with no post-send text keeps the ack and triggers no PASS retry.
+        c, sent, _, _, _, _, _ = make_companion()
+        await c.submit("Just handle that in the background.", source="spoken")
+
+        async def quiet_bg_empty_tail(_):
+            for event in blocks(quiet_ack):
+                yield event
+            for event in tool_events("q1", send_call):
+                yield event
+            yield {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "q1",
+                 "content": '{"messageId": "m-3", "delivery": "started"}', "is_error": False}]}}
+            yield {"type": "result", "user_message_uuids": sorted(c.pending_turns),
+                   "result": "", "terminal_reason": "completed"}
+
+        c.harness.read = quiet_bg_empty_tail
+        await c.read_stream()
+        assert [m["text"] for _, m in sent] == ["Got it, on it."], sent
+        assert c.last_reply == {"spoken": "Got it, on it.", "details": quiet_whole}, c.last_reply
+
+        # 4g-iii. A failed T3 lookup unlocks speech so Rook can report the outage aloud.
+        c, sent, _, _, _, _, _ = make_companion()
+        await c.submit("Handle that in the background.", source="spoken")
+
+        async def quiet_bg_lookup_outage(_):
+            for event in blocks(quiet_ack):
+                yield event
+            for event in tool_events("q1", list_call):
+                yield event
+            yield {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "q1", "content": "T3 server unreachable", "is_error": True}]}}
+            for event in blocks(("Hold on, T3 Code is offline so I could not start that.",)):
+                yield event
+            yield {"type": "result", "user_message_uuids": sorted(c.pending_turns),
+                   "result": "Hold on, T3 Code is offline so I could not start that.", "terminal_reason": "completed"}
+
+        c.harness.read = quiet_bg_lookup_outage
+        await c.read_stream()
+        assert [m["text"] for _, m in sent] == [
+            "Got it, on it.", "Hold on, T3 Code is offline so I could not start that."
+        ], sent
+
+        # 4g-iv. A failed T3 lookup followed by a quiet recovery and successful send restores silence for post-send notes.
+        c, sent, _, _, _, _, _ = make_companion()
+        await c.submit("Handle that in the background.", source="spoken")
+
+        async def quiet_bg_lookup_recovered(_):
+            for event in blocks(quiet_ack):
+                yield event
+            for event in tool_events("q1", list_call):
+                yield event
+            yield {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "q1", "content": "stale cache", "is_error": True}]}}
+            for event in tool_events("q2", send_call):
+                yield event
+            yield {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "q2",
+                 "content": '{"messageId": "m-4", "delivery": "steered"}', "is_error": False}]}}
+            for event in blocks(("Sent to Tech (steered).",)):
+                yield event
+            yield {"type": "result", "user_message_uuids": sorted(c.pending_turns),
+                   "result": "Sent to Tech (steered).", "terminal_reason": "completed"}
+
+        c.harness.read = quiet_bg_lookup_recovered
+        await c.read_stream()
+        assert [m["text"] for _, m in sent] == ["Got it, on it."], sent
+        assert c.last_reply == {"spoken": "Got it, on it.",
+                                "details": quiet_whole + "\n\nSent to Tech (steered)."}, c.last_reply
+
         # 5. Interrupt mid-paragraph: sentence 2 is never spoken after interrupt().
         c, sent, _, _, _, _, _ = make_companion()
         await c.submit("Tell me more.", source="spoken")
