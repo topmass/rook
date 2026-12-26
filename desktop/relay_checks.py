@@ -2062,6 +2062,9 @@ def err(code, message):
     sys.exit(1)
 label = None
 if args[:1] == ["--machine"]:
+    if state.get("no_machines"):
+        print("unexpected argument '--machine'", file=sys.stderr)
+        sys.exit(2)
     label, args = args[1], args[2:]
 if args == ["machine", "list", "--json"]:
     print(json.dumps(state.get("saved", [])))
@@ -2072,7 +2075,7 @@ if agents is None:
 verb = args[:2]
 if verb == ["agent", "list"]:
     out({"agents": list(agents.values()), "type": "agent_list"})
-if verb in (["agent", "get"], ["agent", "prompt"], ["agent", "read"]):  # A target is a name or a pane, as in Herdr.
+if verb in (["agent", "get"], ["agent", "prompt"], ["agent", "read"], ["pane", "close"]):
     args[2] = next((name for name, one in agents.items() if args[2] in (name, one.get("pane_id"))), args[2])
 if verb in (["agent", "get"], ["agent", "prompt"]) and args[2] not in agents:
     err("agent_not_found", "agent target " + args[2] + " not found")
@@ -2104,6 +2107,9 @@ if verb == ["workspace", "list"]:
     out({"workspaces": state.get("workspaces", [])})
 if verb == ["pane", "list"]:
     out({"panes": state.get("panes", [])})
+if verb == ["pane", "close"]:
+    del agents[args[2]]
+    out({"type": "pane_closed"})
 if verb == ["tab", "create"]:
     out({"tab": {"tab_id": "w3:t2"}, "root_pane": {"pane_id": "w3:p2", "cwd": args[args.index("--cwd") + 1]}})
 if verb == ["workspace", "create"]:
@@ -2351,6 +2357,71 @@ def check_herdr():
                       f"    No, keep bypass permissions\n\n  Not answered yet · ↑/↓ to choose · Esc to cancel{pad}")
         assert (herdr.dialog(trust), herdr.dialog(auto_modal), herdr.dialog(claude_idle), herdr.dialog(codex_idle)) == (
             "trust", "dialog", None, None)
+        # A close must inspect and address the same terminal, and a remote close must stay remote.
+        session = {"kind": "id", "value": "test-session"}
+        idle = agent("close-me", "idle", terminal_id="terminal-1", agent_session=session)
+        for status in ("working", "blocked", "unknown"):
+            fake(machines={"local": {"close-me": {**idle, "agent_status": status}}})
+            code, out = run("herdr", "close", "close-me")
+            assert code == 1 and status in out, out
+        fake(machines={"local": {"close-me": idle}}, screen=trust)
+        code, out = run("herdr", "close", "close-me")
+        assert code == 1 and "trust or approval dialog" in out, out
+        fake(screen="", on_read={"agents": {"close-me": {**idle, "terminal_id": "terminal-2"}}})
+        code, out = run("herdr", "close", "close-me")
+        assert code == 1 and "pane or terminal changed" in out, out
+        fake(machines={"local": {"close-me": idle}}, on_read={"agents": {"close-me": {**idle, "agent_status": "working"}}})
+        code, out = run("herdr", "close", "close-me")
+        assert code == 1 and "no longer idle or done" in out, out
+        assert not any(json.loads(line)[:2] == ["pane", "close"] for line in calls.read_text().splitlines())
+        with patch.dict(os.environ, env):
+            outcome, words, info = herdr.close(None, "close-me", force=True, path=sends)
+        assert outcome == "closed" and info["agent_session"] == session and "saved session" in words
+        assert [json.loads(line) for line in calls.read_text().splitlines()[-3:]] == [
+            ["agent", "get", "close-me"], ["agent", "get", "w1:close-me"], ["pane", "close", "w1:close-me"]]
+        fake(machines={"local": {"close-me": idle}, "nimbus": {"close-me": {**idle, "agent_status": "done"}}}, no_machines=True)
+        before = calls.read_text()
+        code, out = run("herdr", "close", "close-me", "--machine", "")
+        assert code == 1 and "Give the name" in out and calls.read_text() == before, out
+        code, out = run("herdr", "close", "close-me", "--machine", "nimbus")
+        assert code == 1 and "Herdr to 0.9.1 or later" in out, out
+        assert json.loads(calls.read_text().splitlines()[-1]) == ["--machine", "nimbus", "agent", "get", "close-me"]
+        fake(no_machines=False)
+        work_path = base / "state/rook/work.json"
+        remote_thread = watch.herdr_thread("nimbus", "close-me")
+        with work.changing(work_path) as data:
+            remote_work = work.add(data, {"wish": "Remote close", "thread": remote_thread, "machine": here,
+                                          "state": "running"}, "rook", time.time())["id"]
+        code, out = run("herdr", "close", "close-me", "--machine", "nimbus")
+        assert code == 0 and "Closed close-me on nimbus" in out, out
+        assert work.find(work.load(work_path), remote_work)["closed_by"] == "settled"
+        assert json.loads(calls.read_text().splitlines()[-1]) == ["--machine", "nimbus", "pane", "close", "w1:close-me"]
+
+        # Active Rook receives the close, keeps queued reports, and retires the pane's registered alias.
+        thread, alias = "herdr:close-me", "herdr:w1:close-me"
+        watcher = watch.Watcher(base / "state/rook/close-watch.json", lambda *args: None, lambda *args, **kwargs: None)
+        watcher.roster = watch.Roster()
+        watcher.roster.herdr_status(here, "close-me", "idle", "pi", idle["pane_id"])
+        watcher.add(alias, here, place={"pane": idle["pane_id"]})
+        key, mark = (here, alias), "herdr:finished:test"
+        watcher.queued.add((*key, mark))
+        watcher.held.append(("Finished.", lambda: watcher.herdr_delivered(key, mark, True, None), {"machine": here}))
+        with work.changing(work_path) as data:
+            local_work = work.add(data, {"wish": "Local close", "thread": alias, "machine": here,
+                                         "state": "running"}, "rook", time.time())["id"]
+        requests = []
+        with patch.dict(os.environ, env), patch.dict(globals(), ask_rook=lambda cmd, body: requests.append(
+                (cmd, json.loads(body))) or {"ok": False, "error": "Busy."}):
+            herdr_command(["close", "close-me"])
+        assert requests == [("herdr_closed", {"machine": here, "thread": thread, "name": "close-me", "pane": idle["pane_id"]})]
+        assert work.is_open(work.find(work.load(work_path), local_work))  # A live Rook refusal never writes offline.
+        asyncio.run(watcher.note_herdr_closed(here, thread, "close-me", idle["pane_id"]))
+        assert not watcher.entries and not watcher.roster.listing()
+        assert work.find(work.load(work_path), local_work)["closed_by"] == "settled"
+        assert watcher.queued == {(*key, mark)} and [item[0] for item in watcher.held] == ["Finished."]
+        watcher.held.pop()[1]()
+        assert not watcher.queued
+
         # Bug 5: a read strips the padding and the input box, so --lines 25 shows the reply.
         fake(machines={"local": {"cl": agent("cl", "idle", 3, "claude"), "cx": agent("cx", "done", 3, "codex")}},
              screens={"cl": claude_idle, "cx": codex_idle}, screen="", panes=[])

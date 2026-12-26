@@ -792,11 +792,42 @@ class Watcher:
                 self.drop(key, "The settings no longer name it a build thread, so Rook's watcher let it go.")
 
     def note_settled(self, machine, thread):
-        """Rook settled the thread: its routine finishes are no longer news, and its open work entries close."""
+        """Rook settled the thread. Close its open work entries and preserve any outstanding finish report."""
         if entry := self.entries.get((machine, thread)):
             entry["settled"] = True
             self.save()
         self.keep_work(work.thread_settled, machine, thread)
+
+    async def note_herdr_closed(self, machine, thread, name=None, pane=None):
+        """Retire a closed pane's watches and work entries. Keep any finish reports already queued."""
+        where, agent = herdr_target(thread)
+        targets = {value for value in (agent, name, pane) if value}
+        if pane:
+            targets.update(herdr_target(t)[1] for (m, t), entry in self.entries.items()
+                           if m == machine and t.startswith(HERDR) and herdr_target(t)[0] == where
+                           and entry.get("pane") == pane)
+        keys = [(machine, herdr_thread(where, target)) for target in targets]
+        waiting = [key[1] for key in keys if self.entries.get(key, {}).get("needs_item")]
+        for key in keys:
+            self.drop(key, "Rook closed its Herdr pane.")
+
+        def close_work(data, now):
+            for key in keys:
+                work.thread_settled(data, *key, now)
+
+        self.keep_work(close_work)
+        if self.roster:
+            label = where or machine
+            roster_targets = targets | {target for (kind, host, target), row in self.roster.rows.items()
+                                        if kind == "herdr" and host == label and pane and row.get("pane") == pane}
+            for target in roster_targets:
+                self.roster.herdr_status(label, target, "exited", None, pane)
+        self.save()
+        self.pushed.set()
+        if self.capture:
+            closed_at = time.time()
+            for target in waiting:
+                await self.capture(None, None, {"machine": machine, "thread": target, "observed_at": closed_at})
 
     def poll_seconds(self):
         """FAST_POLL_SECONDS while a watch is fresh or a watched thread waits on the owner, else POLL_SECONDS."""
@@ -1160,7 +1191,7 @@ class Watcher:
         send_key = entry.get("send_key")  # Before any await: a send meanwhile makes this read old news.
         machine, agent = herdr_target(entry["thread"])
         result, error = await self.herdr(machine, "agent", "get", entry.get("pane") or agent)
-        if entry.get("send_key") != send_key:
+        if self.entries.get(key) is not entry or entry.get("send_key") != send_key:
             return None
         if error and not error.startswith("agent_not_found"):
             if not entry.get("failed_since"):
@@ -1184,7 +1215,7 @@ class Watcher:
             return False
         if not error and "pane" not in entry:  # A watch with no send's row takes its place at its first read.
             found = await asyncio.to_thread(herdr.place, machine, info)
-            if entry.get("send_key") != send_key:  # A send during the await placed the watch itself.
+            if self.entries.get(key) is not entry or entry.get("send_key") != send_key:
                 return None
             if entry.get("since") is not None:  # A watch saved before rows held a place: its turn began before any
                 found.update(pi_file=None, anchor=None)  # anchor, so the screen tells it.
@@ -1222,7 +1253,7 @@ class Watcher:
             if mark in entry["announced"] or (*key, mark) in self.queued:
                 return True
             said, _ = await self.herdr_screen(machine, entry.get("pane") or agent, blocked=True)
-            if entry.get("send_key") != send_key or (*key, mark) in self.queued:
+            if self.entries.get(key) is not entry or entry.get("send_key") != send_key or (*key, mark) in self.queued:
                 return None
             said = (said or "")[:SUMMARY_LIMIT]
             name = f"The Herdr agent \"{agent}\" ({info.get('agent') or 'agent'}) on {machine or entry['machine']}"
@@ -1233,10 +1264,13 @@ class Watcher:
                         f"Never send it keys or answer it for {pn('him')}."))
             source = {"machine": entry["machine"], "thread": entry["thread"], "title": entry.get("title") or agent,
                       "outcome": "is blocked", "report": said, "blocked": True}
-            self.queued.add((*key, mark))
             if self.capture:  # Its wait, in the mailbox until a read finds it over.
-                source["item"] = (await self.capture("needs", None, {**source, "pending_count": 1}) or {}).get("id")
                 entry["needs_item"] = True
+                source["item"] = (await self.capture("needs", None, {**source, "pending_count": 1, "observed_at": now})
+                                  or {}).get("id")
+                if self.entries.get(key) is not entry or entry.get("send_key") != send_key:
+                    return None
+            self.queued.add((*key, mark))
             self.held.append((text, lambda: self.herdr_delivered(key, mark, False, send_key), source))
             self.log("watch_announced", thread=entry["thread"], machine=entry["machine"], state=state, run=mark)
             return True
@@ -1264,7 +1298,7 @@ class Watcher:
         if not turn and not error:
             said, _ = await self.herdr_screen(machine, entry.get("pane") or agent)
             said = (said or "")[-SUMMARY_LIMIT:]
-        if entry.get("send_key") != send_key:
+        if self.entries.get(key) is not entry or entry.get("send_key") != send_key:
             return None
         mark = prefix + (f"pi:{turn[2]}" if turn else "ended" if facts else str(finish))
         unread = f" Pi's session file gives nothing to judge from: {'; '.join(unread)}." if unread else ""
@@ -1501,13 +1535,16 @@ class Watcher:
             # no user message after it: its request may have lapsed. An approval leaves no message, so this is a maybe.
             asks = (decision(said) or told and reported.get("decision")) if state == "finished" else None
             settled = state != "needs" and (thread.get("settled") or entry.get("settled"))
+            tracked_finish = state == "finished" and not held and still_open(entry)
             covered_by_tell = told and (updated(thread) or now) - reported["at"] <= TELL_COVERS_SECONDS
             # Confirm a routine finish with a fresh read after T3 has had time to continue the run.
             if self._finish_grace is not None:
                 pending = self._finish_grace.get(key)
-                if state == "finished" and not (held or asks or settled or covered_by_tell or prose_decision(said)):
+                confirming = pending and pending[0] == mark
+                if (state == "finished" and not (held or asks or covered_by_tell or prose_decision(said))
+                        and (not settled or tracked_finish and confirming)):
                     loop = asyncio.get_running_loop()
-                    if not pending or pending[0] != mark:
+                    if not confirming:
                         if pending:
                             pending[1].cancel()
 
@@ -1541,12 +1578,11 @@ class Watcher:
             else:
                 self.keep_work(work.thread_news, *key, "decision" if asks else "held" if held else state, said,
                                asks or held or outcome)
-            if settled or covered_by_tell:
-                # The thread's own tell already said this, or the thread is settled. Hide this one outcome, and only
-                # this one. A wait on the owner is never hidden: another thread may wake a settled one and block it.
-                if thread.get("settled") and state != "needs" and not parent:
-                    self.keep_work(lambda data, stamp, k=key, st=settled_time(thread): work.thread_settled(
-                        data, *k, stamp, settled_at=st))
+            if thread.get("settled") and state != "needs" and not parent:
+                self.keep_work(lambda data, stamp, k=key, st=settled_time(thread): work.thread_settled(
+                    data, *k, stamp, settled_at=st))
+            if covered_by_tell or settled and not tracked_finish:
+                # A tell covers its own run. An unrelated settled finish stays quiet. Pending requests still reach Rook.
                 entry["announced"] = (entry["announced"] + [mark])[-10:]
                 if state != "needs":
                     self.finished(key, entry, run, held)
@@ -3711,7 +3747,7 @@ def _check():
 
         async def attention_check():
             """Blocked threads: build threads and scanned ones are watched for a wait only, a wait is news again after
-            it ends or after a send, a settled thread's finish is quiet but its wait is not, and the scan reads one
+            it ends or after a send, a settled thread reports tracked work and waits, and the scan reads one
             command per machine."""
             announced, captured = [], []
             settings_file = cfg / "rook/settings.json"
@@ -3780,18 +3816,18 @@ def _check():
             assert await news({other: thread(other, "running", 1)}) == []
             watcher.add(other, machine="host-a", title="Other", delivery="queued")
             assert len(await news({other: thread(other, "running", 1)})) == 1
-            # A settled thread's finish is quiet. Its wait on the owner is not.
+            # A settled thread still reports outstanding work and waits on the owner.
             watcher.entries.clear()
             watcher.queued.clear()
             watcher.add(other, machine="host-a", title="Other", since=4, delivery="started")
+            told = await news({other: thread(other, settled=True)})
+            assert len(told) == 1 and ("host-a", other) in watcher.entries
+            told[0][1]()
+            assert ("host-a", other) not in watcher.entries
+            watcher.watch_needs("host-a", other, since=4)
             assert await news({other: thread(other, settled=True)}) == [] and ("host-a", other) not in watcher.entries
             watcher.add(other, machine="host-a", title="Other", since=5, delivery="started")
             assert len(await news({other: thread(other, "running", 1, 5, settled=True)})) == 1
-            watcher.entries.clear()
-            watcher.queued.clear()
-            watcher.add(other, machine="host-a", title="Other", since=6, delivery="started")
-            watcher.note_settled("host-a", other)
-            assert await news({other: thread(other, latest=6)}) == []
 
             # One machine's threads are read with one command; a failed read falls back to its own, which names the error.
             os.environ["PATH"] = f"{bin_dir}:/usr/bin:/bin"
@@ -3909,6 +3945,15 @@ def _check():
             herdr_state.update(agent_status="working")
             captured.clear()
             assert not await watcher.still_blocked({"machine": "host-a", "thread": agent}) and captured[-1][0] is None
+            key = ("host-a", agent)
+            watcher.add(agent, machine=key[0], title="site", since=8)
+
+            async def closing_while_reading(_machine, *_args):
+                await watcher.note_herdr_closed(*key)
+                return None, "agent_not_found: no agent site"
+
+            watcher.herdr = closing_while_reading
+            assert await news({}) == [] and key not in watcher.entries
             watcher.herdr, watcher.herdr_screen = saved_herdr
 
             # A build thread's work entry waits while the thread waits on the owner, and runs again once the wait ends.
@@ -4839,6 +4884,35 @@ def _check():
             finally:
                 runner.cancel()
                 await asyncio.gather(runner, return_exceptions=True)
+
+            w._finish_grace = {}
+            for via in ("t3", "rook", "tell"):
+                key = (here, via)
+                row = add(w.entries, via, here, since=1)
+                snapshot = {"status": "completed", "latestRunId": "run:ordinal:1", "pendingRequestCount": 0}
+                shown = ({"thread": snapshot, "messages": [{"role": "assistant", "text": "Merged."}]}, None)
+                now = time.time()
+                await w.poll_one(key, row, now, shown)
+                mark, timer, due = w._finish_grace[key]
+                if via != "rook":
+                    snapshot["settled"] = True
+                else:
+                    w.note_settled(*key)
+                if via == "tell":
+                    row["reported"] = {"run": snapshot["latestRunId"], "at": now}
+                else:
+                    await w.poll_one(key, row, now, shown)
+                    assert not w.held and w._finish_grace[key] == (mark, timer, due)
+                    w._finish_grace[key] = mark, timer, 0  # Simulate the confirmation deadline.
+                await w.poll_one(key, row, now, shown)
+                if via == "tell":
+                    assert not w.held
+                else:
+                    assert len(w.held) == 1 and key in w.entries and (*key, mark) in w.queued
+                    await w.poll_one(key, row, now, shown)
+                    assert len(w.held) == 1
+                    w.held.pop()[1]()
+                assert key not in w.entries and key not in w._finish_grace and (*key, mark) not in w.queued
 
         try:
             asyncio.run(run())

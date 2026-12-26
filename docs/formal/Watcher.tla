@@ -10,20 +10,25 @@
                          look that cannot read its ids tells the plain "a question waits" at most once, and never
                          after the full one (the full one may follow the plain one, as designed).
      NoPhantomSend       relay.py watch on a watch whose work is still open changes no send count.
-   Run: npx everystate docs/formal/Watcher.tla (reads Watcher.cfg). Each Fix constant FALSE gives the code before
+     NoLostSettled       a settled watch retires only after its tracked finish is delivered.
+     DeferredSafe       a deferred close requires a verified merge and retires the intent only after closing its target.
+     DeferredClosed     after a verified merge, recovery eventually closes the target and clears the intent.
+   Run: scripts/release-checks formal. Each Fix constant FALSE gives the code before
    that fix: FixHeld (a turn end with held work was told as a finish), FixOpen (an open held watch went silent once
    its sends were told), FixNeeds (the needs mark held the run id), FixNeedsSeen (a look that could not read the ids
    looked only for this run's marks), FixRewatch (relay.py watch always added a send), FixFloor (a look that was no
    finish rewound since, and a told held turn end could be retold), FixWakes (a wake run with a user message used up
-   a send), FixCovered (the finish of a held run that ended for good with no new run used up a later send). Each one
+   a send), FixCovered (the finish of a held run that ended for good with no new run used up a later send), and
+   FixSettled (settlement hid the outstanding finish). Each one
    breaks a promise. Last confirmed against the code at the commit that changed it.
    Every run is modelled with a user message of its own, as T3's own wake runs carry one. Left out: runs without a
    user message (the "woke" path), a send whose run number is unknown, a steered or queued send, a send while a question is open (Watcher.add tells
-   the question again on purpose then), stopped runs, Herdr panes, a tell that covers a run, a
-   settled thread, the mailbox, and a relay.py watch after the work is told (its documented re-arm). *)
+   the question again on purpose then), stopped runs, Herdr pane internals, a tell that covers a run, the mailbox,
+   reopening after settlement, and a relay.py watch after the work is told (its documented re-arm).
+   Deferred recovery is a separate scenario, with one intent and a target distinct from the merge executor. *)
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS FixHeld, FixOpen, FixNeeds, FixNeedsSeen, FixRewatch, FixFloor, FixWakes, FixCovered, MaxRuns, MaxTasks
+CONSTANTS FixHeld, FixOpen, FixNeeds, FixNeedsSeen, FixRewatch, FixFloor, FixWakes, FixCovered, FixSettled, MaxRuns, MaxTasks
 
 VARIABLES
     latest,     \* T3: the thread's latest run number. Run 1 is Rook's send.
@@ -53,10 +58,13 @@ VARIABLES
     needsTold,  \* Full announcements of the pending request delivered, read from its request ids.
     plainTold,  \* Plain announcements delivered, from a look that could not read the ids.
     lateplain,  \* A plain announcement came after the full one.
-    phantom     \* Sends relay.py watch added while the work was open.
+    phantom,    \* Sends relay.py watch added while the work was open.
+    lifecycle   \* A separate scenario for one finish confirmation or one durable close intent.
 
-vars == <<latest, active, tasks, spawns, wakeDue, reqOpen, reqUsed, sent2, watched, sends, since, runs, wakes, held, lastTasks,
-          lastBusy, lastSt, announced, queue, work, badDone, stale, untold, extra, needsTold, plainTold, lateplain, phantom>>
+watchVars == <<latest, active, tasks, spawns, wakeDue, reqOpen, reqUsed, sent2, watched, sends, since, runs, wakes, held,
+               lastTasks, lastBusy, lastSt, announced, queue, work, badDone, stale, untold, extra, needsTold, plainTold,
+               lateplain, phantom>>
+vars == <<watchVars, lifecycle>>
 thread == <<latest, active, tasks, spawns, wakeDue, reqOpen, reqUsed>>
 watch == <<watched, sends, since, runs, wakes, held, lastTasks, lastBusy, lastSt, announced>>
 told == <<work, badDone, stale, untold, extra, needsTold, plainTold, lateplain, phantom>>
@@ -71,6 +79,10 @@ TypeOK ==
     /\ since \in 1..MaxRuns + 1 /\ runs \subseteq 1..MaxRuns /\ wakes \subseteq 1..MaxRuns /\ held \in BOOLEAN
     /\ lastTasks \in BOOLEAN /\ lastBusy \in BOOLEAN /\ work \in {"sent", "running", "done"}
     /\ badDone \in BOOLEAN /\ stale \in BOOLEAN /\ untold \subseteq 1..MaxRuns /\ extra \in Nat /\ needsTold \in Nat
+    /\ lifecycle \in [mode: {"watch", "finish", "deferred"},
+                      finish: {"observed", "confirming", "queued", "delivered", "discarded"}, settled: BOOLEAN,
+                      merge: {"pending", "merged", "failed"}, verified: BOOLEAN, intent: BOOLEAN,
+                      targetOpen: BOOLEAN, closes: 0..2]
 
 Init ==
     /\ latest = 1 /\ active = TRUE /\ tasks = 0 /\ spawns = MaxTasks /\ wakeDue = FALSE /\ reqOpen = FALSE /\ reqUsed = FALSE
@@ -78,6 +90,9 @@ Init ==
     /\ lastTasks = FALSE /\ lastBusy = TRUE /\ lastSt = "busy" /\ announced = {} /\ queue = <<>> /\ work = "sent"
     /\ badDone = FALSE /\ stale = FALSE /\ untold = {1} /\ extra = 0 /\ needsTold = 0 /\ plainTold = 0
     /\ lateplain = FALSE /\ phantom = 0
+    /\ LET Initial(mode) == [mode |-> mode, finish |-> "observed", settled |-> FALSE, merge |-> "pending",
+                             verified |-> FALSE, intent |-> TRUE, targetOpen |-> TRUE, closes |-> 0]
+       IN lifecycle \in {Initial("watch"), Initial("finish"), Initial("deferred")}
 
 \* ---- T3's side ----
 Spawn == \* A run starts a subagent or a pull request watch that T3 awaits.
@@ -196,14 +211,48 @@ RelayWatch ==
     /\ UNCHANGED <<thread, sent2, watched, since, runs, wakes, held, lastTasks, lastBusy, lastSt, announced, queue,
                    work, badDone, stale, untold, extra, needsTold, plainTold, lateplain>>
 
-Next == T3 \/ RookSend \/ Poll \/ Deliver \/ RelayWatch
-Spec == Init /\ [][Next]_vars /\ WF_vars(Poll) /\ WF_vars(Deliver)
-        /\ WF_vars(T3 /\ RunEnd) /\ WF_vars(T3 /\ TaskEnd) /\ WF_vars(T3 /\ Wake) /\ WF_vars(T3 /\ Answer)
+\* Watcher.poll_one takes a final read when its timer expires. Settlement can happen before or during confirmation.
+BeginGrace == /\ lifecycle.finish = "observed" /\ ~lifecycle.settled
+              /\ lifecycle' = [lifecycle EXCEPT !.finish = "confirming"]
+Settle == /\ lifecycle.finish \in {"observed", "confirming", "queued"} /\ ~lifecycle.settled
+          /\ lifecycle' = [lifecycle EXCEPT !.settled = TRUE]
+Confirm == /\ lifecycle.finish = "confirming" \/ (lifecycle.finish = "observed" /\ lifecycle.settled)
+           /\ lifecycle' = [lifecycle EXCEPT !.finish = IF FixSettled \/ ~lifecycle.settled THEN "queued" ELSE "discarded"]
+DeliverFinish == /\ lifecycle.finish = "queued"
+                 /\ lifecycle' = [lifecycle EXCEPT !.finish = "delivered"]
+FinishStep == lifecycle.mode = "finish" /\ (BeginGrace \/ Settle \/ Confirm \/ DeliverFinish) /\ UNCHANGED watchVars
+
+\* The work list keeps the intent. A recovery turn can check the merge again and see whether its target already closed.
+MergeResult == /\ lifecycle.merge = "pending"
+               /\ \E result \in {"merged", "failed"} : lifecycle' = [lifecycle EXCEPT !.merge = result]
+VerifyMerge == /\ lifecycle.intent /\ lifecycle.merge = "merged" /\ ~lifecycle.verified
+               /\ lifecycle' = [lifecycle EXCEPT !.verified = TRUE]
+Restart == /\ lifecycle.verified
+           /\ lifecycle' = [lifecycle EXCEPT !.verified = FALSE]
+CloseTarget == /\ lifecycle.verified /\ lifecycle.intent /\ lifecycle.targetOpen
+               /\ lifecycle' = [lifecycle EXCEPT !.targetOpen = FALSE, !.closes = @ + 1]
+ClearIntent == /\ lifecycle.verified /\ lifecycle.intent /\ ~lifecycle.targetOpen
+               /\ lifecycle' = [lifecycle EXCEPT !.intent = FALSE]
+DeferredStep == lifecycle.mode = "deferred" /\ (MergeResult \/ VerifyMerge \/ Restart \/ CloseTarget \/ ClearIntent)
+                /\ UNCHANGED watchVars
+Watching == lifecycle.mode = "watch" /\ UNCHANGED lifecycle
+Next == (Watching /\ (T3 \/ RookSend \/ Poll \/ Deliver \/ RelayWatch)) \/ FinishStep \/ DeferredStep
+Spec == Init /\ [][Next]_vars /\ WF_vars(Watching /\ Poll) /\ WF_vars(Watching /\ Deliver)
+        /\ WF_vars(Watching /\ T3 /\ RunEnd) /\ WF_vars(Watching /\ T3 /\ TaskEnd)
+        /\ WF_vars(Watching /\ T3 /\ Wake) /\ WF_vars(Watching /\ T3 /\ Answer)
+        /\ WF_vars(FinishStep /\ (BeginGrace \/ Confirm)) /\ WF_vars(FinishStep /\ DeliverFinish)
+        /\ SF_vars(DeferredStep /\ CloseTarget) /\ SF_vars(DeferredStep /\ ClearIntent) /\ WF_vars(DeferredStep /\ VerifyMerge)
 
 NeverDoneWhileHeld == ~badDone
 NoExtraFinish == extra = 0
 NoStaleFinish == ~stale
 NeedsOnce == needsTold <= 1 /\ plainTold <= 1 /\ ~lateplain
 NoPhantomSend == phantom = 0
-FinishTold == <>[](untold = {})
+NoLostSettled == lifecycle.finish # "discarded"
+FinishTold == <>[](lifecycle.mode # "watch" \/ untold = {})
+ConfirmedFinishTold == <>[](lifecycle.mode # "finish" \/ lifecycle.finish = "delivered")
+DeferredSafe == lifecycle.mode = "deferred" => /\ lifecycle.closes <= 1
+                                              /\ (~lifecycle.targetOpen => lifecycle.merge = "merged")
+                                              /\ (~lifecycle.intent => ~lifecycle.targetOpen)
+DeferredClosed == (lifecycle.merge = "merged") ~> (~lifecycle.targetOpen /\ ~lifecycle.intent)
 =============================================================================

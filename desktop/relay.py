@@ -118,6 +118,8 @@ relay.py herdr read AGENT [--machine NAME] [--lines N] [--source visible|recent-
 relay.py herdr send AGENT [--machine NAME] TEXT|-
                             Prompt a Herdr agent once, only when it is idle or done, and watch it. A send whose
                             outcome is unknown is recorded and never sent again.
+relay.py herdr close AGENT [--machine NAME] [--force]
+                            Close an idle or done agent's pane. The agent's saved session remains on disk.
 relay.py herdr start FOLDER --kind KIND|--role ROLE [--model MODEL] [--effort LEVEL] [--name NAME] [--machine NAME] TEXT|-
                             Start a KIND agent (claude, codex, agy, pi and others) without focus, in a new tab of the
                             Herdr workspace that holds FOLDER, else in a new workspace. Send it TEXT through the same
@@ -1821,7 +1823,7 @@ def herdr_watch(machine, agent, row=None, saved=None):
 
 
 def herdr_command(argv):
-    """Herdr's agents: list, read, a guarded send, a start in a new pane that never takes focus, and an install."""
+    """List, read, send to, start, or close Herdr agents, or install Herdr."""
     import herdr
     args = list(argv)
     machine = take_option(args, "--machine")
@@ -1857,6 +1859,30 @@ def herdr_command(argv):
         print(f"{herdr.target(info)} ({info.get('agent') or '?'}) is {info.get('agent_status') or 'unknown'} in "
               f"{herdr.short_path(info.get('foreground_cwd') or info.get('cwd'))}.")
         print(screen or "Its screen is empty.")  # A pane's words are data: never rendered.
+        return
+    if verb == "close":
+        force = "--force" in args
+        if force:
+            args.remove("--force")
+        if len(args) != 1 or args[0].startswith("--"):
+            leave("Usage: relay.py herdr close AGENT [--machine NAME] [--force]")
+        agent = args[0]
+        outcome, words, info = herdr.close(machine, agent, force=force)
+        if outcome != "closed":
+            sys.exit(words)
+        local, thread = watch.local_machine(), watch.herdr_thread(machine, agent)
+        name, pane = herdr.target(info), info["pane_id"]
+        answer = ask_rook("herdr_closed", json.dumps({"machine": local, "thread": thread, "name": name, "pane": pane}))
+        if answer is None:
+            try:
+                with work.changing() as data:
+                    for target in dict.fromkeys((thread, watch.herdr_thread(machine, name), watch.herdr_thread(machine, pane))):
+                        work.thread_settled(data, local, target, time.time())
+            except (OSError, work.Unreadable) as error:
+                words += f" Rook could not update the work list. {error}"
+        elif not answer.get("ok"):
+            words += f" Rook could not confirm the work list update. {answer.get('error') or 'Rook refused the request.'}"
+        print(words)
         return
     if verb in ("send", "start") and args:
         kind = take_option(args, "--kind") if verb == "start" else None
@@ -1910,7 +1936,8 @@ def herdr_command(argv):
         except herdr.Failed as error:
             leave(f"{error}.")
         return
-    leave("Usage: relay.py herdr agents | read AGENT | send AGENT TEXT | start FOLDER --kind KIND TEXT | install [--dry-run]")
+    leave("Usage: relay.py herdr agents | read AGENT | send AGENT TEXT | close AGENT | start FOLDER --kind KIND TEXT | "
+          "install [--dry-run]")
 
 
 def t3_mcp_url(runtime):

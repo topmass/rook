@@ -10114,6 +10114,18 @@ class Companion:
                             self.show(None, send=[row])
                 self.flight_pulse(thread, "out")
             return {"ok": True, "watching": self.watcher.listing()}
+        if verb == "herdr_closed":
+            try:
+                data = json.loads(body)
+                machine, thread = data["machine"], data["thread"]
+                name, pane = data.get("name"), data.get("pane")
+            except (ValueError, KeyError, TypeError):
+                return {"ok": False, "error": "A Herdr close needs an agent ID."}
+            if (machine != watch.local_machine() or not isinstance(thread, str) or not thread.startswith(watch.HERDR)
+                    or not watch.herdr_target(thread)[1] or any(v is not None and not isinstance(v, str) for v in (name, pane))):
+                return {"ok": False, "error": "A Herdr close needs an agent ID and its local Rook machine."}
+            await self.watcher.note_herdr_closed(machine, thread, name, pane)
+            return {"ok": True}
         if verb == "watching":
             return {"ok": True, "watching": self.watcher.listing()}
         if verb == "threads":

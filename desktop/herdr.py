@@ -340,6 +340,42 @@ def send(machine, agent, text, path=None):
     return outcome, words, row
 
 
+def close(machine, agent, force=False, path=None):
+    """Close an agent's pane after checking its terminal. Return the agent information, including its saved session."""
+    if machine is not None and not machine.strip():
+        return "failed", "Give the name of the Herdr machine to close the agent on.", None
+    who = f"{agent} on {machine}" if machine else agent
+    with sending(path):
+        try:
+            info = call(machine, "agent", "get", agent)["agent"]
+            pane, terminal = info.get("pane_id"), info.get("terminal_id")
+            if not pane or not terminal:
+                return "refused", f"Herdr could not identify the pane and terminal for {who}.", None
+            if not force:
+                state = info.get("agent_status") or "unknown"
+                if state not in READY:
+                    reason = state if state in ("working", "blocked") else "in an unknown state"
+                    return "refused", f"Rook could not close {who} because it is {reason}.", None
+                if dialog(read_screen(machine, pane, 15)):
+                    return "refused", f"Rook could not close {who} because it waits at a trust or approval dialog.", None
+            current = call(machine, "agent", "get", pane)["agent"]
+            if (current.get("pane_id") != pane or current.get("terminal_id") != terminal
+                    or not force and current.get("agent") != info.get("agent")):
+                return "refused", f"Rook could not close {who} because its pane or terminal changed.", None
+            if not force and current.get("agent_status") not in READY:
+                return "refused", f"Rook could not close {who} because it is no longer idle or done.", None
+            call(machine, "pane", "close", pane)
+        except Failed as error:
+            if machine and error.code == "usage":
+                return "failed", "Update Herdr to 0.9.1 or later to use --machine.", None
+            return "failed", f"Herdr could not confirm the close for {who}. {error}", None
+    words = f"Closed {who}."
+    if current.get("agent_session") or info.get("agent_session"):
+        info["agent_session"] = current.get("agent_session") or info["agent_session"]
+        words += " Its conversation can be resumed from the saved session."
+    return "closed", words, info
+
+
 # Herdr's official installer, from its README (github.com/herdrdev/herdr). It checks the binary's SHA-256 against
 # Herdr's release manifest and puts it in $HERDR_INSTALL_DIR, by default ~/.local/bin, for this user only.
 INSTALLER = "https://herdr.dev/install.sh"

@@ -13,6 +13,7 @@ Herdr runs coding agents in terminal panes, on this machine and on saved Herdr m
 - `relay.py herdr agents` lists every agent: name, kind, state, folder and machine.
 - `relay.py herdr read AGENT [--machine NAME] [--lines N]` shows the agent's state and screen, including any visible approval for a blocked agent.
 - `relay.py herdr send AGENT [--machine NAME] "<text>"` sends one message.
+- `relay.py herdr close AGENT [--machine NAME] [--force]` closes the agent's pane and keeps its saved session.
 - `relay.py herdr start <folder> --kind claude|codex|agy|pi|... --name NAME [--role ROLE|FAMILY[:EFFORT]] [--model MODEL] [--effort LEVEL] "<first prompt>"` starts the agent without focus, in a new tab of the folder's Herdr workspace or in a new workspace, and sends the first prompt. **Always pass an explicit short `--name`** (lowercase slug `[a-z][a-z0-9_-]{0,31}`, such as `fix-login-bug`) describing the task: Herdr does not auto-generate thread titles the way T3 Code does, so Rook names Herdr agents and their planets directly. `--role` fills the kind, model and effort in the same call. Only claude, codex and agy take `--effort`. On a saved machine, give the folder as an absolute path or one that starts with `~/`.
 - `relay.py pi sessions` and `relay.py pi read <session id>` read Pi's saved sessions. They never change them. A live Pi agent runs inside Herdr: start it with `--kind pi`.
 
@@ -20,7 +21,13 @@ Pass a long message on stdin with `-` and a quoted heredoc. Write a first prompt
 
 ## A hand-off
 
-1. **Find the agent.** Run `relay.py herdr agents`. A done or idle agent in the work's folder takes it with `send`. Otherwise `start` a new one in that folder with an explicit short `--name` for the task (since Herdr does not auto-generate titles).
+1. **Find the agent.** Use the agent the owner names, or the agent already handling the work the owner wants to steer. For new work, follow `thread_reuse`.
+
+   - `topic` is the default. Use `relay.py herdr agents` and reuse a done or idle agent working on the same task.
+   - With `always_new`, start a new agent for every new task.
+   - With `standing`, use `relay.py herdr agents` and reuse a done or idle agent in the work's folder.
+
+   If no agent fits, use `start` with an explicit short `--name` for the task.
 2. **Choose the kind** ⟦owner⟧ names, such as claude, codex, or pi. With none named, pass the work's role, such as `--role build`, as the rook:delegate skill's models.md says. When ⟦verb:he names|they name⟧ a model, pass its family, such as `--role sol:xhigh`.
 3. **Tell ⟦owner⟧** in one spoken sentence which agent has it, on which machine.
 
@@ -36,3 +43,7 @@ Pass a long message on stdin with `-` and a quoted heredoc. Write a first prompt
 - A send goes only to an agent that is done or idle. A refusal says why. Tell ⟦owner⟧ in one sentence, and do not try again by yourself.
 - An unknown outcome means the message may or may not have arrived. Tell ⟦owner⟧ that, and that ⟦he⟧ can check the agent in Herdr. Never send it again unless ⟦verb:he asks|they ask⟧ after ⟦he⟧ checked.
 - Rook watches each agent you send to or start, and says when it is blocked or done. Never wait for an agent.
+
+## Closing an agent
+
+When the owner says "close it out" or "settle it", run `relay.py herdr close AGENT` without `--force`. Pass `--machine NAME` when the agent runs on a saved machine. Herdr closes the pane and keeps the CLI session on disk. With `auto_settle` set to `done`, `merge`, or `both`, use the same command without `--force` when the policy applies. Pass `--force` only when the owner explicitly asks to stop or kill a working or blocked Herdr agent.
