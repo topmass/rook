@@ -1001,7 +1001,8 @@ def check():
             assert (with_wow / name / "SKILL.md").read_text().startswith(f"---\nname: {name}\n")
         if not has_wow_skill:
             assert not (with_wow / "wow").exists()
-    edit((ROOT / "desktop/rook.py").read_text(), PROMPT, "desktop/rook.py")
+    edit((ROOT / "desktop/rook.py").read_text() + "\n" + (ROOT / "prompts/tool-checkins.md").read_text(),
+         PROMPT, "desktop/rook.py and prompts/tool-checkins.md")
     # Opt-in beats=True lifts the once-per-turn cap while preserving PASS silence on non-owner turns.
     sample_prompt = (
         "a full Claude Code session; that your session start message names; "
