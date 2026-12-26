@@ -26,7 +26,6 @@ Rook runs on Claude Code, Codex, Antigravity, or Pi. It hands long work to your 
 |---|---|---|
 | **Linux (Hyprland)** | Full | Built and tested on Omarchy (Arch + Hyprland) with Vulkan/DMA-BUF particles. Other Linux desktops are not supported yet. |
 | **macOS (Apple Silicon)** | Full | Native Metal particle engine and direct private Python login service (no app bundle required). Run `brew install ffmpeg` before installing. |
-| **Windows 10/11 (x86_64)** | Preview | Windows 10 2004+ or Windows 11. Uses the small voice. See [windows/README.md](windows/README.md). |
 
 You also need:
 
@@ -54,28 +53,9 @@ curl -fsSL https://raw.githubusercontent.com/topmass/rook/main/install/get.sh | 
 
 Then run `relay.py verify` as printed at the end of the installer and fix any flagged item. The installer selects the medium voice automatically when your hardware supports it. Pass `--voice small` to keep the small voice. Every downloaded model and licence is listed in [INSTALL.md](INSTALL.md#models-and-licences).
 
-### Windows 10/11 (x86_64)
-
-**With a coding agent**, ask it to:
-
-> Install Rook from https://github.com/topmass/rook on Windows. Follow the Windows section of INSTALL.md and verify my first voice turn.
-
-**Manual install** in PowerShell after installing [the prerequisites](INSTALL.md#windows-1011-x86_64):
-
-```powershell
-irm https://raw.githubusercontent.com/topmass/rook/main/install/get.ps1 | iex
-```
-
-Verify the install once Rook starts:
-
-```powershell
-$rook = "$HOME\.local\share\rook"
-& "$rook\venv\Scripts\python.exe" "$rook\live\desktop\relay.py" verify
-```
-
 ## First run
 
-Hold the talk key and say hello. The default talk key is **Right Control** on Linux and Windows, and **Right Option** on macOS.
+Hold the talk key and say hello. The default talk key is **Right Control** on Linux, and **Right Option** on macOS.
 
 On a fresh install, Rook runs a short voice setup and saves only your preferences:
 
