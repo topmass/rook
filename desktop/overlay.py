@@ -733,29 +733,9 @@ PANEL_OPEN_SECONDS = 0.2
 ANSWER_HISTORY = 10  # The panel keeps this many answers; its arrows step through them.
 HISTORY_BACK, HISTORY_NEXT, HISTORY_DIM = "←", "→", 0.35  # The arrows, and how faint one is at an end of the list.
 LOOP_HIT = (148, 68)
-# The owner can drag Rook aside. A press below DRAG_START is a click. Only in WoW does Rook glide home
-# RETURN_SECONDS after the release over RETURN_GLIDE_MIN..RETURN_GLIDE_MAX seconds on its own GPU window at 60 fps.
+# The owner can drag Rook out of Overlay into Peek anywhere, idle or mid-turn. A press below DRAG_START is a click.
 DRAG_START = 8
-RETURN_SECONDS = 4.0
-RETURN_GLIDE_MIN = 0.7
-RETURN_GLIDE_MAX = 1.1
 FLIGHT_STREAK = 0.25
-
-
-def _return_glide_seconds(start, end):
-    """Calm return-glide duration scaled gently with distance (matches macOS/Windows 0.7 s at short-to-medium range)."""
-    dist = math.hypot(end[0] - start[0], end[1] - start[1])
-    return min(RETURN_GLIDE_MAX, max(RETURN_GLIDE_MIN, dist / 800.0))
-
-
-def _return_glide_at(start, end, t0, now, seconds):
-    """Smoothstep window position at now along the straight glide from start to end."""
-    if seconds <= 0 or now >= t0 + seconds:
-        return (round(end[0]), round(end[1])), True
-    p = max(0.0, (now - t0) / seconds)
-    e = p * p * (3.0 - 2.0 * p)
-    return (round(start[0] + (end[0] - start[0]) * e),
-            round(start[1] + (end[1] - start[1]) * e)), False
 # During a turn Rook follows the focused monitor once focus has stayed there this long, so a brief pass of the pointer
 # over the other screen does not move it.
 FOLLOW_SETTLE_MS = 600
@@ -3761,7 +3741,6 @@ def _check_viewer():
         ov.rail_open = True
         ov.rail_status = types.SimpleNamespace(set_label=drawn.append)
         ov.media_title, ov.media_paused, ov.opacity = "", False, 1.0
-        ov.flight = ov.return_at = None
         ov.wow = ov.in_game = ov._viewer_hover = ov._scrubbing = False
         ov.companion_stage = ov.view_scene = ov.view_place = None  # Overlay mode first.
         ov._edges = None
@@ -3769,7 +3748,7 @@ def _check_viewer():
         ov.viewer = types.SimpleNamespace(set_visible=lambda v: visible.__setitem__(0, v), get_visible=lambda: visible[0],
                                           set_opacity=lambda _v: None, get_surface=lambda: None)
         ov.viewer_area = types.SimpleNamespace(queue_draw=lambda: drawn.append(1))
-        ov._emit, ov._jump_home, ov._centre, ov._monitor_scale = events.append, lambda: None, lambda: (960, 540), lambda: 1.0
+        ov._emit, ov._centre, ov._monitor_scale = events.append, lambda: (960, 540), lambda: 1.0
         ov._place = lambda _why: None
         modes = []
         saved = LayerShell.set_keyboard_mode, LayerShell.set_monitor
@@ -12890,11 +12869,9 @@ class Overlay(Gtk.Application):
         self._home_was = None
         self._focus_sock = None
         self._focus_buffer = b""
-        # Dragging Rook aside: its home margins, the drag in progress, when it flies home, and the flight's surface box.
+        # Dragging Rook: its home margins and the drag in progress.
         self.home_xy = None
         self.carry = None
-        self.return_at = None
-        self.flight = None
         # When the window last mapped, and a pending placement after the monitors changed.
         self._mapped_at = 0.0
         self._replace_pending = None
@@ -13162,7 +13139,7 @@ class Overlay(Gtk.Application):
             GLib.source_remove(self._focus_move)
             self._focus_move = None
         self._dock_hold = None
-        self.flight = self.return_at = self.home_xy = None
+        self.home_xy = None
         self._peek_target = (msg["monitor"], msg["rx"], msg["ry"]) if msg["on"] else None
         self._peek_ack = False
         self._place("the Peek setting changed")
@@ -13415,8 +13392,7 @@ class Overlay(Gtk.Application):
 
     def _place(self, why="Rook was placed"):
         """Follow the focused monitor, or in WoW mode the focused game window: its centre, and the resting and
-        working heights. While the owner has Rook dragged aside, Rook first flies home and is placed when it lands.
-        A move to another monitor is logged with why, so the journal shows every follow."""
+        working heights. A move to another monitor is logged with why, so the journal shows every follow."""
         if self.carry is not None or self._settle:
             return
         if self._peek_target and not self.rail_open and not self._pinned():
@@ -13432,10 +13408,6 @@ class Overlay(Gtk.Application):
             return  # Rook glides into or out of the rail, and is placed when it lands.
         if self.scene.view is not None:
             # The viewer holds Rook where it is; it is placed again once the swarm is home.
-            return
-        if self.in_game and not self.rail_open and (self.flight is not None or self._away()):
-            if self.flight is None:
-                self.return_at = 0.0
             return
         in_game = self.wow and self.game_focused
         held = self._dock_hold[0] if self._dock_hold else None
@@ -13691,7 +13663,6 @@ class Overlay(Gtk.Application):
         """Glide Rook's window from where it is to spot, (monitor, left, top, lift, rest pad), on _rail_path's arc over
         seconds with its grains streaming behind (_rail_push), then place it as usual. With no spot, no place yet, the
         companion stage, or a hidden window, place it now."""
-        self.flight = self.return_at = None
         if (not seconds or self._peek_target and not self.rail_open or spot is None or self.left is None
                 or self.companion_stage is not None or not self.win.get_visible()):
             if getattr(self, "_rail_glide_id", 0):
@@ -13775,9 +13746,6 @@ class Overlay(Gtk.Application):
             if getattr(self, "_rail_glide", None) is not None:
                 start, end, at, seconds = self._rail_glide
                 self._rail_glide = ((start[0] + shift, start[1]), (end[0] + shift, end[1]), at, seconds)
-            if getattr(self, "flight", None) is not None:
-                start, end, at, seconds = self.flight
-                self.flight = ((start[0] + shift, start[1]), (end[0] + shift, end[1]), at, seconds)
         if zone != getattr(self, "_rail_zone", None):
             LayerShell.set_exclusive_zone(self.rail_win, zone)
             self._rail_zone = zone
@@ -15059,8 +15027,6 @@ class Overlay(Gtk.Application):
         if getattr(self, "_quick", False):
             self._close_answer(at_once=True)
         self._carry_cancel()
-        self._jump_home()
-        self.flight = self.return_at = None
         if place is not None:
             # The viewer gathers its own frame while the Panel or companion screen keeps the presence.
             self.view_place = place
@@ -16269,8 +16235,8 @@ class Overlay(Gtk.Application):
 
     def _regather(self, why):
         """In a turn, the swarm dissolves here and gathers where _place puts it now. It stays put while the viewer or
-        the answer panel is open, while it is dragged aside or flying home, and while it is hidden."""
-        if (self.scene.view is not None or self.answer_open or self.carry is not None or self.flight is not None
+        the answer panel is open, while it is dragged or settling, and while it is hidden."""
+        if (self.scene.view is not None or self.answer_open or self.carry is not None
                 or self._away() or not self._should_show(time.monotonic())):
             return
         self.opacity = 0.0
@@ -16318,7 +16284,7 @@ class Overlay(Gtk.Application):
                     self._place("the game's focus changed")
                 elif self.in_game:  # Rook leaves the game window only once the game stays unfocused (see _leave_game).
                     self._game_leave = GLib.timeout_add(GAME_LEAVE_MS, self._leave_game)
-            elif game and not self.in_game and not self._pinned():
+            elif game and not self.in_game and not self._pinned() and not self._peek_target:
                 # Rook left the game mid-turn and the owner returned to it: follow back into the game now.
                 why = ("a scene followed the game's focus"
                        if self.scene.render is not None and self.scene.render_end is None
@@ -17813,7 +17779,7 @@ class Overlay(Gtk.Application):
             self.scene.game_origin = None
             self._set_theme(self._theme_now())
         c.origin = "companion" if from_companion else "panel" if self.rail_open else "peek" if self._peek else "overlay"
-        c.phase = "free" if (not from_companion and ((self._game_drag() and not self.rail_open) or self._peek)) else "tether"
+        c.phase = "free" if (not from_companion and self._peek) else "tether"
         c.side, c.demo = self.rail_side, getattr(self, "rail_demo", None)
         c.zone = c.dwell = c.suppress = c.catch = c.target = None
         c.press = c.pointer = point
@@ -17847,7 +17813,7 @@ class Overlay(Gtk.Application):
             if math.hypot(dx, dy) < DRAG_START:
                 return
             c.moving = True
-            self.return_at = self.flight = self._widen_to = None
+            self._widen_to = None
             if self._centred and self._win_width != WIDTH:
                 off = (self._win_width - WIDTH) // 2
                 self.left, self._dispatch_cx = self.left - off, WIDTH / 2 + off
@@ -17901,7 +17867,6 @@ class Overlay(Gtk.Application):
         elif c.zone in ("left", "right") and c.dwell[2] != screen["seams"][c.zone]:
             c.zone = None
         c.target = name
-        game_drag = self._game_drag()
         pointer = dict(x=point["x"] - ox, y=point["y"] - oy)
         anchor = dict(x=free["x"] - ox, y=free["y"] - oy)
         over_companion = (
@@ -17915,14 +17880,14 @@ class Overlay(Gtk.Application):
             c.shown, c.free_anchor = anchor, anchor
             self._preview_park(monitor, anchor)
             return
-        snap = peek.snap(pointer, anchor, screen, c.zone, strict=game_drag, suppress_edge=c.suppress)
+        snap = peek.snap(pointer, anchor, screen, c.zone, suppress_edge=c.suppress)
         if snap["suppress_cleared"]:
             c.suppress = None
         key = name, snap["candidate"], snap["seam"]
         if c.dwell != key:
             c.dwell, c.since = key, now
         if snap["candidate"]:
-            snap = peek.snap(pointer, anchor, screen, c.zone, now - c.since, game_drag, c.suppress)
+            snap = peek.snap(pointer, anchor, screen, c.zone, now - c.since, suppress_edge=c.suppress)
         c.zone = snap["zone"]
         self._dock_preview(monitor, screen, snap["dock_glow"], c.zone == "dock")
         self._snap_preview(snap["candidate"], monitor, snap["edge_glow"])
@@ -17940,24 +17905,14 @@ class Overlay(Gtk.Application):
             return
         self._preview_park()
         x, y = shown["x"], shown["y"]
-        if game_drag:
-            x = min(max(x, LOOP_HIT[0] / 2), area["w"] - LOOP_HIT[0] / 2)
-            y = min(max(y, LOOP_HIT[1] / 2), area["h"] - LOOP_HIT[1] / 2)
-        elif self._peek:
+        if self._peek:
             fy = 0 if self.scene.home else self._peek["fy"]
             self.scene.orbit_fit = peek.orbit_fit(x, y - fy, self._peek["fy"], area, self.scene.orbit_fit)
         self._carry_move(x, y)
 
-    def _game_drag(self):
-        return bool(self.in_game and (not self.wow or self.game_focused))
-
     def _dock_screen(self, monitor, area):
         height = monitor.get_geometry().height
-        if (self._game_drag() and monitor == self.monitor and self.home_xy is not None
-                and not self.rail_open and not self._peek):
-            home = dict(x=self.home_xy[0] + WIDTH / 2, y=self.home_xy[1] + self.scene.rest_pad)
-        else:
-            home = dict(x=area["w"] / 2, y=max(REST_PAD, int(height * REST_SHARE)))
+        home = dict(x=area["w"] / 2, y=max(REST_PAD, int(height * REST_SHARE)))
         return dict(area=area, home=home)
 
     def _carry_move(self, x, y):
@@ -18127,13 +18082,6 @@ class Overlay(Gtk.Application):
                 self._settle = c.gen, time.monotonic(), self.left, self.top, hx, hy
                 self.scene.drag = dict(state="settling")
             return
-        in_game = self._game_drag()
-        if in_game and c.origin == "overlay" and not edge and c.zone != "dock" and c.target == c.source:
-            if self._away():
-                self.return_at = time.monotonic() + RETURN_SECONDS
-            else:
-                self._place("a game drag ended")
-            return
         monitor, area, _, _ = c.outputs[c.target]
         if c.zone == "companion":
             if c.origin == "companion" and c.target == c.source:
@@ -18161,8 +18109,8 @@ class Overlay(Gtk.Application):
             if c.demo:
                 self._rail_preview(c.demo)
         elif mode == "overlay":
-            self._peek_target = self.home_xy = self.return_at = self.flight = None
-            if not (in_game and c.target == c.source):
+            self._peek_target = self.home_xy = None
+            if not (self.wow and self.game_focused and c.target == c.source):
                 self._hold_dock(c.target)
             self._place("Rook dropped on the Overlay dock")
         else:
@@ -18178,7 +18126,7 @@ class Overlay(Gtk.Application):
         self._emit(msg)
 
     def _move_window(self, x, y, carry=False):
-        if carry and self.scene.engine and not getattr(self, "_peek", None):  # A drag or drag-back: the Rust grains trail and swirl, then gather into the form.
+        if carry and self.scene.engine and not getattr(self, "_peek", None):  # A drag: the Rust grains trail and swirl, then gather into the form.
             mx, my = self.scene.window_moved
             self.scene.window_moved = (mx + x - self.left, my + y - self.top)
             if self.area.get_content_width() < WIDTH:  # Room for the trail, as for the rail glide's wake.
@@ -18197,49 +18145,6 @@ class Overlay(Gtk.Application):
         LayerShell.set_margin(self.win, LayerShell.Edge.TOP, y)
         if self.answer_open:
             self._place_answer()
-
-    def _step_home(self, now):
-        """Smoothly glide a dragged Rook back to home_xy on its own GPU window at 60 fps instead of opening the Cairo
-        reading surface or exploding particle springs. An open answer panel keeps Rook aside at rest, and a gear-card
-        reading holds the return until it ends."""
-        if not self.in_game or self._peek:
-            return
-        if (self.return_at is not None and now >= self.return_at and self.carry is None
-                and self.flight is None and getattr(self, "_rail_glide", None) is None
-                and not (self.answer_open and self.scene.home) and self.scene.reading is None):
-            self.return_at = None
-            if self._away():
-                cx = float(self._dispatch_cx) if self._dispatch_cx is not None else WIDTH / 2.0
-                start = (self.left, self.top)
-                end = (round(self.home_xy[0] - (cx - WIDTH / 2.0)), self.home_xy[1])
-                self.flight = (start, end, now, _return_glide_seconds(start, end))
-        if self.flight is None:
-            return
-        if self.scene.reading is not None:
-            # A gear-card reading started mid-return: pause where Rook is and resume once the reading ends.
-            self.flight = None
-            self.return_at = now
-            return
-        start, end, t0, seconds = self.flight
-        (x, y), done = _return_glide_at(start, end, t0, now, seconds)
-        if (x, y) != (self.left, self.top):
-            self._move_window(x, y, carry=True)
-        if done:
-            self.flight = None
-            self._place("Rook flew home")
-
-    def _jump_home(self):
-        """Move a dragged Rook home at once, with every grain kept where it is on screen."""
-        if not self._away():
-            return
-        scene = self.scene
-        dx, dy = self.left - self.home_xy[0], self.top - self.home_xy[1]
-        self._move_window(*self.home_xy)
-        for i in scene.idx:
-            scene.x[i] += dx
-            scene.y[i] += dy
-        vx, vy, rx, ry = scene.vignette
-        scene.vignette = (vx + dx, vy + dy, rx, ry)
 
     def _hero_pointer(self, x, y):
         Overlay._set_pause_hover(self, Overlay._on_pause_button(self, x, y, from_hero=True))
@@ -18390,7 +18295,7 @@ class Overlay(Gtk.Application):
     def _pace(self, now, show):
         """How often to tick now. Full speed while anything moves quickly; slower in the quiet moments (see
         REST_FPS), and slowest while no frame of Rook's has been shown for a second: the screen is locked or asleep."""
-        if (self.quitting or not show or self.opacity != 1.0 or self.flight is not None
+        if (self.quitting or not show or self.opacity != 1.0
                 or self.carry or self._settle or now - self.scene.shimmer_at < 0.4):
             return 1000 / TICK_MS
         if now - self._shown_at > 1.0 and now - self._mapped_at > 2.0:
@@ -18427,7 +18332,7 @@ class Overlay(Gtk.Application):
         scene = self.scene
         if self._clock_on is self.viewer_area:
             return VIEW_GL_FPS
-        if self.flight is not None or self.carry or self._settle or scene.last - scene.shimmer_at < 0.4 or scene.replay_compiling:
+        if self.carry or self._settle or scene.last - scene.shimmer_at < 0.4 or scene.replay_compiling:
             return VIEW_GL_FPS
         if scene.idx is scene.rest_idx:
             return GAME_CLOCK_FPS if self.game_focused or self.in_game else REST_CLOCK_FPS
@@ -18474,9 +18379,6 @@ class Overlay(Gtk.Application):
             if home:
                 # A turn has ended: follow the focused monitor if it changed during the turn.
                 self._place("a turn ended")
-            elif self.in_game and self.carry is None and self.flight is None and self._away():
-                # A new turn sends a dragged Rook home first, so the turn shows where it always does.
-                self.return_at = now
             self._apply_state()
         dt = 1 / self._clock_fps() if clocked else self._tick_ms / 1000
         self._carry_tick(now)
@@ -18554,8 +18456,6 @@ class Overlay(Gtk.Application):
             self.caption_area.set_content_height(caption_h)
         elif self._peek:
             self._place_peek_caption(self._peek, self._flights_active_for_captions(now), dt=dt)
-        if self.in_game:
-            self._step_home(now)
         if self.stop_btn.get_visible():
             self._place_stop(home)
         if getattr(self, "pause_btn", None) is not None and (
@@ -18675,9 +18575,9 @@ class Overlay(Gtk.Application):
             return
         if getattr(self, "companion_stage", None) is not None:
             return  # The window covers the companion stage, which has room for all of it (see _use_stage).
-        if (self.carry is not None or getattr(self, "_settle", None) or self.flight is not None
+        if (self.carry is not None or getattr(self, "_settle", None)
                 or getattr(self, "_rail_glide", None) is not None):
-            # Never resize or shift margins mid-drag, mid-flight or mid-glide; apply once it completes.
+            # Never resize or shift margins mid-drag or mid-glide; apply once it completes.
             return
         reach = self.scene.render_reach(now)
         if reach is not None:
@@ -20408,8 +20308,7 @@ def _check_placement():
                 ov.left = ov.top = None
                 ov.home_xy = None
                 ov.bounds = None
-                ov.carry = ov.flight = None
-                ov.return_at = None
+                ov.carry = None
                 ov.answer_open = False
                 ov.opacity = 1.0
                 ov._mapped_at = 0.0
@@ -20849,56 +20748,58 @@ def _check_placement():
                                                   "size": [1920, 1080]}] if game else []
                         m_d1["focused"], m_d2["focused"] = True, False
                         write_state()
-                        ov.scene, ov.carry, ov.flight, ov.return_at = Scene(0.0), None, None, None
-                        ov._place("Rook started")
-                        assert ov.in_game is game and not ov._away(), (game, ov.in_game)
-                        ov.scene.handle({"state": "thinking"}, 1.0)
-                        home, corner = ov.home_xy, ov.scene.game_origin
-                        # The press: on the working form it is Rook's, beside it the game's or the desktop's.
-                        cx, cy = (ov._win_width - ORB_W) / 2 + ov._canvas_cx(ORB_W), ov.scene.lift + ORB / 2
-                        assert takes(cx, cy) and takes(cx - ORB / 2 + 2, cy - ORB / 2 + 2), (game, ov._input_rects())
-                        assert not takes(cx - ORB / 2 - 20, cy) and not takes(cx + ORB / 2 + 20, cy), game
-                        assert not takes(cx, ov.scene.lift + ORB_H + 20), game
-                        # The drag moves the window with the pointer, past DRAG_START.
-                        hypr_state["cursorpos"] = dict(x=960, y=cy)
-                        ov._carry_begin(None, cx, cy)
-                        ov._carry_update(None, DRAG_START / 2, 0.0)
-                        assert ov.home_xy == home and not ov._away(), game
-                        hypr_state["cursorpos"] = dict(x=1260, y=cy + 120)
-                        ov._carry_update(None, 300.0, 120.0)
-                        if not game:
-                            assert ov.scene.drag == {"state": "free"} and ov.carry.catch
+                        for state in ("ready", "listening", "thinking", "speaking"):
+                            ov.scene, ov.carry, ov._peek, ov._peek_target = Scene(0.0), None, None, None
+                            ov._place("Rook started")
+                            assert ov.in_game is game and not ov._away(), (game, state, ov.in_game)
+                            if state != "ready":
+                                ov.scene.handle({"state": state}, 1.0)
+                            home, corner = ov.home_xy, ov.scene.game_origin
+                            # The press: on the loop at rest or the working form during a turn, beside it the desktop/game's.
+                            cx = (ov._win_width - ORB_W) / 2 + ov._canvas_cx(ORB_W)
+                            cy = ov.scene.rest_pad if state == "ready" else ov.scene.lift + ORB / 2
+                            if state == "thinking":
+                                assert takes(cx, cy) and takes(cx - ORB / 2 + 2, cy - ORB / 2 + 2), (game, ov._input_rects())
+                                assert not takes(cx - ORB / 2 - 20, cy) and not takes(cx + ORB / 2 + 20, cy), game
+                                assert not takes(cx, ov.scene.lift + ORB_H + 20), game
+                            # Dragging out of Overlay breaks the tether and moves into Peek everywhere, idle or mid-turn.
+                            hypr_state["cursorpos"] = dict(x=960, y=cy)
+                            ov._carry_begin(None, cx, cy)
+                            assert ov.carry.phase == "tether", (game, state, ov.carry.phase)
+                            ov._carry_update(None, DRAG_START / 2, 0.0)
+                            assert ov.home_xy == home and not ov._away(), (game, state)
+                            hypr_state["cursorpos"] = dict(x=1260, y=cy + 120)
+                            ov._carry_update(None, 300.0, 120.0)
+                            assert ov.scene.drag == {"state": "free"} and ov.carry.catch, (game, state)
                             ov._carry_tick(time.monotonic() + 0.10)
-                        assert (ov.left, ov.top) == (home[0] + 300, home[1] + 120) and ov._away(), (game, ov.left)
-                        if game:  # The game window stays put on the screen while Rook moves over it.
-                            assert ov.scene.game_origin == (corner[0] - 300, corner[1] - 120), ov.scene.game_origin
-                        if not game:
+                            assert (ov.left, ov.top) == (home[0] + 300, home[1] + 120) and ov._away(), (game, state, ov.left)
+                            if game:  # The game window stays put on the screen while Rook moves over it.
+                                assert ov.scene.game_origin == (corner[0] - 300, corner[1] - 120), ov.scene.game_origin
                             with patch.object(ov, "_park") as park:
                                 ov._carry_end(None, 300.0, 120.0)
-                                assert park.call_count == 1 and park.call_args.args[1]["cx"] == 1260
-                                assert ov.events[-1]["mode"] == "peek" and ov.events[-1]["origin"] == "overlay"
-                                assert ov.return_at is None and not ov.carry and not ov.flight
-                                ov._peek_target = None
-                            continue
-                        # The game waits RETURN_SECONDS, then glides home on its GPU window.
-                        ov._carry_end(None, 300.0, 120.0)
-                        back = ov.return_at
-                        assert ov.carry is None and back is not None and abs(back - time.monotonic() - RETURN_SECONDS) < 0.5
-                        ov._step_home(back - 0.1)
-                        assert ov._away() and ov.flight is None, game
-                        ov._step_home(back)
-                        ov.reader = types.SimpleNamespace(set_visible=lambda *_: None)
-                        ov.reader_box = ov.reader_rect = None
-                        ov._sync_reader()
-                        assert ov.flight is not None and ov._away() and ov.reader_box is None, (game, ov.flight)
-                        _, _, t0, dur = ov.flight
-                        assert RETURN_GLIDE_MIN <= dur <= RETURN_GLIDE_MAX, dur
-                        ov._step_home(t0 + dur / 2)
-                        assert ov._away() and home[0] < ov.left < home[0] + 300 and home[1] < ov.top < home[1] + 120, (game, ov.left, ov.top)
-                        ov._step_home(t0 + dur)
-                        assert (ov.left, ov.top) == home and not ov._away() and ov.flight is None, (game, ov.left)
-                    # A gear card read while Rook is dragged aside in the game: the reading stays on the card, and Rook
-                    # glides home only once the reading is over.
+                                assert park.call_count == 1 and park.call_args.args[1]["cx"] == 1260, (game, state)
+                                assert ov.events[-1]["mode"] == "peek" and ov.events[-1]["origin"] == "overlay", (game, state)
+                                assert not ov.carry and ov._peek_target is not None, (game, state)
+                                parked = park.call_args.args[1]
+                            # Once parked in Peek, turn-end and WoW focus changes never snap Rook back to Overlay.
+                            ov._peek, ov._peek_whole = parked, False
+                            ov.in_game = False
+                            ov.home_xy = (ov.left, ov.top)
+                            saved_target = ov._peek_target
+                            with patch.object(ov, "_regather") as regather:
+                                if game:
+                                    ov._set_focus(False)
+                                    ov._set_focus(True)
+                                    assert regather.call_count == 0, (game, state)
+                                ov._place("a turn ended")
+                                assert ov._peek_target == saved_target and not ov.in_game, (game, state)
+                            ov._peek = ov._peek_target = None
+                    # A gear card read while Rook is dragged in the game keeps the reading anchored to the card,
+                    # and dropping outside the Overlay dock commits Peek Mode with no return glide.
+                    ov.wow = ov.game_focused = True
+                    hypr_state["clients"] = [{"title": GAME_TITLE, "monitor": 0, "at": [0, 0], "size": [1920, 1080]}]
+                    ov.scene = Scene(0.0)
+                    ov._place("the game's focus changed")
                     assert ov.in_game and not ov._away()
                     ov.scene.handle({"state": "thinking"}, 1.0)
                     ov.scene.reading, ov.scene.read_rect = time.monotonic(), (10.0, 20.0, 100.0, 50.0)
@@ -20907,68 +20808,14 @@ def _check_placement():
                     ov._carry_begin(None, 0.0, 0.0)
                     hypr_state["cursorpos"] = dict(x=1260, y=350)
                     ov._carry_update(None, 300.0, 120.0)
+                    ov._carry_tick(time.monotonic() + 0.10)
                     assert ov._away() and (ov._centre()[0] + ov.scene.read_rect[0],
                                            ov._centre()[1] + ov.scene.read_rect[1]) == card, ov.scene.read_rect
-                    ov._carry_end(None, 300.0, 120.0)
-                    back = ov.return_at
-                    ov._step_home(back + 1.0)
-                    assert ov._away() and ov.flight is None and ov.return_at == back, "flew home mid-reading"
+                    with patch.object(ov, "_park") as park:
+                        ov._carry_end(None, 300.0, 120.0)
+                        assert park.call_count == 1 and ov.events[-1]["mode"] == "peek"
+                    ov._peek = ov._peek_target = None
                     ov.scene.reading = None
-                    ov._step_home(back + 1.0)
-                    assert ov._away() and ov.flight is not None and ov.return_at is None
-                    # A reading that arrives mid-glide pauses the return where Rook is and resumes once reading ends.
-                    t_mid = ov.flight[2] + ov.flight[3] * 0.4
-                    ov._step_home(t_mid)
-                    paused_xy = (ov.left, ov.top)
-                    ov.scene.reading = t_mid + 0.05
-                    ov._step_home(t_mid + 0.05)
-                    assert ov._away() and ov.flight is None and ov.return_at is not None and (ov.left, ov.top) == paused_xy
-                    ov.scene.reading = None
-                    ov._step_home(t_mid + 0.2)
-                    assert ov.flight is not None and ov.return_at is None
-                    ov._step_home(ov.flight[2] + ov.flight[3])
-                    assert not ov._away() and ov.flight is None
-                    # _step_home defers while _rail_glide is active, and _rail_size shifts an active flight in lockstep
-                    # with left/home_xy when a left-docked WoW panel toggles its exclusive zone.
-                    ov.rail_body = types.SimpleNamespace(add_css_class=lambda *_: None, remove_css_class=lambda *_: None,
-                                                         set_size_request=lambda *_: None)
-                    ov.rail_win = types.SimpleNamespace(set_default_size=lambda *_: None)
-                    ov.rail_width, ov.rail_side = 360, "left"
-                    ov._rail_layer, ov._rail_reserved_left = LayerShell.Layer.TOP, 360
-                    ov._carry_begin(None, 0.0, 0.0)
-                    hypr_state["cursorpos"] = dict(x=1500, y=430)
-                    ov._carry_update(None, 240.0, 80.0)
-                    ov._carry_end(None, 240.0, 80.0)
-                    back = ov.return_at
-                    ov._rail_glide = ((ov.left, ov.top), ov.home_xy, back, 0.28)
-                    ov._step_home(back + 0.1)
-                    assert ov.flight is None and ov.return_at == back, "flight started during _rail_glide"
-                    ov._rail_glide = None
-                    ov._step_home(back + 0.1)
-                    assert ov.flight is not None and ov.return_at is None
-                    f0 = ov.flight
-                    saved_ls_rail = LayerShell.set_layer, LayerShell.set_exclusive_zone
-                    try:
-                        LayerShell.set_layer = lambda *_: None
-                        LayerShell.set_exclusive_zone = lambda *_: None
-                        ov.game_focused = ov.game_fullscreen = True
-                        ov._rail_size()
-                        assert ov.flight[0] == (f0[0][0] + 360, f0[0][1]) and ov.flight[1] == (f0[1][0] + 360, f0[1][1]), (f0, ov.flight)
-                        # A new turn arriving mid-glide must not restart self.flight or schedule a second return.
-                        shifted_flight = ov.flight
-                        t_mid = shifted_flight[2] + shifted_flight[3] * 0.4
-                        ov._step_home(t_mid)
-                        ov.return_at = t_mid
-                        ov._step_home(t_mid + 0.05)
-                        assert ov.flight == shifted_flight, (shifted_flight, ov.flight)
-                        ov.return_at = None
-                        ov._step_home(ov.flight[2] + ov.flight[3])
-                        assert (ov.left, ov.top) == ov.home_xy and not ov._away() and ov.flight is None, (ov.left, ov.top, ov.home_xy)
-                    finally:
-                        LayerShell.set_layer, LayerShell.set_exclusive_zone = saved_ls_rail
-                        ov._rail_reserved_left = 0
-                        ov.game_fullscreen = False
-                        ov._rail_zone = None
                     # A press on Rook in the game, held as the game loses focus to a window on the same monitor: the
                     # leave wait at rest, and the press mid-turn, hold it there until the release.
                     ov.area.get_width = lambda: ORB_W
@@ -20989,16 +20836,17 @@ def _check_placement():
                         assert ov._game_leave is None and (leave is None or leave in removed_timers), turn
                         if not turn:
                             # A game-leave callback must not interrupt the desktop tether or its settle.
+                            hypr_state["cursorpos"] = dict(x=960, y=54)
                             ov._carry_begin(None, 0.0, 0.0)
-                            hypr_state["cursorpos"] = dict(x=1548, y=430)
+                            hypr_state["cursorpos"] = dict(x=1008, y=54)
                             ov._carry_update(None, 48.0, 0.0)
                             ov._carry_end(None, 48.0, 0.0)
                             aside = (ov.left, ov.top)
-                            assert ov._away() and ov._settle and ov.return_at is None
-                            assert ov._leave_game() is False and (ov.left, ov.top) == aside and ov.return_at is None
+                            assert ov._away() and ov._settle
+                            assert ov._leave_game() is False and (ov.left, ov.top) == aside
                             ov._carry_tick(ov._settle[1] + 0.151)
-                            assert not ov._away() and ov.flight is None and ov._settle is None
-                    # Even in WoW during a thinking turn, the Overlay dock appears and snaps home at once; stale in_game heals on drag.
+                            assert not ov._away() and ov._settle is None
+                    # Even in WoW during a thinking turn, the Overlay dock appears and snaps back to Overlay only when dropped on it; stale in_game heals on drag.
                     ov.scene, ov.game_focused = Scene(0.0), True
                     ov._place("the game's focus changed")
                     ov.scene.handle({"state": "thinking"}, 1.0)
@@ -21009,7 +20857,7 @@ def _check_placement():
                     ov._carry_update(None, 0.0, -176.0)
                     assert ov.carry.zone == "dock" and ov._dock_preview.call_args.args[2] > 0.0
                     ov._carry_end(None, 0.0, -176.0)
-                    assert ov.return_at is None and not ov._away() and ov.events[-1]["mode"] == "overlay"
+                    assert not ov._away() and ov.events[-1]["mode"] == "overlay" and ov._peek_target is None
                     ov.game_focused, ov._game_leave = False, None
                     assert ov.in_game
                     hypr_state["cursorpos"] = dict(x=960, y=230)
@@ -21017,7 +20865,6 @@ def _check_placement():
                     assert not ov.in_game and ov.carry.phase == "tether"
                     ov._carry_cancel()
                     ov.wow = ov.game_focused = False
-                    ov.flight = None
                     hypr_state["clients"] = []
                     ov._away = lambda: False
                     ov.scene = Scene(0.0)
@@ -21105,7 +20952,7 @@ def _check_placement():
                     hypr_state.pop("cursorpos")
                     spatial._carry_update(None, 200, 0)
                     spatial._carry_end(None, 200, 0)
-                    assert spatial.carry is None and spatial.return_at is None and len(spatial.events) == 1
+                    assert spatial.carry is None and len(spatial.events) == 1
                     for x, y in ((-1, 200), (4480, 200), (0, -1), (4479, -1)):
                         hypr_state["cursorpos"] = dict(x=960, y=230)
                         spatial._carry_begin(None, 125, 56)
@@ -21334,7 +21181,7 @@ def _check_rail_docking():
         # monitor, and the presence stays inside it, though the free area Hyprland reports ends at the rail.
         ov = Overlay.__new__(Overlay)
         widths = [WIDTH]
-        ov.companion_stage = ov.carry = ov.flight = ov._rail_glide = ov._widen_to = ov._dispatch_cx = None
+        ov.companion_stage = ov.carry = ov._rail_glide = ov._widen_to = ov._dispatch_cx = None
         ov.rail_open, ov._rail_monitor, ov._centred, ov._win_width = True, _Mon("DP-1", 5120), False, WIDTH
         ov.left, ov.bounds = _rail_left(5120, 360), (0, 0, 5120 - 360, 1410)
         ov.home_xy, ov.win = (ov.left, RAIL_TOP), None
@@ -21563,7 +21410,7 @@ def _check_rail_docking():
                 assert ov._rail_glide_id == 0 and real.push == (0.0, 0.0) and ov._rail_pushed is None
                 # After landing, _size_canvas holds WIDTH until _rail_wake_until passes, then shrinks to ORB_W.
                 ov._centred, ov._win_width, ov._widen_to, ov._dispatch_cx = True, WIDTH, None, None
-                ov.carry = ov.flight = None
+                ov.carry = None
                 ov.column = types.SimpleNamespace(set_size_request=lambda *_: None, get_width=lambda: WIDTH)
                 Overlay._size_canvas(ov, ov._rail_wake_until - 0.1)
                 assert area_w[0] == WIDTH, "landing settle must keep area at WIDTH"
@@ -24548,7 +24395,7 @@ def _check_send_window():
         try:
             ov = types.SimpleNamespace(_centred=True, _win_width=wide, _dispatch_cx=None, left=(free - WIDTH) // 2,
                                        top=0, in_game=False, bounds=(0, 0, free, 1440), answer_open=False, win=None,
-                                       return_at=None, flight=None, scene=Scene(0.0),
+                                       scene=Scene(0.0),
                                        column=types.SimpleNamespace(get_width=lambda: wide))
             ov.carry = types.SimpleNamespace(press=dict(x=0, y=0), moving=False, phase="free",
                                              grab_offset=(-free / 2, -48), source="a", target=None,
