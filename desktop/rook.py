@@ -3686,6 +3686,8 @@ class Companion:
     _ready_hint = ""
     speak_thoughts = relay.SPEAK_THOUGHTS  # "off", "beats", "thoughts", or "both" (opt-in experiment).
     beats_started = False  # Whether the running agent's system prompt enabled between-tool beats.
+    tool_checkins = relay.settings.TOOL_CHECKINS  # "on" (default) or "off", live-applied per turn.
+    _tool_checkins_changed = False
     thought_items = ()  # Speech ids of narrated thoughts; a set in __init__.
     thought_buf = ""  # Partial thought text waiting for a paragraph or sentence boundary.
     pending_thought = None  # At most one latest clean thought waiting for current speech to finish.
@@ -4073,6 +4075,7 @@ class Companion:
         self.agent_choice = {key: value for key, value in saved_settings.items() if key in relay.AGENT_SETTINGS}
         self.harness, problem = harness.pick(self.agent_choice)
         self.speak_thoughts = relay.speak_thoughts_in_force(saved_settings)[0]
+        self.tool_checkins = relay.settings.tool_checkins_in_force(saved_settings)[0]
         self.beats_started = self.speak_thoughts in ("beats", "both")
         self.harness.narrate_thoughts = self.speak_thoughts in ("thoughts", "both")
         self.harness.narrate_beats = self.beats_started
@@ -4677,6 +4680,7 @@ class Companion:
         if self.draw_browser is None:  # Once per start, so the fixed prompt and the tool list stay whole for the cache.
             self.draw_browser = await asyncio.to_thread(_desk.draw_browser) or ""
         style = (ROOT / "prompts/house-style.md").read_text()  # House Style in full; the personality joins its voice.
+        tool_checkins_prompt = (ROOT / "prompts/tool-checkins.md").read_text().strip()
         try:
             personality = upgrade_starter_personality(PERSONALITY.read_text(errors="replace").strip())
         except OSError:
@@ -4908,29 +4912,7 @@ class Companion:
                   "as text. It is your memory of that conversation. Old screenshots are not kept."
                   + (" Anything that should last longer than a few conversations belongs in your memory folder."
                      if memory_on else "") + "\n\n"
-                  f"Everything you write is spoken or shown to {OWNER} as you write it. Before your "
-                  f"first tool call, you may write one short sentence that tells {pn('him')} something "
-                  f"real about what you are doing, such as what you are checking for {pn('him')}. For a handoff, "
-                  "instead write your single two-part reply right before calling the send or launch tool: one "
-                  "smooth spoken summary naming the thread and what it will do, then a blank line and the written "
-                  "details. Leave the machine name out of spoken handoffs unless you are disambiguating two "
-                  "machines, reporting one offline, or asked. When the send succeeds, write nothing more aloud "
-                  "and put any machine or delivery details in the written part only, or end silently. If a send "
-                  "or launch fails, speak the failure plainly right away. Never "
-                  "write filler such as \"let me check\" or \"one moment\". Write nothing between later "
-                  "tool calls. When you need no tools, start with the answer. When a task needs several files, "
-                  "read them all in one step.\n\n"
-                  f"When {OWNER} asks you to handle something in the background, quietly, or without a spiel "
-                  "(such as \"handle this in the background\", \"quietly handle this\", or \"just handle this\"), "
-                  "skip lookup narration and thread summaries. Before your very first tool call, write one "
-                  "ultra-short spoken acknowledgment such as \"Got it, on it.\" or \"No problem, I'm on it.\", "
-                  "then a blank line and a short written note. That locks your spoken reply for the rest of the "
-                  "turn. Stay silent through every lookup, file read, and thread dispatch, and put thread and "
-                  "delivery details in the written part only or end silently. Speak again during that turn only "
-                  "if a lookup or send fails or requires a decision. When delegating a quiet background job, "
-                  "tell the thread in the brief to work end to end and report back only when finished or blocked "
-                  "on a real decision or error. Stay silent and answer PASS on any intermediate watcher update "
-                  f"until the finished end-to-end job completes, fails, or needs {OWNER}.\n\n"
+                  + tool_checkins_prompt + "\n\n"
                   f"A topic in {OWNER}'s request may deserve more thought than one turn gives. When a deeper look "
                   "would likely improve your suggestion, you may start a dive: a research thread that digs into it. "
                   f"Start one only in a turn {OWNER} spoke or typed, and never while you are dark. Never start one for a "
@@ -5004,7 +4986,8 @@ class Companion:
 
         def fixed():  # B2a's fixed inputs, of the harness in use: a change to any of them needs a new session.
             return {
-                "standing_prompt": standing, "house_style": style, "slots": ",".join(PROMPT_SLOTS),
+                "standing_prompt": standing, "house_style": style, "tool_checkins_prompt": tool_checkins_prompt,
+                "slots": ",".join(PROMPT_SLOTS),
                 "tools": json.dumps({"servers": servers, "denied": list(T3_DENIED)}, sort_keys=True, default=str),
                 "harness": self.harness.name, "model": getattr(self.harness, "model", None),
                 "effort": getattr(self.harness, "effort", None),
@@ -6154,6 +6137,13 @@ class Companion:
             name = (v.get("voice_medium") if medium else
                     (v.get("cloud_voice") or relay.settings.DEFAULT_CLOUD_VOICE) if cloud else v.get("voice"))
             now += f" Your voice is {relay.settings.MEDIUM_VOICE_LOOKS.get(name, name) if medium else name}."
+        if source in ("spoken", "typed"):
+            if self.tool_checkins == "off":
+                now += " Tool check-in narration is off."
+                self._tool_checkins_changed = False
+            elif self._tool_checkins_changed:
+                now += " Tool check-in narration is back on."
+                self._tool_checkins_changed = False
         if client:  # Where this answer plays, as can_speak_stream and the phone's speech queue decide it.
             voiced = (self.phone and self.phone.wants_voice(self.latest_turn)
                       and self.voice and self.voice.returncode is None)  # render_speech's own test.
@@ -9574,6 +9564,7 @@ class Companion:
                                              "voice_muted": dict(zip(("value", "source"), relay.settings.voice_muted_in_force(saved))),
                                              "pair_on_loopback": dict(zip(("value", "source"), relay.settings.pair_on_loopback_in_force(saved))),
                                              "media_key": dict(zip(("value", "source"), relay.settings.media_key_in_force(saved))),
+                                             "tool_checkins": dict(zip(("value", "source"), relay.settings.tool_checkins_in_force(saved))),
                                              "listen_after": {"value": listen, "source": listen_source},
                                              "smart_turn": {"value": st_mode, "source": st_source},
                                              "smart_turn_threshold": {"value": st_thresh, "source": st_thresh_source},
@@ -9651,13 +9642,14 @@ class Companion:
             voice_muted = relay.settings.voice_muted_in_force(saved)[0]
             pair_on_loopback = relay.settings.pair_on_loopback_in_force(saved)[0]
             media_key = relay.settings.media_key_in_force(saved)[0]
+            tool_checkins = relay.settings.tool_checkins_in_force(saved)[0]
             rt_budget = (realtime_front.config_from_env_and_settings(self.args, saved)["reasoning_budget"]
                          if self.realtime_front is not None else None)
             rt_changed = (self.realtime_front is not None
                           and rt_budget != self.realtime_front.config.get("reasoning_budget"))
             mode = roam_mode(saved)
-            controls_changed = rt_changed or (call_hold, voice_muted, pair_on_loopback, media_key, mode) != (
-                self.call_hold, self.voice_muted, self.pair_on_loopback, self.media_key, self.roam_busy_mode)
+            controls_changed = rt_changed or (call_hold, voice_muted, pair_on_loopback, media_key, tool_checkins, mode) != (
+                self.call_hold, self.voice_muted, self.pair_on_loopback, self.media_key, self.tool_checkins, self.roam_busy_mode)
             if mode != self.roam_busy_mode:
                 self.roam_busy_mode = mode
                 self.roam_changed()
@@ -9723,6 +9715,9 @@ class Companion:
                 self.send_speech(self.speech(say))
             self.arm_talk_keys(saved)  # A talk key change applies at once: the key reader reads these sets.
             self.speak_thoughts = relay.speak_thoughts_in_force(saved)[0]
+            if tool_checkins != self.tool_checkins:
+                self.tool_checkins = tool_checkins
+                self._tool_checkins_changed = tool_checkins == "on"
             if self.realtime_front is not None and rt_budget is not None:
                 self.realtime_front.config["reasoning_budget"] = rt_budget
             if self.harness is not None:
@@ -9739,6 +9734,7 @@ class Companion:
                                              "roam_busy_mode": self.roam_busy_mode,
                                              "pair_on_loopback": self.pair_on_loopback,
                                              "media_key": self.media_key,
+                                             "tool_checkins": self.tool_checkins,
                                              "listen_after": relay.listen_after_in_force(saved)[0],
                                              "smart_turn": relay.smart_turn_in_force(saved)[0],
                                              "smart_turn_threshold": relay.smart_turn_threshold_in_force(saved)[0],

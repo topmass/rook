@@ -7632,6 +7632,46 @@ def check_speech():
         assert c.last_reply == {"spoken": "Got it, on it.",
                                 "details": quiet_whole + "\n\nSent to Tech (steered)."}, c.last_reply
 
+        # 4h. Configurable tool_checkins: file-based prompts/tool-checkins.md preserves BEATS_PROMPT_ANCHOR,
+        # default "on" adds no per-turn line, toggling "off" injects the live turn note without restart (and locks
+        # speech identically), and toggling back to "on" sends one transition notice then stays clean.
+        tc_text = relay.settings.render((ROOT / "prompts/tool-checkins.md").read_text())
+        assert BEATS_PROMPT_ANCHOR in tc_text and "tool check-in narration is off" in tc_text.lower()
+        assert BEATS_PROMPT_ANCHOR not in apply_beats_prompt(tc_text)
+        c, sent, _, _, _, _, _ = make_companion()
+        submitted = []
+        c.harness.turn = lambda _agent, _session, _turn, prompt, _shots, _steer: submitted.append(prompt)
+        assert c.tool_checkins == "on"
+        await c.submit("Check the build.", source="spoken")
+        assert "Tool check-in narration is off." not in submitted[-1]
+        assert "Tool check-in narration is back on." not in submitted[-1]
+        c.pending_turns.clear()
+        c.tool_checkins = "off"
+        await c.submit("Check the build.", source="spoken")
+        assert "Tool check-in narration is off." in submitted[-1], submitted[-1]
+        async def quiet_default_off(_):
+            for event in blocks(quiet_ack):
+                yield event
+            for event in tool_events("q1", send_call):
+                yield event
+            yield {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "q1",
+                 "content": '{"messageId": "m-5", "delivery": "steered"}', "is_error": False}]}}
+            for event in blocks(("Sent to Tech (steered).",)):
+                yield event
+            yield {"type": "result", "user_message_uuids": sorted(c.pending_turns),
+                   "result": "Sent to Tech (steered).", "terminal_reason": "completed"}
+        c.harness.read = quiet_default_off
+        await c.read_stream()
+        assert [m["text"] for _, m in sent] == ["Got it, on it."], sent
+        c.tool_checkins, c._tool_checkins_changed = "on", True
+        await c.submit("Check the build again.", source="spoken")
+        assert "Tool check-in narration is back on." in submitted[-1], submitted[-1]
+        c.pending_turns.clear()
+        await c.submit("One more check.", source="spoken")
+        assert "Tool check-in narration is back on." not in submitted[-1], submitted[-1]
+        assert "Tool check-in narration is off." not in submitted[-1], submitted[-1]
+
         # 5. Interrupt mid-paragraph: sentence 2 is never spoken after interrupt().
         c, sent, _, _, _, _, _ = make_companion()
         await c.submit("Tell me more.", source="spoken")

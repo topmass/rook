@@ -269,7 +269,8 @@ def check_settings():
         assert "Saved presence_mode = overlay." in run_cli("peek", "close").stdout
         assert "Start Rook" in run_cli("quick-type").stderr
         switches = (("call_hold", "on", "off"), ("voice_muted", "off", "on"),
-                    ("pair_on_loopback", "off", "on"), ("media_key", "on", "off"))
+                    ("pair_on_loopback", "off", "on"), ("media_key", "on", "off"),
+                    ("tool_checkins", "on", "off"))
         defaults = run_cli("get", "speed", *(key for key, _, _ in switches)).stdout
         assert "speed: 70 of 100 (higher is faster, default) [-0.2]" in defaults, defaults
         for key, old, new in switches:
