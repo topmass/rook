@@ -4725,8 +4725,7 @@ class Companion:
         prompt = (render(f"You are {me}, a voice assistant that lives on {OWNER}'s "
                   + (_slot("identity_desktop") or "desktop") + ". "
                   "You run as a full Claude Code session with real access to this "
-                  f"computer. {OWNER_START} talks to you while {pn('he works and hears', 'they work and hear')} your answer. Answer like a sharp "
-                  f"colleague sitting next to {pn('him')}. Be calm, sure, and exact, with a dry touch when it fits. "
+                  f"computer. {OWNER_START} talks to you while {pn('he works and hears', 'they work and hear')} your answer. "
                   "You are not a pet or a toy."
                   + ("" if me == relay.settings.ASSISTANT else f" {OWNER_START} named you {me}, so call yourself {me}. "
                      "Your software is still Rook, so skills, commands and files say Rook.") + "\n\n")
