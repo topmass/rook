@@ -215,11 +215,15 @@ relay.py models alias machine|project|model NAME "ALIAS"
 relay.py realtime setup [--dry-run]
                             Add missing machines and the unique research project. Preview changes with --dry-run.
 relay.py models brief       Print the model routing block that a new starter thread's brief carries.
-relay.py models set ROLE "FAMILY:EFFORT,..."
-                            Save a role's models, in order, in ~/.config/rook/models.toml. Only that line changes,
-                            and nothing is written unless the file reads back as expected.
-relay.py starter list       List the starter threads: Rook's own in templates/starters, and any in
-                            ~/.config/rook/starters, which win.
+relay.py models set ROLE ["FAMILY:EFFORT,..."] [--subagents "FAMILY:EFFORT,..."|none] [--rule "TEXT"|none] [--new]
+                            Save a role's models in order, its subagent helpers and its rule, in
+                            ~/.config/rook/models.toml, in one write. --new makes a custom role, such as artistic.
+                            Only those keys change, and nothing is written unless the file reads back as expected.
+relay.py models unset ROLE [--subagents] [--rule]
+                            Remove a role's saved helpers or rule, or with neither flag everything saved for it:
+                            a built-in role goes back to Rook's defaults, and a custom role is removed.
+relay.py starter list       Deprecated: start a standing thread only when the owner asks for one. List the starter
+                            threads: Rook's own in templates/starters, and any in ~/.config/rook/starters, which win.
 relay.py starter new ID --project FOLDER [--orchestrator t3|herdr] [--dry-run]
                             Start a standing starter thread, such as lead, architect or designer, in FOLDER, on the
                             model its role picks, with its brief and the model routing block. A starter that exists

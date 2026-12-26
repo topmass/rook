@@ -263,11 +263,20 @@ def _prompt_sections(root, saved, personality_upgrade, t3_mode=None):
             content = ""
         sections[name] = f"## {name.capitalize()}\n\n{content}" if content else ""
     sections["skills"] = _skill_section(root, owner=owner, pronouns=pronouns)
+    policy = launch_resolver.lifecycle(saved)
+    rules = []
     try:
         data = models.load()
         sections["roster"] = launch_resolver.roster_summary(data, launch_resolver.load_launch_config(data))
+        rules = [line for role in dict.fromkeys([*(data.get("subagents") or {}), *(data.get("rules") or {})])
+                 if (line := models.role_rule_line(data, role, None))]
     except (ValueError, OSError, SystemExit):
         sections["roster"] = "Rook could not read the model settings."
+    sections["thread settings"] = render(
+        "## Thread settings\n\n⟦Owner⟧'s thread settings now: "
+        + ", ".join(f"{key} is {value}" for key, value in policy.items()) + "."
+        + ("\n\n⟦Owner⟧'s rules by role, in ⟦his⟧ own words:\n" + "\n".join(f"- {line}" for line in rules)
+           if rules else ""))
     return sections
 
 
@@ -279,7 +288,7 @@ def _system_prompt(sections):
     elif personality:
         style = (style + "\n\n" + personality).strip()
     parts = [style, sections["pronunciation"], sections["workspace"],
-             sections["roster"],
+             sections["roster"], sections["thread settings"],
              sections["memory"], sections["skills"], sections["voice guide"]]
     return "\n\n".join(part for part in parts if part)
 
@@ -740,6 +749,7 @@ def _preferences(key):
     safe = {k: v for k, v in saved.items() if k in settings.SETTINGS
             and not re.search("key|token|secret|password|url|owner|projects_folder", k, re.I)
             and isinstance(v, (str, bool, float, int)) and "://" not in str(v)}
+    safe.update(launch_resolver.lifecycle(saved))  # The values in force, defaults included.
     if not key or key in ("voice_medium", "voice", "voice_engine", "voices", "available_medium_voices"):
         live = _live_medium_voices(saved)
         merged = list(dict.fromkeys([*settings.MEDIUM_VOICES, *live]))
@@ -2236,7 +2246,7 @@ async def _check_companion():
     import ast
     from pathlib import Path
     import time
-    from unittest.mock import AsyncMock, Mock
+    from unittest.mock import AsyncMock, Mock, patch
     import journal
     import t3_bridge
 
@@ -2452,6 +2462,17 @@ async def _check_companion():
     assert work.from_send(remote_brief)["wish"] == words and "For Rook:" not in remote_brief and "relay.py tell" not in remote_brief
     assert (await send(c, "rtest", "remote", words, new_work_name="Review build"))["ok"]
     assert "For Rook:" in bridge.send_thread.call_args.args[1]
+    # A settled thread goes to main Rook while reopen_settled is off, and takes the send when it is on.
+    in_force = launch_resolver.lifecycle
+
+    def reopen(saved=None):
+        return {**in_force(saved), "reopen_settled": "on"}
+    bridge.read_thread.return_value = {"ok": True, "status": "idle", "thread": {"settled": True}}
+    sent = bridge.send_thread.call_count
+    assert "settled" in (await send(c, "rtest", "remote", words))["reason"] and bridge.send_thread.call_count == sent
+    with patch.object(launch_resolver, "lifecycle", reopen):
+        assert (await send(c, "rtest", "remote", words))["ok"] and bridge.send_thread.call_count == sent + 1
+    bridge.read_thread.return_value = {"ok": True, "status": "idle"}
     c._t3_env_cache = None
     c._t3_mcp_bridge.return_value = None
     c.timers = [{"label": "Tea", "due": time.time() - 1}]
@@ -2596,6 +2617,8 @@ async def _check_companion():
     c.settings_request.assert_awaited_once_with("apply", "")
     prefs_voices = _preferences("voices")
     assert any(v["id"] == "ember" for v in prefs_voices["available_medium_voices"])
+    assert {k: _preferences("")[k] for k in launch_resolver.LIFECYCLE} == launch_resolver.lifecycle()
+    assert _preferences("reopen_settled") == {"reopen_settled": launch_resolver.lifecycle()["reopen_settled"]}
     bad = await env["realtime_set_voice_setting"](c, "realtime_reasoning_budget", 12)
     assert not bad["ok"]
 
@@ -2718,6 +2741,12 @@ async def _check_companion():
     bridge.launch_thread.side_effect = t3_bridge.McpHttpError("Timeout", uncertain=True)
     assert (await launch("demo-research", words, machine="workstation-pc", role="research"))["uncertain"]
     assert bridge.launch_thread.call_count == 1 and bridge.launch_thread.call_args.kwargs["runtime_mode"] == "approval-required"
+    in_force = launch_resolver.lifecycle
+
+    def standing(saved=None):
+        return {**in_force(saved), "thread_reuse": "standing"}
+    standing_reuse = patch.object(launch_resolver, "lifecycle", standing)  # Only thread_reuse = standing redirects.
+    standing_reuse.start()
     c._upsert_roster_row("local", "standing", title="demo-research", project="demo-research", status="idle")
     bridge.read_thread.return_value = {"ok": True, "title": "demo-research", "settled": False, "pending_requests": 1,
                                        "thread": {"projectId": "p1", "threadId": "standing", "settled": False,
@@ -2731,6 +2760,7 @@ async def _check_companion():
     bridge.read_thread.return_value["thread"]["projectId"] = "p1"
     bridge.send_thread.return_value = {"ok": True, "delivery": "steered"}
     redirected = await launch("demo-research", words, machine="local")
+    standing_reuse.stop()
     assert redirected["redirected"] and redirected["ok"] and redirected["_audit"]["reasons"]
     assert bridge.launch_thread.call_count == 1 and "New work" not in bridge.send_thread.call_args.args[1]
     assert (await env["realtime_launch_t3_thread"](c, "demo-research", "Merge and deploy to main."))["use_handoff"]
@@ -2914,6 +2944,19 @@ async def _check():
     assert "count the target threads" in prompt and "launch_t3_thread" not in prompt and "handle this end to end" in prompt
     full_prompt = build_system_prompt(saved={"owner_name": "Tester", "owner_pronouns": "they"}, t3_mode="full")
     assert "launch_t3_thread" in full_prompt and "get_model_roster" in full_prompt and "handle this end to end" in full_prompt
+    # The thread settings in force and the owner's role rules reach the prompt in both modes.
+    assert all("thread_reuse is topic, reopen_settled is off, auto_settle is off." in text for text in (prompt, full_prompt))
+    assert "Owner rule for" not in prompt
+    models.OWN.parent.mkdir(parents=True, exist_ok=True)
+    models.OWN.write_text('[roles]\nartistic = ["opus:high"]\n[rules]\nartistic = "Any artistic work, in full."\n')
+    try:
+        policy = {"thread_reuse": "standing", "reopen_settled": "on", "auto_settle": "both"}
+        for mode in T3_MODES:
+            text = build_system_prompt(saved=policy, t3_mode=mode)
+            assert "thread_reuse is standing, reopen_settled is on, auto_settle is both." in text, mode
+            assert "- Owner rule for artistic: Any artistic work, in full." in text, mode
+    finally:
+        models.OWN.unlink()
     assert "## Live T3 model table" not in prompt and "--- Live model table ---" not in prompt
     assert "## Model preferences" not in prompt
     assert all(ch not in (ROOT / FRONT_PROMPT_FILE).read_text() for ch in ("—", "–", ";"))

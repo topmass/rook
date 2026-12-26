@@ -1,6 +1,6 @@
 # Models for T3 threads
 
-⟦Owner⟧'s standing model rules are in the workspace skill, when it names them. Rook's model catalog maps each kind of work, and each family name ⟦owner⟧ says, to a provider, a model id and an effort option. A thread's own agent reads its own instructions and picks its subagents' models itself, so Rook chooses only the model of a new thread.
+⟦Owner⟧'s standing model rules are in the workspace skill, when it names them. Rook's model catalog maps each kind of work, and each family name ⟦owner⟧ says, to a provider, a model id and an effort option. A thread's own agent reads its own instructions and picks its subagents' models itself, following the role's owner rule line when its brief carries one. Rook chooses only the model of a new thread.
 
 ## Looking a model up
 
@@ -16,13 +16,15 @@ Your context already carries the **Live T3 model table** (reconciled automatical
 
 Instant checks each model against the target machine. Use `get_model_roster` to check a role or a named model.
 A named model or `new_thread: true` starts a fresh thread. Research always starts fresh.
-Other requests can continue in a matching standing thread after Rook checks for pending questions.
+Other requests continue in a matching standing thread only when `thread_reuse` is `standing`, after Rook checks for pending questions.
 
 The private file `~/.config/rook/models.toml` overrides individual defaults.
 
 - `[aliases]` maps spoken model names to families.
 - `[launch]` sets the default role, research role, research project and runtime mode.
 - `[launch.standing]` gives each role its exact thread title. Use `{project}` for the project name.
+- `[subagents]` gives a role the helper models its thread uses for subagents, in order, such as `artistic = ["neon:high", "sonnet:medium"]`.
+- `[rules]` gives a role ⟦owner⟧'s rule in ⟦his⟧ own words, such as `artistic = "Any artistic work: illustration, visual direction, creative copy."`
 - `[machines]` holds one table per machine. Each table can specify `aliases`, `t3_label` and `runtime_mode`.
 - `[projects]` holds one table per project. Each can specify `aliases`, `machine`, `build_thread`, `architect_thread` and `designer_thread`.
 
@@ -47,16 +49,17 @@ Pick the role that fits the work. The pick depends on the providers installed on
 | `pr_review` | An independent review before a pull request, on a family that did not build it |
 | `plan_lead`, `plan_review` | Big-picture planning, and its review on another family |
 | `orchestrate_mixed` | A coordinator for work that mixes Opus and Neon |
-| `lead`, `architect`, `designer` | The standing starter threads of a project |
+| `lead`, `architect`, `designer` | The standing starter threads of a project, started only when ⟦owner⟧ asks |
 | `bulk`, `research` | Bulk small fixes, big sweeps, and cheap research |
 | `research_swarm` | Huge, long, multi-angle research swarms, never implementation |
 
-Rook starts the main thread, so the main thread is almost always `build`. Pick another role only when ⟦owner⟧ asks for that kind of thread, such as "get Fable to review the plan", or when the work plainly is that kind.
+Most new threads are `build`. Pick another role when ⟦owner⟧ asks for that kind of thread, such as "get Fable to review the plan", or when the work plainly is that kind. ⟦Owner⟧'s own roles appear in the table with the built-in ones. Read each role's rule text to tell whether the work fits it.
 
 ## ⟦owner⟧'s choices
 
 - **A model ⟦owner⟧ names for one run,** such as "for this one", wins for that run. Pass its family as `--role`, such as `--role sol:xhigh`. It changes no file.
 - **A standing choice,** such as "from now on use Sol for reviews", changes Rook's models file. Run `relay.py models set <role> "<family:effort>,<family:effort>"`, with the models in order of preference. The command changes only that role in `~/.config/rook/models.toml`, and keeps every comment. Then confirm in one short spoken sentence, such as "Done. Reviews use Sol from now on." When you cannot tell whether ⟦verb:he means|they mean⟧ one run or a saved rule, ask ⟦him⟧. Never change a role unless ⟦verb:he asks|they ask⟧.
+- **A role's helpers or rule,** such as "for anything artistic, use Opus with Neon and Sonnet helpers", changes the same file in one call: `relay.py models set artistic "opus:high" --subagents "neon:high,sonnet:medium" --rule "Any artistic work: illustration, visual direction, creative copy."`. Add `--new` only to make a new role, so a misspelled role never becomes a stray one. Give `--subagents none` or `--rule none` to drop one. `relay.py models unset <role> [--subagents] [--rule]` removes a saved field, or with no flag everything saved for that role, so a built-in role takes Rook's defaults again. The change applies to the next thread, with no restart.
 - **A temporary choice,** such as "this week, use Neon for builders", goes in `~/.config/rook/model-preferences.md`, marked temporary, with its reason and end. That file also holds the build thread's routing.
 - **A legacy row** in `model-preferences.md` for other work still wins over the models file for that work, until ⟦owner⟧ removes it.
 - **These are preferences,** like your voice, so you change them yourself. They never go to the build thread, and never go in the memory folder.

@@ -1,5 +1,6 @@
 """Rook's model routing: the catalog shipped in models.toml, the owner's sparse overrides in ~/.config/rook/models.toml,
 live T3 Code model reconciliation, and each role's pick among the providers installed here."""
+import functools
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,11 @@ EFFORT_OPTIONS = ("effort", "reasoningEffort", "thought_level")
 LIVE_MODEL_CAP = 12  # Max live T3 model slugs printed per provider in the injected prompt block.
 _CACHE_LOCK = threading.Lock()
 USAGE = ("Usage: relay.py models | models pick ROLE|FAMILY[:EFFORT] [--for t3|herdr] | models brief | "
-         "models table | models alias machine|project|model NAME ALIAS | models set ROLE \"FAMILY:EFFORT,...\"")
+         "models table | models alias machine|project|model NAME ALIAS | "
+         "models set ROLE [\"FAMILY:EFFORT,...\"] [--subagents \"FAMILY:EFFORT,...\"|none] [--rule \"TEXT\"|none] [--new] | "
+         "models unset ROLE [--subagents] [--rule]")
+# Words a custom role may not take: the efforts and effort words a launch hears, such as "max" or "quick".
+EFFORT_WORDS = (*settings.EFFORTS, "ultra", "ultrathink", "quick", "small", "extra", "none")
 
 
 def load_with_overrides(own=None):
@@ -291,6 +296,8 @@ def reconcile(data, live_by_machine=None, pinned_families=(), explicit_providers
         "families": {k: dict(v) for k, v in data["families"].items()},
         "providers": {k: dict(v) for k, v in data["providers"].items()},
         "roles": {k: list(v) for k, v in data["roles"].items()},
+        "subagents": dict(data.get("subagents") or {}),
+        "rules": dict(data.get("rules") or {}),
     }
     have = set(available(rec, which=which, acp=acp))
     snaps = {m: s for m, s in (live_by_machine or {}).items() if isinstance(s, dict) and s.get("providers")}
@@ -389,6 +396,9 @@ def canonical_snapshot(data, have, meta):
         "t3_live": bool(meta.get("t3_live")),
         "versions": dict(sorted((meta.get("versions") or {}).items())),
         "roles": roles,
+        "candidates": {role: list(found) for role, found in data["roles"].items()},  # Each role's full order.
+        "subagents": dict(data.get("subagents") or {}),
+        "rules": dict(data.get("rules") or {}),
         "families": families,
         "live_models": live,
     }
@@ -481,6 +491,10 @@ def render_prompt_table(data=None, live_by_machine=None, own=None, updated=False
     if meta["machine_diffs"]:
         diffs = "; ".join(f"{m} lacks {', '.join(ms)}" for m, ms in sorted(meta["machine_diffs"].items()))
         lines.append(f"Per-machine notes: {diffs}")
+    owned = _dedupe([*(rec.get("subagents") or {}), *(rec.get("rules") or {})])
+    if owned:
+        lines.append("Owner rules by role (copy a role's line into the brief of work for that role):")
+        lines += [f"- {line}" for role in owned if (line := role_rule_line(rec, role, have))]
     lines.append("Voice aliases: Codex/GPT=sol, Claude=opus; Pi=provider \"pi\" only when named.")
     lines.append("--- End of live model table ---")
     return snap, "\n".join(lines)
@@ -515,6 +529,14 @@ def render_table_delta(before, after, table_text):
         role_diff = [r for r in after.get("roles", {}) if before.get("roles", {}).get(r) != after["roles"][r]]
         if role_diff and not any(c.startswith("upgraded ") for c in changes):
             changes.append("roles changed: " + ", ".join(role_diff[:5]))
+
+        def differ(*keys):
+            names = _dedupe([r for key in keys for side in (before, after) for r in side.get(key) or {}])
+            return [r for r in names if any((before.get(k) or {}).get(r) != (after.get(k) or {}).get(r) for k in keys)]
+        if moved := differ("candidates"):
+            changes.append("role models changed: " + ", ".join(moved))
+        if ruled := differ("subagents", "rules"):
+            changes.append("owner rules changed: " + ", ".join(ruled))
     summary_line = ("Live T3 model table changed (" + "; ".join(changes) + "). Use this updated table from now on."
                     if changes else "Live T3 model table updated. Use this updated table from now on.")
     return f"{summary_line}\n{table_text}"
@@ -685,6 +707,7 @@ def lookup(data, text, have):
         raise ValueError(f"No provider installed here runs {name}. Its models are {', '.join(data['roles'][name])}.")
     if effort:
         chosen["effort"] = candidate(data, f"{chosen['family']}:{effort}")[1]
+    chosen["role_rule"] = role_rule_line(data, name, have)  # The role's owner rule travels with its pick.
     return chosen
 
 
@@ -711,7 +734,44 @@ def pick_lines(chosen, where=None):
         lines.append(f"herdr: --kind {chosen['herdr']} --model {chosen['id']} --effort {chosen['effort']}")
     if chosen["next"]:
         lines.append(f"Next if it fails: {said(chosen['next'])}.")
+    if chosen.get("role_rule"):
+        lines.append(chosen["role_rule"])
     return lines
+
+
+@functools.cache
+def builtin_roles():
+    """The roles Rook ships. Any other role in the merged catalog is one the owner made."""
+    return tuple(tomllib.loads(SHIPPED.read_text())["roles"])
+
+
+def role_rule_line(data, role, have):
+    """The owner's rule and subagent helpers for one role as one line, or "" when the owner saved neither. Each helper
+    resolves against the providers in have. A helper that does not run there is named as missing, never swapped for
+    another model. have=None means the providers are unknown, so the helpers are named as saved. The rule text is the
+    owner's own words, in full."""
+    helpers = (data.get("subagents") or {}).get(role)
+    rule = (data.get("rules") or {}).get(role)
+    if not helpers and not rule:
+        return ""
+    parts = [f"Owner rule for {role}:"]
+    if rule:
+        parts.append(str(rule).strip())
+    if helpers:
+        found, missing = [], []
+        for text in helpers if isinstance(helpers, list) else [helpers]:
+            try:
+                chosen = pick(data, *candidate(data, str(text)))
+            except ValueError:
+                missing.append(f"{text} (not a model family Rook knows)")
+                continue
+            (found if have is None or chosen["provider"] in have else missing).append(said(chosen))
+        if found:
+            parts.append(f"Subagent helpers: {', '.join(found)}.")
+        if missing:
+            parts.append(f"Requested helpers not available here: {', '.join(missing)}. Never swap in another model for "
+                         "them. Tell the owner instead.")
+    return " ".join(parts)
 
 
 def render_brief_block(data=None, have=None):
@@ -753,6 +813,10 @@ def render_brief_block(data=None, have=None):
              f"{name('build')} orchestrates implementation."]
     if {data["families"]["opus"]["provider"], data["families"]["neon"]["provider"]} <= have:
         lines.append(f"Work that mixes Opus and Neon: {name('orchestrate_mixed')} may coordinate both from above.")
+    if owned := [role for role in data["roles"] if role not in builtin_roles()]:
+        lines.append("The owner's own roles: " + " ".join(f"{role}: {name(role)}." for role in owned))
+    lines += [line for role in _dedupe([*(data.get("subagents") or {}), *(data.get("rules") or {})])
+              if (line := role_rule_line(data, role, have))]
     lines.append(f"Run `{sys.executable} {RELAY} models brief` anytime to refresh these routes after a Rook update.")
     return "\n".join(lines)
 
@@ -765,6 +829,8 @@ def summary(data, have):
         lines.append(f"{role}: " + ((said(chosen) + (", in a fresh context" if chosen["fresh_context"] else ""))
                                     if chosen else "no installed provider runs it") + ".")
     lines += [f"{row['spoken']} is {row['note']}." for row in data["families"].values() if row.get("note")]
+    lines += [line for role in _dedupe([*(data.get("subagents") or {}), *(data.get("rules") or {})])
+              if (line := role_rule_line(data, role, have))]
     lines.append(f"Change a role with relay.py models set ROLE \"family:effort,...\", or edit {OWN}.")
     return "\n".join(lines)
 
@@ -856,48 +922,219 @@ def save_alias(kind, name, alias):
     print(f"Rook knows {alias} as {name}.")
 
 
-def set_role(role, value, own=None):
-    """Save one role's candidates in the owner's file. Only that role's one-line list under [roles] changes, or the
-    line is added; comments and every other line stay. The new file must parse to exactly the old one with that role
-    changed, or nothing is written. Return one line."""
-    path = OWN if own is None else own
-    data = load(path)
-    if role not in data["roles"]:
-        sys.exit(f"{role!r} is not a role. Roles: {', '.join(data['roles'])}.")
-    try:
-        picks = [candidate(data, part) for part in value.split(",") if part.strip()]
-    except ValueError as error:
-        sys.exit(f"{error} Nothing changed.")
-    if not picks:
-        sys.exit("Give at least one family:effort, such as \"sol:high,opus:high\".")
-    items = [f"{family}:{effort}" for family, effort in picks]
-    text = path.read_text() if path.exists() else ""
-    before = tomllib.loads(text)
-    line = f"{role} = {json.dumps(items)}"
-    lines = text.splitlines()
-    start = next((i for i, row in enumerate(lines) if re.fullmatch(r"\s*\[roles\]\s*(#.*)?", row)), None)
-    if start is None:
-        new = text.rstrip("\n") + ("\n\n" if text.strip() else "") + f"[roles]\n{line}\n"
-    else:
-        end = next((i for i in range(start + 1, len(lines)) if re.match(r"\s*\[", lines[i])), len(lines))
-        at = next((i for i in range(start + 1, end) if re.match(rf"\s*{re.escape(role)}\s*=", lines[i])), None)
-        if at is None:
-            lines.insert(max(i for i in range(start, end) if lines[i].strip()) + 1, line)
+def toml_string(text):
+    """text as a TOML basic string: quotes, backslashes and control characters escaped, other Unicode kept as it is.
+    Raise ValueError for a character no TOML file can hold."""
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif ch in "\n\t\r":
+            out.append({"\n": "\\n", "\t": "\\t", "\r": "\\r"}[ch])
+        elif code < 0x20 or code == 0x7F:
+            out.append(f"\\u{code:04X}")
+        elif 0xD800 <= code <= 0xDFFF:
+            raise ValueError("The text holds a character Rook cannot save.")
         else:
-            kept = re.fullmatch(rf"\s*{re.escape(role)}\s*=\s*\[[^\]]*\]\s*(#.*)?", lines[at])
-            if not kept:
-                sys.exit(f"{role} in {path} is not a one-line list, so Rook changed nothing. Edit that line yourself.")
-            lines[at] = line + (f"  {kept.group(1)}" if kept.group(1) else "")
-        new = "\n".join(lines) + "\n"
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
+def _header(line):
+    """The table a header line names, such as ("roles",), else None."""
+    if not re.match(r"\s*\[", line):
+        return None
     try:
+        parsed = tomllib.loads(line)
+    except ValueError:
+        return None
+    path = []
+    while isinstance(parsed, dict) and len(parsed) == 1:
+        key, parsed = next(iter(parsed.items()))
+        path.append(key)
+        if parsed == {}:
+            return tuple(path)
+    return None
+
+
+def _parses(text):
+    try:
+        return bool(tomllib.loads(text))
+    except ValueError:
+        return False
+
+
+def _comment(line):
+    """The comment that ends a one-line key, such as "# since Monday", else ""."""
+    whole = tomllib.loads(line)
+    for found in re.finditer("#", line):
+        try:
+            if tomllib.loads(line[:found.start()]) == whole:
+                return line[found.start():].rstrip()
+        except ValueError:
+            continue
+    return ""
+
+
+def _edit_table(text, table, key, literal):
+    """text with one key under [table] set to the TOML literal, or removed when literal is None. The key's old value
+    may span lines. Every other line, comments included, stays as it is. Raise ValueError when the old value cannot be
+    found."""
+    lines = text.splitlines()
+    start = next((i for i, row in enumerate(lines) if _header(row) == (table,)), None)
+    if start is None:
+        if literal is None:
+            return text
+        return text.rstrip("\n") + ("\n\n" if text.strip() else "") + f"[{table}]\n{key} = {literal}\n"
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"\s*\[", lines[i])), len(lines))
+    at = next((i for i in range(start + 1, end) if re.match(rf"\s*{re.escape(key)}\s*=", lines[i])), None)
+    if at is None:
+        if literal is None:
+            return text
+        lines.insert(max(i for i in range(start, end) if lines[i].strip()) + 1, f"{key} = {literal}")
+    else:
+        stop = next((j for j in range(at + 1, end + 1) if _parses("\n".join(lines[at:j]))), None)
+        if stop is None:
+            raise ValueError(f"{key} under [{table}] is not a value Rook can read.")
+        comment = _comment(lines[at]) if stop == at + 1 else ""
+        lines[at:stop] = [] if literal is None else [f"{key} = {literal}" + (f"  {comment}" if comment else "")]
+    return "\n".join(lines) + "\n"
+
+
+def _write_tables(path, changes, role):
+    """Apply {(table, key): value or None} to the owner's file in one atomic write. The new file must parse to exactly
+    the old one with those keys changed, or nothing is written."""
+    text = path.read_text() if path.exists() else ""
+    expected = tomllib.loads(text)
+    new = text
+    try:
+        for (table, key), value in changes.items():
+            literal = None if value is None else json.dumps(value) if isinstance(value, list) else toml_string(value)
+            new = _edit_table(new, table, key, literal)
+            rows = expected.get(table) if isinstance(expected.get(table), dict) else None
+            if value is None:
+                if rows is not None:
+                    expected[table] = {k: v for k, v in rows.items() if k != key}
+            else:
+                expected[table] = {**(rows or {}), key: value}
         after = tomllib.loads(new)
     except ValueError:
         after = None
-    if after != {**before, "roles": {**before.get("roles", {}), role: items}}:
+    if after != expected:
         sys.exit(f"Rook could not change {role} in {path} without touching another key, so it changed nothing. "
                  "Edit the file yourself.")
-    atomic_write_text(path, new)
-    return f"Saved {role}: {', '.join(said(pick(data, *p)) for p in picks)}, in {path}. New threads use it from now on."
+    if new != text:
+        atomic_write_text(path, new)
+
+
+def role_name_problem(data, role):
+    """Why a new custom role cannot take this name, or None."""
+    if not re.fullmatch(r"[a-z][a-z0-9_]{1,31}", role):
+        return (f"{role!r} cannot name a role. Use 2 to 32 lowercase letters, digits or underscores, starting with a "
+                "letter, such as artistic.")
+    for kind, names in (("role", data["roles"]), ("model family", data["families"]), ("model alias", data["aliases"]),
+                        ("provider", data["providers"]), ("effort word", EFFORT_WORDS)):
+        if role in names:
+            return f"{role} is already a {kind}, so it cannot name a new role."
+    return None
+
+
+def _legacy_row(path, role):
+    """The note for a model-preferences.md row that still wins over the models file for role, else ""."""
+    import launch_resolver
+    from datetime import date
+    try:
+        text = path.with_name("model-preferences.md").read_text()
+    except OSError:
+        return ""
+    if not any(row["role"] == role for row in launch_resolver.parse_prefs_rows(text, date.today())):
+        return ""
+    return (f" A row for {role} in {path.with_name('model-preferences.md')} still wins over this choice. Remove that "
+            "row to use it.")
+
+
+def set_role(role, value=None, own=None, *, subagents=None, rule=None, new=False):
+    """Save one role's candidates, its subagent helpers and its rule in the owner's file, in one write. Only those keys
+    change, or are added with their tables. Comments and every other key stay. A new custom role needs new=True, so a
+    misspelled role never becomes a stray one. "none" for subagents or rule removes it. Return one line."""
+    path = OWN if own is None else own
+    data = load(path)
+    if new:
+        if role in data["roles"]:
+            sys.exit(f"{role} is already a role. Leave out --new to change it.")
+        if problem := role_name_problem(data, role):
+            sys.exit(problem)
+        if value is None:
+            sys.exit("A new role needs its models, such as \"opus:high,neon:high\".")
+    elif role not in data["roles"]:
+        sys.exit(f"{role!r} is not a role. Roles: {', '.join(data['roles'])}. Add --new to make a new role.")
+    if value is None and subagents is None and rule is None:
+        sys.exit(USAGE)
+    changes, words = {}, []
+    try:
+        if value is not None:
+            picks = [candidate(data, part) for part in value.split(",") if part.strip()]
+            if not picks:
+                sys.exit("Give at least one family:effort, such as \"sol:high,opus:high\".")
+            changes[("roles", role)] = [f"{family}:{effort}" for family, effort in picks]
+            words.append(f"{role}: {', '.join(said(pick(data, *p)) for p in picks)}")
+        if subagents is not None:
+            helpers = [] if subagents.strip().casefold() == "none" else [
+                candidate(data, part) for part in subagents.split(",") if part.strip()]
+            changes[("subagents", role)] = [f"{family}:{effort}" for family, effort in helpers] or None
+            words.append(f"{role} subagents: {', '.join(said(pick(data, *h)) for h in helpers)}" if helpers
+                         else f"no subagent helpers for {role}")
+        if rule is not None:
+            text = rule.strip()
+            if text.casefold() in ("", "none"):
+                changes[("rules", role)] = None
+                words.append(f"no rule for {role}")
+            else:
+                toml_string(text)  # A character no TOML file holds stops here, before any write.
+                changes[("rules", role)] = text
+                words.append(f"the rule for {role}")
+    except ValueError as error:
+        sys.exit(f"{error} Nothing changed.")
+    _write_tables(path, changes, role)
+    return (f"Saved {'; '.join(words)}, in {path}. New threads use it from now on."
+            + (_legacy_row(path, role) if value is not None else ""))
+
+
+def unset_role(role, own=None, *, subagents=False, rule=False):
+    """Remove the owner's saved subagents or rule for a role, or with neither flag everything the owner saved for it:
+    a built-in role goes back to Rook's defaults, and a custom role is gone. Return one line."""
+    path = OWN if own is None else own
+    load(path)  # An unreadable file stops here with its reason.
+    mine = tomllib.loads(path.read_text()) if path.exists() else {}
+    tables = [t for t, on in (("subagents", subagents), ("rules", rule)) if on] or ["roles", "subagents", "rules"]
+    saved = [t for t in tables if isinstance(mine.get(t), dict) and role in mine[t]]
+    if not saved:
+        return f"{path} saves nothing of that for {role}, so nothing changed."
+    _write_tables(path, {(t, role): None for t in saved}, role)
+    if subagents or rule:
+        return f"Removed the {' and the '.join('rule' if t == 'rules' else t for t in saved)} for {role}, in {path}."
+    if role in builtin_roles():
+        return f"{role} uses Rook's defaults again. Removed what {path} saved for it."
+    return f"Removed the role {role} from {path}."
+
+
+def _split_flags(args, valued, bare):
+    """args as (positionals, {flag: value or True}). A flag given twice, or a valued flag with no value, stops."""
+    rest, found = [], {}
+    while args:
+        arg, args = args[0], args[1:]
+        if arg in found:
+            sys.exit(USAGE)
+        if arg in valued:
+            if not args:
+                sys.exit(USAGE)
+            found[arg], args = args[0], args[1:]
+        elif arg in bare:
+            found[arg] = True
+        else:
+            rest.append(arg)
+    return rest, found
 
 
 def command(argv):
@@ -907,9 +1144,17 @@ def command(argv):
             sys.exit(USAGE)
         return save_alias(*argv[1:])
     if argv[:1] == ["set"]:
-        if len(argv) != 3:
+        rest, flags = _split_flags(argv[1:], ("--subagents", "--rule"), ("--new",))
+        if len(rest) not in (1, 2):
             sys.exit(USAGE)
-        print(set_role(argv[1], argv[2]))
+        print(set_role(rest[0], rest[1] if len(rest) == 2 else None, subagents=flags.get("--subagents"),
+                       rule=flags.get("--rule"), new=bool(flags.get("--new"))))
+        return
+    if argv[:1] == ["unset"]:
+        rest, flags = _split_flags(argv[1:], (), ("--subagents", "--rule"))
+        if len(rest) != 1:
+            sys.exit(USAGE)
+        print(unset_role(rest[0], subagents=bool(flags.get("--subagents")), rule=bool(flags.get("--rule"))))
         return
     data = load()
     have = available(data)
@@ -1085,7 +1330,6 @@ def check():
         # Refusals: each leaves the file as it was.
         for setup, args, words in (
                 ("roles = { build = [\"opus:high\"] }\n", ("checker", "sol"), "without touching another key"),
-                ("[roles]\nbuild = [\n  \"opus:high\",\n]\n", ("build", "sol"), "not a one-line list"),
                 ("[roles]\nbuild = [\"opus:high\"]\n", ("build", "sol:huge"), "not huge"),
                 ("[roles]\nbuild = [\"opus:high\"]\n", ("nope", "sol"), "'nope' is not a role"),
                 ("[roles]\nbuild = [\"opus:high\"]\n", ("build", " , "), "at least one")):
@@ -1095,6 +1339,65 @@ def check():
                 raise AssertionError(args)
             except SystemExit as error:
                 assert words in str(error) and own.read_text() == setup, (args, error, own.read_text())
+        # A list over several lines changes in place, and the lines around it stay.
+        own.write_text("[roles]\nbuild = [\n  \"opus:high\",\n]\nbulk = [\"terra:high\"]  # mine\n")
+        set_role("build", "sol", own)
+        assert own.read_text() == "[roles]\nbuild = [\"sol:high\"]\nbulk = [\"terra:high\"]  # mine\n", own.read_text()
+        # A custom role with its helpers and rule, in one write: new tables, quotes, backslashes, newlines, emoji.
+        own.write_text("# Mine.\n[roles]\nbuild = [\"opus:high\"]  # keep\n")
+        rule = 'Any "artistic" work \\ art, a\ttab and é 🎨.\nAlso covers posters.'
+        words = set_role("artistic", "opus:high,neon:high", own, subagents="neon:high,sonnet:medium", rule=rule, new=True)
+        assert "Saved artistic: Opus 5.5 high, Neon high; artistic subagents: Neon high, Sonnet 5.6 medium" in words, words
+        mine, text = load(own), own.read_text()
+        assert (mine["roles"]["artistic"], mine["subagents"]["artistic"], mine["rules"]["artistic"]) == (
+            ["opus:high", "neon:high"], ["neon:high", "sonnet:medium"], rule), mine
+        assert "# Mine." in text and "# keep" in text and "🎨" in text and "\\ud83c" not in text, text
+        for args, kwargs, words in ((("artistic", "opus"), {"new": True}, "already a role"),
+                                    (("high", "opus"), {"new": True}, "already a effort word"),
+                                    (("sol", "opus"), {"new": True}, "already a model family"),
+                                    (("Art-Work", "opus"), {"new": True}, "cannot name a role"),
+                                    (("artsy", None), {"new": True}, "needs its models"),
+                                    (("artsy", "opus"), {}, "Add --new"),
+                                    (("artistic", None), {"subagents": "neon:huge"}, "not huge"),
+                                    (("artistic", None), {"rule": "bad \udc80 text"}, "cannot save")):
+            before = own.read_text()
+            try:
+                set_role(*args, own, **kwargs)
+                raise AssertionError(args)
+            except SystemExit as error:
+                assert words in str(error) and own.read_text() == before, (args, error)
+        # A helper that does not run here is named as missing, never swapped. The rule is never cut.
+        line = role_rule_line(mine, "artistic", {"claudeAgent"})
+        assert line == (f"Owner rule for artistic: {rule} Subagent helpers: Sonnet 5.6 medium. Requested helpers not "
+                        "available here: Neon high. Never swap in another model for them. Tell the owner instead."), line
+        assert role_rule_line(mine, "build", every) == "" and pick_lines(lookup(mine, "artistic", every))[-1] == \
+            role_rule_line(mine, "artistic", every)
+        block = render_brief_block(mine, every)
+        assert "The owner's own roles: artistic: Opus 5.5 high." in block and rule in block, block
+        assert "artistic" not in render_brief_block(data, every)
+        pinned = dict(which=lambda cli: f"/bin/{cli}", acp=base / "none")
+        before, table = render_prompt_table(own=own, live_by_machine={}, **pinned)
+        assert "Owner rules by role" in table and rule in table and "artistic: Opus 5.5 high" in table, table
+        assert "Owner rules by role" not in render_prompt_table(own=base / "none.toml", live_by_machine={}, **pinned)[1]
+        # A fallback-only edit and a rule-only edit each change the snapshot and name what changed.
+        set_role("build", "opus:high,sol:high", own)
+        after = render_prompt_table(own=own, live_by_machine={}, **pinned)[0]
+        assert before["roles"] == after["roles"] and "role models changed: build" in render_table_delta(before, after, "")
+        set_role("artistic", None, own, rule="Only posters.")
+        ruled = render_prompt_table(own=own, live_by_machine={}, **pinned)[0]
+        assert "owner rules changed: artistic" in render_table_delta(after, ruled, "")
+        # A legacy model-preferences.md row that still wins is named when its role is saved.
+        (base / "model-preferences.md").write_text("| Work | Model | Effort | Note |\n|---|---|---|---|\n| build | neon | high | |\n")
+        assert "still wins over this choice" in set_role("build", "opus:high", own)
+        assert "still wins" not in set_role("bulk", "terra:high", own)
+        (base / "model-preferences.md").unlink()
+        # unset: one field, then everything. A custom role is gone, and a built-in role takes Rook's defaults again.
+        assert "Removed the subagents for artistic" in unset_role("artistic", own, subagents=True)
+        assert "artistic" not in load(own)["subagents"] and load(own)["rules"]["artistic"] == "Only posters."
+        assert "Removed the role artistic" in unset_role("artistic", own)
+        assert all("artistic" not in load(own)[table] for table in ("roles", "subagents", "rules"))
+        assert "defaults again" in unset_role("build", own) and load(own)["roles"]["build"] == data["roles"]["build"]
+        assert "saves nothing" in unset_role("build", own) and "# Mine." in own.read_text()
         own.write_text("[roles\n")
         try:
             load(own)

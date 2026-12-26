@@ -12679,7 +12679,8 @@ class Companion:
                 "pending_requests": thread.get("pendingRequestCount") or 0,
                 "messages": messages}
 
-    def _realtime_brief(self, machine, words, summary, name, context, *, launch=False, project="", project_path=""):
+    def _realtime_brief(self, machine, words, summary, name, context, *, launch=False, project="", project_path="",
+                        role_rule=""):
         kind = "launch" if launch or name.strip() else "steer"
         is_rook = launch_resolver.is_rook_project(project, project_path=project_path, rook_root=ROOT)
         rules = launch_resolver.resolve_project_rules(
@@ -12688,7 +12689,7 @@ class Companion:
             (ROOT / "prompts/realtime-brief.md").read_text(), kind=kind,
             words=words, summary=summary, name=name, window=context.window_label if context else "",
             machine=machine, local=watch.local_machine(), relay=f"{_desk.python_exe()} {ROOT}/desktop/relay.py",
-            project_rules=rules, steer_rules=rules if (kind == "steer" and is_rook) else "")
+            project_rules=rules, steer_rules=rules if (kind == "steer" and is_rook) else "", role_rule=role_rule)
 
     async def realtime_direct_t3_send(self, thread_id, machine, verbatim_words, brief_summary="", new_work_name="",
                                       *, turn_context=None, standing=None) -> dict:
@@ -12763,13 +12764,19 @@ class Companion:
                 return handoff(busy)
             if not allow_busy_steer and (not fresh_thread.get("status") or watch.classify(fresh_thread) == "busy"):
                 return handoff(busy)
+        # A settled thread reopens only by Main Rook's judgment while reopen_settled is off: it tells an explicit
+        # request from an inferred follow-up. A standing redirect has checked already that its thread is unsettled.
+        if (not standing and (fresh_thread or {}).get("settled", (row or {}).get("settled"))
+                and launch_resolver.lifecycle()["reopen_settled"] == "off"):
+            return handoff("The thread is settled. Hand this to main Rook to decide whether to reopen it.")
 
         title = (row or {}).get("title") or (entry or {}).get("title") or "A thread"
         proj_name = (row or {}).get("project") or (standing or {}).get("project") or ""
         proj_path = ((row or {}).get("workspaceRoot") or (row or {}).get("path")
                      or (standing or {}).get("project_path") or "")
         brief = self._realtime_brief(machine, verbatim_words, brief_summary, new_work_name, turn_context,
-                                     project=proj_name, project_path=proj_path)
+                                     project=proj_name, project_path=proj_path,
+                                     role_rule=(standing or {}).get("role_rule", ""))
         req_key = journal.handoff_key() if hasattr(journal, "handoff_key") else uuid4().hex
         intent = (req_key, "realtime_t3_send", machine, thread_id, self.session,
                   turn_context.turn_id if turn_context else uuid4().hex, title, brief, (row or {}).get("project"))
@@ -12913,13 +12920,15 @@ class Companion:
                 return result["projects"]
 
             projects = {host: lambda host=host: list_projects(host) for host in (local, *links)}
+            saved = settings.read_settings()[0]
             return launch_resolver.resolve_launch(
                 dict(project=project, machine=machine, role=role, title=title, new_thread=new_thread,
                      runtime_mode=runtime_mode, model=model),
                 dict(local=local, links=links, projects_by_machine=projects, data=data, pinned=pinned, explicit=explicit,
                      catalog=lambda host, eid: self._t3_catalog(bridge, host, eid), roster_rows=rows,
                      focus=turn_context.window_label if turn_context else "", prefs_rows=launch_resolver.preferences(),
-                     session_caps=self._t3_session_caps, permission_mode=settings.permission_mode_in_force(settings.read_settings()[0])[0]))
+                     session_caps=self._t3_session_caps, permission_mode=settings.permission_mode_in_force(saved)[0],
+                     thread_reuse=launch_resolver.lifecycle(saved)["thread_reuse"]))
 
         try:
             plan = await asyncio.to_thread(resolve)
@@ -12939,7 +12948,8 @@ class Companion:
             return dict(result, redirected=True, project=proj_name, machine=target, thread_id=plan["thread_id"])
 
         brief = self._realtime_brief(target, verbatim_words, brief_summary, new_work_name, turn_context, launch=True,
-                                     project=proj_name, project_path=plan.get("project_path", ""))
+                                     project=proj_name, project_path=plan.get("project_path", ""),
+                                     role_rule=plan.get("role_rule", ""))
         audit = {key: plan[key] for key in ("project_id", "project", "machine", "environment_id", "modelSelection",
                                             "runtimeMode", "reasons", "fallbacks")}
         audit["brief"] = brief

@@ -8,7 +8,7 @@ From Rook, ⟦owner⟧'s voice assistant on {local}. Speech recognition can mish
 
 Rook's reading: {summary}
 Focused window: {window}
-{project_rules}
+{project_rules}{role_rule}
 Follow the global and project AGENTS.md files and the project's instructions and skills.
 Verify your work and any work you delegate. Make routine choices yourself.
 Ask before you change scope, risk or behavior. Ask before destructive steps, unrequested pushes or merges, and production changes.
@@ -43,4 +43,4 @@ Decision needed: <one plain question for ⟦owner⟧, in everyday words, or none
 This continues the work above.
 ⟦Owner⟧ said: "{words}"
 
-Context: {summary}{steer_rules}
+Context: {summary}{steer_rules}{role_rule}

@@ -11,6 +11,17 @@ import models
 import settings
 
 
+# The owner's thread lifecycle settings, each with its allowed values. The first value is the default.
+LIFECYCLE = {"thread_reuse": ("topic", "always_new", "standing"), "reopen_settled": ("off", "on"),
+             "auto_settle": ("off", "done", "merge", "both")}
+
+
+def lifecycle(saved=None):
+    """The thread lifecycle settings in force: each saved value Rook knows, else its default."""
+    saved = settings.read_settings()[0] if saved is None else saved
+    return {key: saved.get(key) if saved.get(key) in allowed else allowed[0] for key, allowed in LIFECYCLE.items()}
+
+
 def load_launch_config(raw_toml):
     raw = tomllib.loads(raw_toml) if isinstance(raw_toml, str) else raw_toml
     return {key: raw.get(key, {}) for key in ("aliases", "launch", "machines", "projects")}
@@ -75,7 +86,8 @@ def parse_model_spec(text, config, families, roles, live_models):
 def parse_prefs_rows(markdown, today):
     rows = []
     heading = ""
-    work_names = {"rook's build thread": "build", "build thread": "build", "builders": "build",
+    # Rook's own build thread is no project build: its setup row never steers the build role of other projects.
+    work_names = {"rook's build thread": "rook_build", "build thread": "build", "builders": "build",
                   "build thread subagents": "build_subagents", "ui design": "design_ui", "3d design": "design_3d",
                   "machine learning": "ml", "planning": "plan_lead", "plan review": "plan_review",
                   "pr review": "pr_review", "research swarms": "research_swarm"}
@@ -328,7 +340,8 @@ def resolve_model(spec, *, data, pinned, explicit, target_snapshot, target_machi
         except ValueError as error:
             reasons.append(str(error))
     return dict(ok=True, modelSelection=selection, model=models.said(chosen), fresh_context=chosen["fresh_context"],
-                explicit_model=not bool(role), fallbacks=fallbacks, reasons=reasons)
+                explicit_model=not bool(role), fallbacks=fallbacks, reasons=reasons,
+                role_rule=models.role_rule_line(rec, role, have) if role else "")
 
 
 def resolve_launch(request, facts):
@@ -343,12 +356,14 @@ def resolve_launch(request, facts):
         return target
     host, project = target["machine"], target["project"]
     model = request.get("model")
-    if not target["scratch"]:
+    if not target["scratch"] and facts.get("thread_reuse", LIFECYCLE["thread_reuse"][0]) == "standing":
         standing = resolve_standing_thread(role, model, request.get("new_thread"), project, host,
                                            facts["roster_rows"], config)
         if standing:
             target["reasons"].append(f"The standing thread is {standing['title']}.")
-            return dict(target, redirected=True, thread_id=standing["id"], title=standing["title"], fallbacks=[])
+            have = models.available(data) if host == facts["local"] else None  # Unknown on another machine.
+            return dict(target, redirected=True, thread_id=standing["id"], title=standing["title"], fallbacks=[],
+                        role_rule=models.role_rule_line(data, role, have))
     try:
         mode, why = resolve_runtime_mode(request.get("runtime_mode"), config=config, machine=host,
                                          permission_mode=facts.get("permission_mode"),
@@ -494,7 +509,7 @@ def resolve_project_rules(project="", *, project_path="", rook_root=None, is_roo
 
 
 def format_brief(template_text, *, kind, words, summary="", name="", window="", local="", machine="", relay="",
-                 project_rules="", steer_rules=""):
+                 project_rules="", steer_rules="", role_rule=""):
     sections = dict(re.findall(r"^## (\w+)\n(.*?)(?=^## |\Z)", template_text, re.M | re.S))
     frame = sections[kind]
     if kind == "launch":
@@ -502,11 +517,12 @@ def format_brief(template_text, *, kind, words, summary="", name="", window="", 
     rendered_project_rules = settings.render(
         project_rules.strip() if project_rules else f"Project rules: {DEFAULT_PROJECT_RULE}")
     rendered_steer_rules = ("\n\n" + settings.render(steer_rules.strip())) if steer_rules and steer_rules.strip() else ""
+    rendered_role_rule = ("\n" + role_rule.strip()) if role_rule and role_rule.strip() else ""  # The owner's words, whole.
     return settings.render(frame.strip()).format(
         words=words, summary=summary.strip() or "Follow the request above.",
         name=name.strip().rstrip(".") or " ".join(words.split()[:6]).rstrip("."),
         window=window or "Unknown", local=local, machine=machine, relay=relay,
-        project_rules=rendered_project_rules, steer_rules=rendered_steer_rules)
+        project_rules=rendered_project_rules, steer_rules=rendered_steer_rules, role_rule=rendered_role_rule)
 
 
 def check():
@@ -533,6 +549,9 @@ def check():
     assert focused_project("T3 Code", rows) == {}
     assert focused_project("Editor Example / Architect: Example", rows) == {}
     assert focused_project(facts["focus"], rows + [dict(rows[0], machine="host-a")])["machine"] is None
+    # Only thread_reuse = standing sends work to a standing thread. The default, topic, starts a new one.
+    assert not plan(role="architect")["redirected"] and lifecycle({})["thread_reuse"] == "topic"
+    facts["thread_reuse"] = "standing"
     assert plan(role="architect")["thread_id"] == "t"
     assert plan(project="Example", machine="second", model="sole")["project_id"] == "p2"
     assert plan(project="sample", machine="Other", new_thread=True)["runtimeMode"] == "auto"
@@ -569,6 +588,8 @@ def check():
 | build | sol | medium | Temporary until 2026-01-01 |
 | backend | terra:high | high | Legacy |""", date(2025, 1, 1))
     assert [r["family"] for r in prefs] == ["sol", "sol", "opus", "terra"] and prefs[0]["temporary"]
+    # Rook's own build thread row stays apart from the build role of ordinary projects.
+    assert [r["role"] for r in prefs] == ["build", "rook_build", "build_subagents", "backend"], prefs
     for text, level in (("soul extra high", "xhigh"), ("small sol", "medium"), ("sol:quick", "medium"),
                         ("fabel max", "max"), ("sol ultra", "ultra"), ("opus ultrathink", "ultrathink")):
         assert parse_model_spec(text, config, data["families"], data["roles"], [])["effort"] == level
@@ -584,6 +605,12 @@ def check():
     pick = plan(project="sample", machine="second", role="checker")
     assert pick["fresh_context"] and pick["modelSelection"]["options"] == {"effort": "medium"}
     assert any("medium" in r for r in pick["reasons"])
+    # The owner's role rule travels with a role pick, and never with a named model.
+    data["rules"]["checker"] = "Check every {edge} twice."
+    ruled = plan(project="sample", machine="second", role="checker")["role_rule"]
+    assert ruled == "Owner rule for checker: Check every {edge} twice.", ruled
+    assert plan(project="sample", model="sol")["role_rule"] == ""
+    del data["rules"]["checker"]
     assert "not available" in plan(project="sample", machine="second", model="neon")["error"]
     calls = []
 
@@ -606,6 +633,9 @@ def check():
     remote = format_brief(template, kind="launch", words="Do {this}", local="a", machine="b")
     assert "For Rook:" in remote and "Not tested:" in remote and "Do {this}" in remote and "work update" not in remote
     assert "For Rook:" not in format_brief(template, kind="steer", words="Continue")
+    ruled = format_brief(template, kind="launch", words="Draw it", local="a", machine="a", role_rule=ruled)
+    assert "Project rules: " in ruled and "\nOwner rule for checker: Check every {edge} twice.\n" in ruled, ruled
+    assert "Owner rule" not in remote and "{role_rule}" not in remote
 
     # Private rule resolution: synthetic fixture byte-for-byte check across local, remote, worktree, absent, unrelated,
     # and follow-up (steer) paths.

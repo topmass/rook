@@ -46,7 +46,7 @@ plan_review       = ["astra:high", "neon:high", "opus:high", "sol:high"]
 # Optional zoomed-out coordinator when orchestrating BOTH Opus and Neon together
 orchestrate_mixed = ["fable:high", "opus:high", "neon:high"]
 
-# Standing starter threads
+# Standing starter threads, started only when the owner asks (relay.py starter new)
 lead              = ["opus:high", "neon:high", "sol:high"]
 architect         = ["neon:high", "opus:high", "astra:high"]
 designer          = ["opus:high", "neon:high", "astra:high"]
@@ -57,6 +57,12 @@ research          = ["terra:high", "sonnet:high", "neon:medium"]
 
 # Huge, long-running, multi-angle broad research swarms
 research_swarm    = ["luna:max", "terra:high", "sonnet:high", "neon:medium"]
+
+# The owner's helper models for a role's subagents, such as artistic = ["neon:high", "sonnet:medium"].
+[subagents]
+
+# The owner's rule for a role, in the owner's words, such as artistic = "Any artistic work: illustration."
+[rules]
 
 [aliases]
 codex = "sol"
