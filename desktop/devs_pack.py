@@ -32,6 +32,8 @@ THINK_OTHERS = tuple(
     for name, spec in ICONS.items()
     if spec.get("think") and name != THINK_ANCHOR
 )
+# The icon picker's names (the manifest's "choices") that differ from the forms they draw.
+PICKED_FORMS = {"spinner": "spinner2_a"}
 
 
 def _by_angle(points):

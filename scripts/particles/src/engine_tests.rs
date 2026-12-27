@@ -8,6 +8,53 @@ use crate::{
 // The Vulkan loader can crash while naming buffers if another test destroys its device.
 static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The owner's icon picks: one name holds, a list takes turns in order, and no pick is the theme as shipped.
+#[test]
+fn icon_picks_hold_take_turns_and_default_to_shipped() {
+    use crate::{koi::voices::Motif, neo::voices::Voice};
+    let with = |manifest: &[u8], picks: &str| {
+        let text = String::from_utf8_lossy(manifest);
+        let text = if picks.is_empty() { text.into_owned() } else { format!("{{\"picks\":{picks},{}", &text[1..]) };
+        Pack::new(Json::parse(text.as_bytes()).unwrap()).unwrap()
+    };
+    // Neo and Koi Pond turn every 6 seconds, Devs every 4.
+    let thinking = |pack: &Pack| {
+        let period = if pack.is_neo() || pack.is_koi() { 360 } else { 240 };
+        (0..6).map(|i| pack.thinking(i * period).to_owned()).collect::<Vec<_>>()
+    };
+    let neo = include_bytes!("../../../themes/neo/manifest.json");
+    let koi = include_bytes!("../../../themes/koi-pond/manifest.json");
+    let devs = br#"{"kind":"points"}"#;
+
+    let shipped = with(neo, "");
+    assert_eq!(thinking(&shipped), ["rook", "lattice", "astrolabe", "rook", "lattice", "astrolabe"]);
+    assert_eq!((shipped.neo_rests(), shipped.voices()), (&[true][..], &[Voice::Crown][..]));
+    let pack = with(neo, r#"{"thinking":"synthesis","speaking":"struck-plate","rest":"mobius-crescent"}"#);
+    assert_eq!(thinking(&pack), ["lattice"; 6]);
+    assert_eq!((pack.neo_rests(), pack.voices()), (&[false][..], &[Voice::StruckPlate][..]));
+    let pack = with(neo, r#"{"thinking":["rosette","octahedron"],"speaking":["halos","lotus","crown"],"rest":["horizon-halo","mobius-crescent"]}"#);
+    assert_eq!(thinking(&pack), ["astrolabe", "rook", "astrolabe", "rook", "astrolabe", "rook"]);
+    assert_eq!((pack.neo_rests(), pack.voices()), (&[true, false][..], &[Voice::Halos, Voice::Crown][..]));
+    assert_eq!(with(neo, r#"{"speaking":"lotus"}"#).voices(), [Voice::Crown], "an unknown name keeps the shipped one");
+
+    let shipped = with(koi, "");
+    assert_eq!(thinking(&shipped), ["rook", "lattice", "rook", "astrolabe", "rook", "lattice"]);
+    assert_eq!(shipped.motifs(), [Motif::FloatingInk, Motif::BreathPearls]);
+    let pack = with(koi, r#"{"speaking":"floating-ink","thinking":"paper-orb"}"#);
+    assert_eq!(thinking(&pack), ["rook", "astrolabe", "rook", "astrolabe", "rook", "astrolabe"]);
+    assert_eq!(pack.motifs(), [Motif::FloatingInk]);
+    let pack = with(koi, r#"{"speaking":["breath-pearls","floating-ink"],"thinking":["paper-orb","pagoda-lantern"]}"#);
+    assert_eq!(thinking(&pack), ["rook", "astrolabe", "rook", "lattice", "rook", "astrolabe"]);
+    assert_eq!(pack.motifs(), [Motif::BreathPearls, Motif::FloatingInk]);
+
+    let shipped = Pack::new(Json::Null).unwrap();
+    assert_eq!(thinking(&shipped), ["rook", "lattice", "rook", "astrolabe", "rook", "spinner2_a"]);
+    assert_eq!(thinking(&with(devs, "")), thinking(&shipped));
+    assert_eq!(thinking(&with(devs, r#"{"thinking":"spinner"}"#)), ["rook", "spinner2_a"].repeat(3));
+    assert_eq!(thinking(&with(devs, r#"{"thinking":["astrolabe","lattice"]}"#)),
+               ["rook", "astrolabe", "rook", "lattice", "rook", "astrolabe"]);
+}
+
 #[test]
 fn points_packs() {
     let base = Pack::new(Json::Null).unwrap();

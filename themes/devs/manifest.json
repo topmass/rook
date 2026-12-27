@@ -55,6 +55,7 @@
     "error": "error",
     "search": "globe"
   },
+  "choices": {"thinking": ["lattice", "astrolabe", "spinner"]},
   "transition": {"kind": "flight"},
   "look": {
     "rest_every": 1,

@@ -183,6 +183,7 @@ pub struct Frame<'a> {
     pub form_y: f32,
     pub carry: [f32; 4],
     pub tether: [f32; 2],
+    /// The Rest design: true is Option B. A change while Rook rests flows like any other change.
     pub rest_b: bool,
     /// The Speaking sculpture that the theme picked.
     pub speaking: Voice,
@@ -205,14 +206,15 @@ struct Act {
     clock: f64,
     voice: VoiceHistory,
     speaker: Option<Box<Speaker>>,
+    rest_b: bool,
     anchor: f32,
     goal: Box<Pose>,
 }
 
 impl Act {
-    fn new(mode: Mode, anchor: f32, speaking: Voice) -> Self {
+    fn new(mode: Mode, anchor: f32, speaking: Voice, rest_b: bool) -> Self {
         let speaker = (mode == Mode::Speaking).then(|| Box::new(Speaker::new(speaking)));
-        Self { mode, clock: 0.0, voice: VoiceHistory::new(), speaker, anchor, goal: empty_pose() }
+        Self { mode, clock: 0.0, voice: VoiceHistory::new(), speaker, rest_b, anchor, goal: empty_pose() }
     }
 
     /// Advance the form one tick. `level` is None once Rook left this state.
@@ -236,7 +238,7 @@ impl Act {
             // With reduced motion the sculpture holds one pose.
             Some(speaker) if frame.still => speaker.pose(),
             Some(speaker) => speaker.step(f64::from(level.unwrap_or(0.0))),
-            None => sculpt(self.mode, self.clock, &self.voice, frame.rest_b),
+            None => sculpt(self.mode, self.clock, &self.voice, self.rest_b),
         };
         if frame.quiet && calm(self.mode) {
             for g in raw.iter_mut() {
@@ -251,10 +253,38 @@ fn calm(mode: Mode) -> bool {
     matches!(mode, Mode::Rest | Mode::Result)
 }
 
+/// Takes the designs that the theme picked for a state in turn: the next one each time Rook enters the state.
+/// A new list starts again from its first design at once.
+struct Turns<T> {
+    list: Vec<T>,
+    entries: usize,
+    inside: bool,
+}
+
+impl<T: Copy + PartialEq> Turns<T> {
+    fn new() -> Self {
+        Self { list: Vec::new(), entries: 0, inside: false }
+    }
+
+    fn take(&mut self, list: &[T], inside: bool) -> Option<T> {
+        if self.list != list {
+            self.list = list.to_vec();
+            self.entries = usize::from(inside);
+        } else if inside && !self.inside {
+            self.entries += 1;
+        }
+        self.inside = inside;
+        let n = self.list.len();
+        (n > 0).then(|| self.list[self.entries.saturating_sub(1) % n])
+    }
+}
+
 pub struct NeoTheme {
     act: Act,
     /// The form that the grains are leaving.
     old: Act,
+    rests: Turns<bool>,
+    voices: Turns<Voice>,
     flow: Flow,
     pose: Box<Pose>,
     rows: Vec<[f32; 12]>,
@@ -267,8 +297,10 @@ pub struct NeoTheme {
 impl NeoTheme {
     pub fn new() -> Self {
         Self {
-            act: Act::new(Mode::Rest, 0.0, Voice::default()),
-            old: Act::new(Mode::Rest, 0.0, Voice::default()),
+            act: Act::new(Mode::Rest, 0.0, Voice::default(), false),
+            old: Act::new(Mode::Rest, 0.0, Voice::default(), false),
+            rests: Turns::new(),
+            voices: Turns::new(),
             flow: Flow::new(),
             pose: empty_pose(),
             rows: Vec::with_capacity(COUNT),
@@ -281,6 +313,14 @@ impl NeoTheme {
 
     pub fn ember(&self) -> f32 {
         smooth(0.0, 1.0, self.heat) as f32
+    }
+
+    /// The Rest design and the Speaking sculpture for this tick, from the lists that the theme picked.
+    /// Each takes its next entry as Rook enters its state. Rest and Result count as one state.
+    pub fn picks(&mut self, mode: Mode, rests: &[bool], voices: &[Voice]) -> (bool, Voice) {
+        let rest_b = self.rests.take(rests, calm(mode)).unwrap_or(false);
+        let voice = self.voices.take(voices, mode == Mode::Speaking).unwrap_or_default();
+        (rest_b, voice)
     }
 
     #[cfg(test)]
@@ -301,28 +341,31 @@ impl NeoTheme {
         let snap = self.fresh || frame.still;
         if self.fresh {
             voices::warm();
-            self.act = Act::new(wanted, anchor_for(wanted), frame.speaking);
+            self.act = Act::new(wanted, anchor_for(wanted), frame.speaking, frame.rest_b);
         } else if self.act.mode == Mode::Rest {
             self.act.anchor += moved;
             self.flow.shift(f64::from(moved));
         }
         self.fresh = false;
-        // A new choice of Speaking sculpture flows in like any other change, even in the middle of a sentence.
+        // A new choice of Speaking sculpture or Rest design flows in like any other change, even in the middle
+        // of a sentence.
+        let rest_changed = calm(wanted) && calm(self.act.mode) && self.act.rest_b != frame.rest_b;
         let changed = wanted != self.act.mode
+            || rest_changed
             || self.act.speaker.as_ref().is_some_and(|s| s.voice != frame.speaking);
 
         if snap {
             if changed {
-                self.act = Act::new(wanted, anchor_for(wanted), frame.speaking);
+                self.act = Act::new(wanted, anchor_for(wanted), frame.speaking, frame.rest_b);
             }
             self.act.step(frame, Some(frame.level));
             self.flow.snap(&self.act.goal, f64::from(self.act.anchor));
-        } else if changed && calm(wanted) && calm(self.act.mode) {
+        } else if changed && calm(wanted) && calm(self.act.mode) && !rest_changed {
             // Rest and Result share one form.
             self.act.mode = wanted;
             self.act.step(frame, Some(frame.level));
         } else if changed {
-            let act = Act::new(wanted, anchor_for(wanted), frame.speaking);
+            let act = Act::new(wanted, anchor_for(wanted), frame.speaking, frame.rest_b);
             self.old = std::mem::replace(&mut self.act, act);
             self.old.step(frame, None);
             self.act.step(frame, Some(frame.level));
@@ -711,6 +754,28 @@ mod tests {
             assert!(!neo.flow.changing());
             assert_eq!(neo.act.speaker.as_ref().map(|s| s.voice), Some(next));
         }
+    }
+
+    /// Picked Rest designs and Speaking sculptures take turns per entry of their state, and a new Rest design flows in.
+    #[test]
+    fn neo_picks_take_turns_per_entry() {
+        let mut neo = NeoTheme::new();
+        let (rests, voices) = ([true, false], [Voice::Halos, Voice::Crown]);
+        let mut seen = Vec::new();
+        for mode in [Mode::Rest, Mode::Rest, Mode::Result, Mode::Speaking, Mode::Speaking, Mode::Rest, Mode::Speaking] {
+            seen.push(neo.picks(mode, &rests, &voices));
+        }
+        let (b, a) = (true, false);
+        assert_eq!(seen, [(b, Voice::Halos), (b, Voice::Halos), (b, Voice::Halos), (b, Voice::Halos),
+                          (b, Voice::Halos), (a, Voice::Halos), (a, Voice::Crown)]);
+        // A new list starts from its first design at once, even in the middle of a sentence.
+        assert_eq!(neo.picks(Mode::Speaking, &rests, &[Voice::StruckPlate, Voice::Halos]), (a, Voice::StruckPlate));
+        for _ in 0..90 {
+            neo.step(&frame(Mode::Rest, 0.0, Voice::Crown));
+        }
+        assert!(!neo.flow.changing());
+        neo.step(&Frame { rest_b: true, ..frame(Mode::Rest, 0.0, Voice::Crown) });
+        assert!(neo.flow.changing() && neo.act.rest_b, "a new Rest design did not flow in");
     }
 
     #[test]

@@ -16,6 +16,7 @@ import unicodedata
 from urllib.parse import urlparse
 
 import desk
+import pack_player
 
 # The settings Rook may change itself, with the range each number must stay in. Everything else is a
 # change to Rook, and goes to the build thread. Pace works from about -0.5 to 0.5: negative is faster.
@@ -294,6 +295,16 @@ NEO_SPEAKING = "crown"
 # Koi Pond's Speaking icon: one of its two, both taking turns as the theme ships, or a random one each time.
 KOI_SPEAKING_CHOICES = ("rotate", "random", "floating-ink", "breath-pearls")
 KOI_SPEAKING = "rotate"
+# The icon picker. Each theme manifest lists its icon categories and their variants under "choices". The icons setting
+# holds {theme: {category: choice}}: rotate takes the variants in turn, random takes a random one each time, and a
+# variant's name holds that one. A category with no entry shows as the theme ships it.
+ICON_MODES = ("rotate", "random")
+# neo_speaking and koi_speaking are shortcuts into icons: the theme and category each one sets. A saved one still
+# counts while icons has no entry for its category.
+ICON_SHORTCUTS = {"neo_speaking": ("neo", "speaking"), "koi_speaking": ("koi-pond", "speaking")}
+# Spoken words for a choice that no variant name holds.
+ICON_ALIASES = {"bubbles": "breath-pearls", "rotating": "rotate", "alternate": "rotate", "in-turn": "rotate",
+                "randomized": "random", "shuffle": "random", "shipped": "default"}
 # Opt-in live thought and between-tool narration: off by default.
 # beats: prompt allows brief plain-English beats between later tool calls.
 # thoughts: narrates cleaned English agent_thought_chunk updates in real time.
@@ -354,7 +365,7 @@ MACHINES_CONFIG = desk.LazyPath(lambda: CONFIG.with_name("machines.json"))
 DEFAULT_THEME_PACK = "devs"
 THEMES_DIR = Path(__file__).resolve().parent.parent / "themes"
 SETTINGS = ("voice", "voice_engine", "voice_medium", "font", "light_dust", "theme", "stage", "companion_screen", "companion_home", "listen_after", "smart_turn",
-            "thread_milestones", "talk_sound", "talk_start_sound", "talk_end_sound", "debug_replay", "flights_view", "flight_titles", "roam_busy_mode", "planet_colors", "neo_speaking", "koi_speaking", "update_check", "nightly_reflection", "memory", "speak_thoughts",
+            "thread_milestones", "talk_sound", "talk_start_sound", "talk_end_sound", "debug_replay", "flights_view", "flight_titles", "roam_busy_mode", "planet_colors", "icons", "neo_speaking", "koi_speaking", "update_check", "nightly_reflection", "memory", "speak_thoughts",
             "call_hold", "voice_muted", "pair_on_loopback", "tool_checkins", *LIFECYCLE_SETTINGS, "recording_minutes", "context_trigger_tokens", *RANGES, *AGENT_SETTINGS, AGENT_FALLBACKS,
             "owner_name", "owner_pronouns", "talk_keys", "side_chat", "side_keys", "orchestrator", "projects_folder", "screenshots", "assistant_name",
             "recogniser_model", "presence_mode", "quick_key", "media_key",
@@ -502,10 +513,17 @@ def valid(data):
                 found[key] = HEADSET_DEVICE if (not cleaned or cleaned.casefold() == HEADSET_DEVICE) else cleaned
         elif key == "planet_colors" and isinstance(value, str) and value.strip().lower() in PLANET_COLORS_MODES:
             found[key] = value.strip().lower()
-        elif key == "neo_speaking" and isinstance(value, str) and value.strip().lower() in NEO_SPEAKING_FORMS:
+        elif key == "neo_speaking" and isinstance(value, str) and value.strip().lower() in (*ICON_MODES,
+                                                                                            *NEO_SPEAKING_FORMS):
             found[key] = value.strip().lower()
         elif key == "koi_speaking" and isinstance(value, str) and value.strip().lower() in KOI_SPEAKING_CHOICES:
             found[key] = value.strip().lower()
+        elif key == "icons" and isinstance(value, dict):
+            offered = icon_choices()
+            found[key] = {theme: kept for theme, picks in value.items() if isinstance(picks, dict) and (kept := {
+                category: choice.strip().lower() for category, choice in picks.items() if isinstance(choice, str)
+                and category in offered.get(theme, {})
+                and choice.strip().lower() in (*ICON_MODES, *offered[theme][category])})}
         elif key == "update_check" and isinstance(value, str) and value.strip().lower() in ("on", "off"):
             found[key] = value.strip().lower()
         elif key == "nightly_reflection" and isinstance(value, str) and value.strip().lower() in NIGHTLY_REFLECTION_MODES:
@@ -634,10 +652,14 @@ def invalid_keys(data):
                     if pk in KNOWN_SETTINGS_KEYS and pk != "previous":
                         if pk not in prev_good or (pk in ("build_threads", "plugins") and isinstance(pv, dict) and len(prev_good[pk]) != len(pv)):
                             bad.append(f"previous.{pk}")
+                        elif pk == "icons" and prev_good[pk] != pv:
+                            bad.append(f"previous.{pk}")
         elif key in KNOWN_SETTINGS_KEYS:
             if key not in good:
                 bad.append(key)
             elif key in ("build_threads", "plugins") and isinstance(value, dict) and len(good[key]) != len(value):
+                bad.append(key)
+            elif key == "icons" and good[key] != value:
                 bad.append(key)
     return sorted(set(bad))
 
@@ -863,8 +885,36 @@ def theme_packs():
                     "title": str(data.get("title") or entry.name),
                     "description": str(data.get("description") or f"{data.get('kind', 'points')} theme pack"),
                     "kind": str(data.get("kind") or "points"),
+                    "choices": data["choices"] if pack_player.valid_choices(data.get("choices")) else {},
                 }
     return [seen[k] for k in sorted(seen)]
+
+
+def icon_choices():
+    """Return {theme: {category: [variants]}} for each installed theme whose manifest offers icon choices."""
+    return {pack["name"]: pack["choices"] for pack in theme_packs() if pack["choices"]}
+
+
+def icon_name(said, names):
+    """Return the one name in names that said means, else None. said may be the name, a spoken alias, one of its
+    words, or its start, such as "ink" for floating-ink or "halo" for halos."""
+    said = fold(said).replace(" ", "-").replace("_", "-")
+    said = ICON_ALIASES.get(said, said)
+    if said in names:
+        return said
+    near = [name for name in names if name.startswith(said) or said in name.split("-")]
+    return near[0] if said and len(near) == 1 else None
+
+
+def icons_in_force(saved):
+    """Return ({theme: {category: choice}}, source). An icons entry wins over a saved neo_speaking or koi_speaking."""
+    merged = {}
+    for key, (theme, category) in ICON_SHORTCUTS.items():
+        if saved.get(key):
+            merged.setdefault(theme, {})[category] = saved[key]
+    for theme, picks in (saved.get("icons") or {}).items():
+        merged.setdefault(theme, {}).update(picks)
+    return merged, ("settings file" if merged else "default")
 
 
 def theme_pack_in_force(saved):
@@ -1053,16 +1103,16 @@ def planet_colors_in_force(saved):
 
 
 def neo_speaking_in_force(saved):
-    """Return the saved Neo Speaking design and its source. The default is crown."""
-    if saved.get("neo_speaking") in NEO_SPEAKING_FORMS:
-        return saved["neo_speaking"], "settings file"
+    """Return Neo's Speaking choice in icons and its source. The default is crown."""
+    if choice := icons_in_force(saved)[0].get("neo", {}).get("speaking"):
+        return choice, "settings file"
     return NEO_SPEAKING, "default"
 
 
 def koi_speaking_in_force(saved):
-    """Return the saved Koi Pond Speaking choice and its source. The default is rotate."""
-    if saved.get("koi_speaking") in KOI_SPEAKING_CHOICES:
-        return saved["koi_speaking"], "settings file"
+    """Return Koi Pond's Speaking choice in icons and its source. The default is rotate."""
+    if choice := icons_in_force(saved)[0].get("koi-pond", {}).get("speaking"):
+        return choice, "settings file"
     return KOI_SPEAKING, "default"
 
 

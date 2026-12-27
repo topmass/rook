@@ -54,6 +54,12 @@ relay.py fonts              List the fonts Rook can show its text in.
 relay.py dusts              List the looks of the dust that Rook's light theme draws.
 relay.py sounds             List the talk key sounds and the chooser page that plays them.
 relay.py themes             List the presence theme packs installed under themes/ and ~/.config/rook/themes/.
+relay.py icons              List each theme's icon categories that offer a choice, their variants and the current
+                            choice.
+relay.py icon THEME CATEGORY CHOICE
+                            Pick the icons a theme shows for one category, such as koi-pond speaking floating-ink.
+                            CHOICE is a variant, rotate (the variants in turn), random (a random one each time) or
+                            default (the theme as shipped). Only the overlay changes, at once.
 relay.py screens            List the connected monitors, for Companion Screen mode. "set companion_screen DP-2" makes
                             that monitor Rook's companion screen: Rook lives on a centred stage there alone, and media
                             opens on the focused monitor. Name it or use words of its description. "off" removes the pin.
@@ -560,6 +566,21 @@ def save_presence_setting(key, value):
     save_presence_settings({key: value})
 
 
+def save_icon(saved, previous, theme, category, choice):
+    """Save one icon choice into icons, or clear it with "default". The saved neo_speaking or koi_speaking for that
+    category goes, so icons alone holds the choice."""
+    icons = {t: dict(c) for t, c in (saved.get("icons") or {}).items()}
+    if choice == "default":
+        icons.get(theme, {}).pop(category, None)
+    else:
+        icons.setdefault(theme, {})[category] = choice
+    icons = {t: c for t, c in icons.items() if c}
+    shortcut = next((k for k, v in settings.ICON_SHORTCUTS.items() if v == (theme, category)), None)
+    kept = {k: v for k, v in saved.items() if k not in ("icons", shortcut)}
+    write_settings({**kept, **({"icons": icons} if icons else {})}, {**previous, "icons": saved.get("icons") or {}},
+                   updated={"icons", shortcut} - {None})
+
+
 def settings_command(argv):
     command, args = argv[0], argv[1:]
     if command == "screens":
@@ -644,6 +665,50 @@ def settings_command(argv):
         for pack in packs:
             mark = " (current)" if pack["name"] == current else ""
             utter(f"{pack['name']}{mark}: {pack.get('description') or 'no description'}")
+        return
+    if command == "icons":
+        offered = settings.icon_choices()
+        if not offered:
+            leave("No installed theme offers a choice of icons.")
+        current = settings.icons_in_force(read_settings()[0])[0]
+        utter("default shows the icons as the theme ships them. rotate takes the variants in turn. random takes a "
+              "random one each time.")
+        for pack in settings.theme_packs():
+            for category, variants in offered.get(pack["name"], {}).items():
+                choice = current.get(pack["name"], {}).get(category, "default")
+                utter(f"{pack['name']} {category}: {choice}. Choices: default, rotate, random, {', '.join(variants)}.")
+        utter("To change one, run relay.py icon THEME CATEGORY CHOICE.")
+        return
+    if command == "icon":
+        if len(args) < 3:
+            leave("Usage: relay.py icon THEME CATEGORY CHOICE. relay.py icons lists them.")
+        offered = settings.icon_choices()
+        theme = settings.icon_name(args[0], tuple(offered))
+        if not theme:
+            leave(f"{args[0]} is not a theme with a choice of icons. Themes: {', '.join(offered) or 'none'}.")
+        category = settings.icon_name(args[1], tuple(offered[theme]))
+        if not category:
+            leave(f"{theme} has no {args[1]} icons to choose from. It has: {', '.join(offered[theme])}.")
+        variants, said = offered[theme][category], " ".join(args[2:])
+        choice = settings.icon_name(said, ("default", *settings.ICON_MODES, *variants))
+        if not choice:
+            leave(f"{theme} {category} takes default, rotate, random, {', '.join(variants)}. {said} is not one of them.")
+        try:
+            saved, previous = read_settings(strict=True)
+            save_icon(saved, previous, theme, category, choice)
+        except (OSError, ValueError) as exc:
+            leave(f"Could not save the icon choice in {CONFIG}: {str(exc).rstrip('.')}.")
+        answer = ask_rook("overlay")
+        title = next((p["title"] for p in settings.theme_packs() if p["name"] == theme), theme)
+        shown = (f"{title} {category} is back to the theme as shipped." if choice == "default"
+                 else f"Saved icons: {theme} {category} = {choice}.")
+        if answer is None:
+            utter(f"{shown} Rook is not running, so it takes effect at Rook's next start.")
+        elif not answer.get("ok"):
+            utter(f"{shown} The running Rook did not take it ({answer.get('error')}), so it takes effect at Rook's next "
+                  "start.")
+        else:
+            utter(f"{shown} {title} shows it now.")
         return
     if command == "get":
         keys = [POINT_ALIASES.get(arg, arg) for arg in args] if args else list(SETTINGS)
@@ -752,6 +817,7 @@ def settings_command(argv):
         values["headset_reply_seconds"] = dict(zip(("value", "source"), settings.headset_reply_seconds_in_force(saved_file)))
         values["headset_device"] = dict(zip(("value", "source"), settings.headset_device_in_force(saved_file)))
         values["planet_colors"] = dict(zip(("value", "source"), settings.planet_colors_in_force(saved_file)))
+        values["icons"] = dict(zip(("value", "source"), settings.icons_in_force(saved_file)))
         values["neo_speaking"] = dict(zip(("value", "source"), settings.neo_speaking_in_force(saved_file)))
         values["koi_speaking"] = dict(zip(("value", "source"), settings.koi_speaking_in_force(saved_file)))
         values["nightly_reflection"] = dict(zip(("value", "source"), settings.nightly_reflection_in_force(saved_file)))
@@ -800,6 +866,10 @@ def settings_command(argv):
                 utter(f"quick_key: {settings.chord_words(value['value'])} ({value['source']}). Armed: {armed}.")
             elif key == settings.AGENT_FALLBACKS:
                 utter(f"{key}: {settings.format_fallbacks(value['value'])} ({value['source']})")
+            elif key == "icons":
+                picks = "; ".join(f"{theme} {category} {choice}" for theme, chosen in sorted((value["value"] or {}).items())
+                                  for category, choice in sorted(chosen.items()))
+                utter(f"icons: {picks or 'every theme as shipped'} ({value['source']})")
             elif key in POINT_SETTINGS:
                 label, _, hint = POINT_SETTINGS[key]
                 if value["value"] is None:
@@ -1222,21 +1292,24 @@ def settings_command(argv):
         else:
             utter(f"Saved {key} = off. The threads in flight are Rook's gold.")
         return
-    if key in ("neo_speaking", "koi_speaking"):  # Only the overlay draws them: no voice reload.
-        value = fold(value).replace(" ", "-").replace("_", "-")
-        value = {"halo": "halos", "plate": "struck-plate", "struck": "struck-plate", "ink": "floating-ink",
-                 "bubbles": "breath-pearls", "pearls": "breath-pearls", "rotating": "rotate", "alternate": "rotate",
-                 "randomized": "random", "shuffle": "random"}.get(value, value)
+    if key == "icons":
+        leave("Pick icons with relay.py icon THEME CATEGORY CHOICE. relay.py icons lists the choices.")
+    if key in settings.ICON_SHORTCUTS:  # Shortcuts into icons. Only the overlay draws them: no voice reload.
+        theme, category = settings.ICON_SHORTCUTS[key]
+        variants = settings.icon_choices().get(theme, {}).get(category, ())
         old = (settings.neo_speaking_in_force if key == "neo_speaking" else settings.koi_speaking_in_force)(saved)[0]
-        if value == "previous":
+        if value.strip().lower() == "previous":
             if key not in previous:
                 leave(f"There is no previous {key} to go back to.")
             value = previous[key]
-        if key == "neo_speaking" and value not in settings.NEO_SPEAKING_FORMS:
-            leave(f"{key} must be crown, halos or struck-plate. {value} is not one of them.")
-        if key == "koi_speaking" and value not in settings.KOI_SPEAKING_CHOICES:
-            leave(f"{key} must be rotate, random, floating-ink or breath-pearls. {value} is not one of them.")
-        save_checked({**saved, key: value}, {**previous, key: old}, updated={key})
+        choices = (*settings.ICON_MODES, *variants)
+        if not (chosen := settings.icon_name(value, choices)):
+            leave(f"{key} must be {', '.join(choices[:-1])} or {choices[-1]}. {value} is not one of them.")
+        value = chosen
+        try:
+            save_icon(saved, {**previous, key: old}, theme, category, value)
+        except (OSError, ValueError) as exc:
+            leave(f"Could not write {CONFIG}: {str(exc).rstrip('.')}.")
         answer = ask_rook("overlay")
         if answer is None:
             utter(f"Saved {key} = {value}. Rook is not running, so it takes effect at Rook's next start.")
@@ -5688,7 +5761,7 @@ def main():
         return models.command(sys.argv[2:])
     if len(sys.argv) >= 2 and sys.argv[1] == "starter":
         return _onboard().starter_command(sys.argv[2:])
-    if len(sys.argv) >= 2 and sys.argv[1] in ("set", "get", "voices", "fonts", "dusts", "sounds", "themes", "screens"):
+    if len(sys.argv) >= 2 and sys.argv[1] in ("set", "get", "voices", "fonts", "dusts", "sounds", "themes", "icons", "icon", "screens"):
         return settings_command(sys.argv[1:])
     if len(sys.argv) >= 2 and sys.argv[1] == "pronounce":
         return pronounce_command(sys.argv[2:])

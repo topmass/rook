@@ -761,6 +761,7 @@ impl Engine {
     /// Steps the Neo 1,792-grain hero form and uploads its rows. The compute pass updates the Orbit Ring after them.
     fn neo_rows(&mut self, carry: [f32; 4]) {
         let p = &self.presence;
+        let (rest_b, speaking) = self.neo.picks(p.neo_mode(), p.pack.neo_rests(), p.pack.voices());
         let rows = self.neo.step(&crate::neo::Frame {
             mode: p.neo_mode(),
             quiet: p.is_quiet(),
@@ -770,8 +771,8 @@ impl Engine {
             form_y: p.form_y,
             carry,
             tether: self.tether,
-            rest_b: p.pack.neo_rest_b(),
-            speaking: p.pack.speaking(),
+            rest_b,
+            speaking,
             loose: p.pack.looseness(),
             goals: if matches!(p.name, "frame" | "render") {
                 &p.goals[..p.count]

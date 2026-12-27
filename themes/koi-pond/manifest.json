@@ -46,6 +46,10 @@
     "waiting": "card",
     "error": "error"
   },
+  "choices": {
+    "speaking": ["floating-ink", "breath-pearls"],
+    "thinking": ["pagoda-lantern", "paper-orb"]
+  },
   "transition": {"kind": "flight", "seconds": 0.54},
   "look": {
     "rest_every": 1,

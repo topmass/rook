@@ -106,6 +106,15 @@ def list_packs(themes_dir: str = THEMES_DIR, user_dir: str | None = None) -> tup
     return tuple(sorted(found)) or (DEFAULT_PACK,)
 
 
+def valid_choices(choices) -> bool:
+    """True when a manifest's icon choices map each category to two or more distinct variant names. The icon picker
+    keeps default, rotate and random for itself."""
+    return isinstance(choices, dict) and all(
+        isinstance(names, list) and len(names) > 1 and len(set(map(str, names))) == len(names)
+        and all(isinstance(n, str) and n and n not in ("default", "rotate", "random") for n in names)
+        for names in choices.values())
+
+
 def validate_pack(name: str, themes_dir: str = THEMES_DIR, user_dir: str | None = None) -> dict:
     """Validate the point pack manifest and return it with its base applied."""
     if not isinstance(name, str) or not name.strip():
@@ -140,6 +149,8 @@ def validate_pack(name: str, themes_dir: str = THEMES_DIR, user_dir: str | None 
     for st_name, st_val in states.items():
         if not isinstance(st_val, (str, dict)):
             raise ValueError(f"pack '{name}' state '{st_name}' has invalid type")
+    if not valid_choices(raw.get("choices", {})):
+        raise ValueError(f"pack '{name}' choices must map each icon category to a list of two or more variant names")
     return load_pack(name, themes_dir=themes_dir, reload=True, user_dir=udir)
 
 

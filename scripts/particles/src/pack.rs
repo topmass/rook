@@ -14,9 +14,42 @@ pub struct Pack {
     koi: bool,
     motifs: Vec<crate::koi::voices::Motif>,
     neo: bool,
-    neo_rest_b: bool,
-    speaking: crate::neo::voices::Voice,
+    neo_rests: Vec<bool>,
+    voices: Vec<crate::neo::voices::Voice>,
+    /// The thinking forms in turn order. Devs and Koi Pond put their anchor between them; Neo has none.
+    thinking: Vec<&'static str>,
     looseness: f64,
+}
+
+/// The names that the manifest's `picks` gives one icon category: one name, or a list taken in turn.
+fn picks<'a>(custom: &'a Json, category: &str) -> Vec<&'a str> {
+    let v = &custom["picks"][category];
+    v.list().unwrap_or(std::slice::from_ref(v)).iter().filter_map(Json::text).collect()
+}
+
+/// The picked variants of one category that `named` knows, in order. With none, the theme as shipped.
+fn picked<T>(custom: &Json, category: &str, named: impl Fn(&str) -> Option<T>, shipped: Vec<T>) -> Vec<T> {
+    let list: Vec<T> = picks(custom, category).into_iter().filter_map(named).collect();
+    if list.is_empty() {
+        shipped
+    } else {
+        list
+    }
+}
+
+/// The thinking form that a picked name draws in each theme.
+fn thinking_form(koi: bool, neo: bool, name: &str) -> Option<&'static str> {
+    Some(match (koi, neo, name) {
+        (true, _, "pagoda-lantern") => "lattice",
+        (true, _, "paper-orb") => "astrolabe",
+        (_, true, "octahedron") => "rook",
+        (_, true, "synthesis") => "lattice",
+        (_, true, "rosette") => "astrolabe",
+        (false, false, "lattice") => "lattice",
+        (false, false, "astrolabe") => "astrolabe",
+        (false, false, "spinner") => "spinner2_a",
+        _ => return None,
+    })
 }
 
 #[derive(Default, Clone, Copy)]
@@ -141,23 +174,54 @@ impl Pack {
         }
         let koi = custom["choreography"].text() == Some("koi_pond");
         let neo = custom["choreography"].text() == Some("neo");
-        let neo_rest_b = neo
-            && (std::env::var("ROOK_NEO_REST")
-                .ok()
-                .is_some_and(|v| v.eq_ignore_ascii_case("b"))
-                || custom["rest_variant"]
-                    .text()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("b")));
+        let forced_b = std::env::var("ROOK_NEO_REST")
+            .ok()
+            .is_some_and(|v| v.eq_ignore_ascii_case("b"));
+        let rest_b = custom["rest_variant"]
+            .text()
+            .is_some_and(|v| v.eq_ignore_ascii_case("b"));
+        // Option B, the Horizon Halo, or Option A, the Mobius crescent.
+        let rest_named = |name: &str| match name {
+            "horizon-halo" | "b" => Some(true),
+            "mobius-crescent" | "a" => Some(false),
+            _ => None,
+        };
+        let neo_rests = if !neo {
+            vec![false]
+        } else if forced_b {
+            vec![true]
+        } else {
+            picked(&custom, "rest", rest_named, vec![rest_b])
+        };
         let speaking = custom["speaking_form"].text().and_then(crate::neo::voices::Voice::named).unwrap_or_default();
+        let voices = if neo {
+            picked(&custom, "speaking", crate::neo::voices::Voice::named, vec![speaking])
+        } else {
+            vec![speaking]
+        };
         let looseness = f64::from(custom["looseness"].number().unwrap_or(1.).clamp(0., 3.));
         // One name, or a list that takes turns. An empty list keeps the default icon.
         let motif = &custom["states"]["speaking"]["motif"];
-        let motifs = motif
+        let shipped: Vec<_> = motif
             .list()
             .unwrap_or(std::slice::from_ref(motif))
             .iter()
             .filter_map(|name| crate::koi::voices::Motif::named(name.text()?))
             .collect();
+        let motifs = if koi {
+            let named = |name: &str| crate::koi::voices::Motif::named(&name.replace('-', "_"));
+            picked(&custom, "speaking", named, shipped)
+        } else {
+            shipped
+        };
+        let shipped = if koi {
+            vec!["lattice", "astrolabe"]
+        } else if neo {
+            vec!["rook", "lattice", "astrolabe"]
+        } else {
+            crate::thinking::THINK[1..].to_vec()
+        };
+        let thinking = picked(&custom, "thinking", |name| thinking_form(koi, neo, name), shipped);
         let mut look = [[0.; 4]; 51];
         apply(&mut look, &devs()["look"]);
         apply(&mut look, &custom["look"]);
@@ -177,8 +241,9 @@ impl Pack {
             koi,
             motifs,
             neo,
-            neo_rest_b,
-            speaking,
+            neo_rests,
+            voices,
+            thinking,
             looseness,
         })
     }
@@ -192,12 +257,22 @@ impl Pack {
     pub fn is_neo(&self) -> bool {
         self.neo
     }
+    #[cfg(test)]
     pub fn neo_rest_b(&self) -> bool {
-        self.neo_rest_b
+        self.neo_rests[0]
     }
-    /// The Neo Speaking sculpture that the theme picked. No name, or an unknown one, gives the Crown.
+    /// The Neo Rest designs that the theme picked, in turn order: true is Option B.
+    pub fn neo_rests(&self) -> &[bool] {
+        &self.neo_rests
+    }
+    /// The first Neo Speaking sculpture that the theme picked. No name, or an unknown one, gives the Crown.
+    #[cfg(test)]
     pub fn speaking(&self) -> crate::neo::voices::Voice {
-        self.speaking
+        self.voices[0]
+    }
+    /// The Neo Speaking sculptures that the theme picked, in turn order.
+    pub fn voices(&self) -> &[crate::neo::voices::Voice] {
+        &self.voices
     }
     /// Slack in the hold that Neo's grains have on their seats: 0 is rigid, 1 is the default.
     pub fn looseness(&self) -> f64 {
@@ -241,24 +316,22 @@ impl Pack {
             .round()
             .max(1.) as u64;
         let turn = (ticks / period) as usize;
+        let other = self.thinking[(turn / 2) % self.thinking.len()];
         if self.koi {
             // Every thinking turn starts with Dual Koi Current ("rook") and interleaves it
-            // between N3 Pagoda Lantern ("lattice") and N1 Paper Orb ("astrolabe") so two
-            // lanterns never transition directly into each other.
-            const KOI_THINK: [&str; 4] = ["rook", "lattice", "rook", "astrolabe"];
-            return KOI_THINK[turn % KOI_THINK.len()];
+            // between the lanterns, N3 Pagoda Lantern ("lattice") and N1 Paper Orb ("astrolabe")
+            // as shipped, so two lanterns never transition directly into each other.
+            return if turn % 2 == 0 { "rook" } else { other };
         }
         if self.neo {
-            // Neo rotates its three approved thinking forms: Octahedron ("rook"),
+            // Neo rotates its thinking forms: as shipped Octahedron ("rook"),
             // Synthesis ("lattice"), and Wave-Ring Rosette ("astrolabe").
-            const NEO_THINK: [&str; 3] = ["rook", "lattice", "astrolabe"];
-            return NEO_THINK[turn % NEO_THINK.len()];
+            return self.thinking[turn % self.thinking.len()];
         }
-        let cycle = crate::thinking::THINK;
         let key = if turn % 2 == 0 {
-            state["rook"].text().unwrap_or(cycle[0])
+            state["rook"].text().unwrap_or(crate::thinking::THINK[0])
         } else {
-            cycle[1 + (turn / 2) % (cycle.len() - 1)]
+            other
         };
         choice(self.entry("icons", key), turn).unwrap_or(key)
     }

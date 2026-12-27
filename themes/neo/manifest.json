@@ -42,6 +42,11 @@
     "waiting": "card",
     "error": "error"
   },
+  "choices": {
+    "rest": ["horizon-halo", "mobius-crescent"],
+    "speaking": ["crown", "halos", "struck-plate"],
+    "thinking": ["octahedron", "synthesis", "rosette"]
+  },
   "transition": {"kind": "flight", "seconds": 0.54},
   "look": {
     "rest_every": 1,

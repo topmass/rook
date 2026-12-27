@@ -988,7 +988,8 @@ def check_settings():
             assert run_cli("set", "neo_speaking", "Struck Plate").stdout.strip() == ("Saved neo_speaking = struck-plate. "
                                                                                  "Neo speaks with it now.")
             assert "Saved neo_speaking = halos." in run_cli("set", "neo_speaking", "halo").stdout
-            assert "neo_speaking must be crown, halos or struck-plate" in run_cli("set", "neo_speaking", "braid").stderr
+            assert "neo_speaking must be rotate, random, crown, halos or struck-plate" in run_cli(
+                "set", "neo_speaking", "braid").stderr
             assert [cmd for cmd, _ in asked] == ["overlay", "overlay"], asked
             run_cli("set", "neo_speaking", "previous")
             # Koi Pond's Speaking icon: both take turns by default, and a spoken name picks one or a random run.
@@ -999,6 +1000,41 @@ def check_settings():
             assert "Saved koi_speaking = random." in run_cli("set", "koi_speaking", "randomized").stdout
             assert "koi_speaking must be rotate, random" in run_cli("set", "koi_speaking", "lotus").stderr
             run_cli("set", "koi_speaking", "rotate")
+            # The icon picker: the shortcuts save into icons. An owner's older koi_speaking still holds until icons
+            # has its own entry, and default clears both. Only the overlay hears of a change.
+            file = json.loads(settings_path.read_text())
+            assert file["icons"] == {"neo": {"speaking": "struck-plate"}, "koi-pond": {"speaking": "rotate"}}, file
+            assert "koi_speaking" not in file and "neo_speaking" not in file
+            settings_path.write_text(json.dumps({**file, "icons": {"neo": file["icons"]["neo"]},
+                                                 "koi_speaking": "floating-ink"}))
+            assert "koi_speaking: floating-ink (settings file)" in run_cli("get", "koi_speaking").stdout
+            got = run_cli("get", "icons").stdout
+            assert "icons: koi-pond speaking floating-ink; neo speaking struck-plate (settings file)" in got, got
+            listed = run_cli("icons").stdout
+            assert "koi-pond speaking: floating-ink. Choices: default, rotate, random, floating-ink, breath-pearls." in listed
+            assert "neo rest: default. Choices: default, rotate, random, horizon-halo, mobius-crescent." in listed
+            assert "devs thinking: default. Choices: default, rotate, random, lattice, astrolabe, spinner." in listed
+            asked[:] = []
+            assert run_cli("icon", "koi", "thinking", "Paper Orb").stdout.strip() == (
+                "Saved icons: koi-pond thinking = paper-orb. Koi Pond shows it now.")
+            assert "Saved icons: neo rest = mobius-crescent." in run_cli("icon", "neo", "rest", "mobius").stdout
+            assert "koi-pond speaking takes default, rotate" in run_cli("icon", "koi-pond", "speaking", "lotus").stderr
+            assert "devs has no send icons" in run_cli("icon", "devs", "send", "rotate").stderr
+            assert "Koi Pond speaking is back to the theme as shipped." in run_cli(
+                "icon", "koi-pond", "speaking", "default").stdout
+            assert [cmd for cmd, _ in asked] == ["overlay"] * 3, asked
+            file = json.loads(settings_path.read_text())
+            assert "koi_speaking" not in file and file["icons"] == {
+                "neo": {"speaking": "struck-plate", "rest": "mobius-crescent"}, "koi-pond": {"thinking": "paper-orb"}}
+            assert "koi_speaking: rotate (default)" in run_cli("get", "koi_speaking").stdout
+            assert settings.valid({"icons": {"neo": {"rest": " Rotate ", "thinking": "lotus", "send": "random"},
+                                                   "gone": {"x": "rotate"}}}) == {
+                "icons": {"neo": {"rest": "rotate"}}}
+            assert settings.invalid_keys({"icons": {"neo": {"thinking": "lotus"}}}) == ["icons"]
+            for theme in ("neo", "koi-pond"):
+                run_cli("icon", theme, "rest" if theme == "neo" else "thinking", "default")
+            run_cli("icon", "neo", "speaking", "default")
+            assert "icons: every theme as shipped (default)" in run_cli("get", "icons").stdout
             refuse.append("overlay")
             assert "The running Rook did not take it (bad)" in run_cli("set", "flights_view", "previous").stdout
             old_dr = run_cli("set", "debug_replay", "off")
