@@ -680,18 +680,18 @@ mod tests {
         let pack = Pack::new(Json::parse(manifest_bytes).unwrap()).expect("valid neo manifest");
         assert!(pack.is_neo());
         assert!(!pack.is_koi());
-        assert!(!pack.neo_rest_b(), "Option A must be default rest");
+        assert!(pack.neo_rest_b(), "Option B is the default rest");
         assert_eq!(pack.hero_grains(), COUNT);
 
         // Verify thinking rotation cycles through exactly 3 forms (no Exploration).
         let forms: Vec<&str> = (0..6).map(|i| pack.thinking(i * 360)).collect();
         assert_eq!(forms, vec!["rook", "lattice", "astrolabe", "rook", "lattice", "astrolabe"]);
 
-        // Verify standby Option B rest switches cleanly when manifest sets rest_variant = "b".
+        // Verify standby Option A rest switches cleanly when manifest sets rest_variant = "a".
         let alt_json = String::from_utf8_lossy(manifest_bytes)
-            .replace("\"rest_variant\": \"a\"", "\"rest_variant\": \"b\"");
+            .replace("\"rest_variant\": \"b\"", "\"rest_variant\": \"a\"");
         let alt_pack = Pack::new(Json::parse(alt_json.as_bytes()).unwrap()).unwrap();
-        assert!(alt_pack.neo_rest_b());
+        assert!(!alt_pack.neo_rest_b());
     }
 
     #[test]
