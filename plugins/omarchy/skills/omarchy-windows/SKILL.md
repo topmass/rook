@@ -27,6 +27,12 @@ When Realtime Rook is active, the same capabilities are available as local tools
 - Password manager windows (`1Password`, `Bitwarden`, `KeePassXC`, keyrings) are blocked from screenshot capture automatically.
 - Keep `omarchy-makase` for settings, themes, fonts, keybindings, and autostart, and keep `omarchy-windows` for live windows and captures.
 
+## Launch and Tiling Rules
+
+- `omarchy-launch --app` takes one app name with no arguments or flags. It runs `omarchy-launch-or-focus`, so it focuses an open window of that app instead of opening a second one. Use `--url` for a web page and `--tui` for a terminal app.
+- Start any other GUI app, such as a desktop entry or a Wine game, with `systemd-run --user --slice=app-graphical.slice --collect --no-block -- <command>`, for example `systemd-run --user --slice=app-graphical.slice --collect --no-block -- gtk-launch battlenet`. Never run bare `gtk-launch` or the app itself. It then runs inside Rook's own service, and a Rook restart or deploy closes it, even a game in the middle of a session.
+- To put two windows side by side, run `relay.py omarchy-window arrange "A | B"` once. A and B are window addresses, classes or titles. Add weights for other widths, such as `"A:65 | B:35"`.
+
 ## On-Demand Reference
 
 Read `references/workflows.md` for exact CLI flags, `batch` JSON schemas, `arrange` DSL examples, and `omarchy-shot` options.

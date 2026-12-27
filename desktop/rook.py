@@ -6593,15 +6593,16 @@ class Companion:
                 # its written part. The owner's own request that spoke between tools and then closed on PASS, or on
                 # nothing: what it spoke is the answer. A go-dark turn closes on nothing by design, and stays so.
                 if self.latest_turn in completed and not message.get("is_error"):
+                    rest = strip_pass_lead(answer) if answer else ""  # A PASS lead keeps its written part.
+                    rest = "" if passed(spoken_lead(unmarked(rest))) else rest
                     if self.turn_reply:
                         if spoken_lead(unmarked(answer)) != spoken_lead(unmarked(self.turn_reply)):
-                            answer = self.turn_reply + (
-                                "\n\n" + answer if answer and not passed(spoken_lead(unmarked(answer))) else "")
+                            answer = self.turn_reply + ("\n\n" + rest if rest else "")
                         elif "\n\n" not in answer.strip():
                             answer = self.turn_reply
                     elif (self.matt_turn and self.turn_spoken[self.spoken_from:]
                           and (passed(spoken_lead(answer)) if answer else not self.dark_muted())):
-                        answer = self.turn_spoken[-1]
+                        answer = self.turn_spoken[-1] + ("\n\n" + rest if rest else "")
                 # The diagram and slide marks leave the spoken text too, so it matches what the stream spoke.
                 whole = answer  # With its marks, for the slides of an answer that came whole.
                 diagram, marked, answer = DIAGRAM_MARK.search(answer), undiagrammed(answer), unmarked(answer)
@@ -8880,8 +8881,11 @@ class Companion:
             self.phone.queue_speech(self.latest_turn, [part for _, part in voice_parts(spoken[len(prefix):])])
 
     def strip_pass(self, text):
-        """Drop a leading PASS paragraph on the owner's own turns, never on unprompted turns."""
-        return strip_pass_lead(text) if self.turn_source in ("spoken", "typed") else text
+        """Drop a leading PASS paragraph on the owner's own turns, never on unprompted turns. Once this turn spoke and
+        then ran a tool, a PASS lead stays: the text after it is written only, as the check-in was the spoken part."""
+        if self.turn_source not in ("spoken", "typed") or (self.turn_tools and self.turn_spoken[self.spoken_from:]):
+            return text
+        return strip_pass_lead(text)
 
     def speak_stream(self, answer):
         """Speak the first paragraph of the current text block, at most once per block. A paragraph

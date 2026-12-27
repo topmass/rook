@@ -7513,6 +7513,50 @@ def check_speech():
             ], (tool_content, is_err, sent)
             assert c.last_reply == {"spoken": apology, "details": apology}, c.last_reply
 
+        # 4h. After a spoken check-in and a tool, a PASS lead keeps the rest written only, and its details are kept.
+        # Text with no PASS lead, such as a failure, is still spoken. A whole reply before the tool keeps its details.
+        cart_call = {"name": "mcp__amazonca__view_cart", "input": {}}
+        for after, said, details in (
+            (("PASS\n\n", "**Opened in your browser:** preview.html"), [],
+             "Opening it now.\n\n**Opened in your browser:** preview.html"),
+            (("The browser would not open.",), ["The browser would not open."], "The browser would not open."),
+        ):
+            c, sent, _, _, _, _, _ = make_companion()
+            await c.submit("Open the preview in my browser.", source="spoken")
+
+            async def check_in_then_tool(_):
+                for event in blocks(("Opening it now.",), cart_call):
+                    yield event
+                yield {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "d1",
+                       "content": "ok", "is_error": False}]}}
+                for event in blocks(after):
+                    yield event
+                yield {"type": "result", "user_message_uuids": sorted(c.pending_turns), "result": "".join(after),
+                       "terminal_reason": "completed"}
+
+            c.harness.read = check_in_then_tool
+            await c.read_stream()
+            assert [m["text"] for _, m in sent] == ["Opening it now.", *said], (after, sent)
+            assert c.last_reply["details"] == details, (after, c.last_reply)
+
+        c, sent, _, _, _, _, _ = make_companion()
+        await c.submit("Have Tech fix the planet glow.", source="spoken")
+
+        async def handoff_then_pass(_):
+            for event in blocks(handoff_reply, send_call):
+                yield event
+            yield {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "d1",
+                   "content": '{"messageId": "m-1", "delivery": "steered"}', "is_error": False}]}}
+            for event in blocks(("PASS\n\n", "Delivery: steered on server.")):
+                yield event
+            yield {"type": "result", "user_message_uuids": sorted(c.pending_turns),
+                   "result": "PASS\n\nDelivery: steered on server.", "terminal_reason": "completed"}
+
+        c.harness.read = handoff_then_pass
+        await c.read_stream()
+        assert [m["text"] for _, m in sent] == ["Sending that to Tech.", "It will tighten the planet glow."], sent
+        assert c.last_reply["details"] == handoff_whole + "\n\nDelivery: steered on server.", c.last_reply
+
         # 4g. Quiet background job: an ultra-short two-part ack before the very first tool call (Read/list/send) locks
         # speech across every intermediate and post-send text block and mutes live thoughts, while a T3 lookup failure
         # unlocks speech for outages and automatically re-locks if Rook recovers quietly and sends.
