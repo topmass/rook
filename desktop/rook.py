@@ -978,6 +978,20 @@ BASH_WRAPPERS = {"sudo": ("-u", "-g"), "env": ("-u", "-C"), "time": ("-f", "-o")
                  "timeout": ("-k", "-s", "--kill-after", "--signal"), "capped": ()}
 READ_TOOLS = ("Read", "NotebookRead")
 FILE_TOOLS = (*READ_TOOLS, "Edit", "MultiEdit", "Write", "NotebookEdit")
+# The overlay labels these tool names as grocery shopping, which is right only for the grocery server. Another MCP
+# server's tool of the same name, such as an online store's, shows the plain "shopping" activity instead.
+GROCERY_SERVER = "pcexpress"
+GROCERY_TOOLS = ("search_products", "add_to_cart", "view_cart", "remove_from_cart", "search_past_orders",
+                 "get_product_details")
+
+
+def overlay_activity(name):
+    """The overlay activity for a tool: its name after the MCP prefix, or "shopping" for a grocery-named tool of
+    another server."""
+    parts = name.split("__")
+    if len(parts) > 2 and parts[0] == "mcp" and parts[1] != GROCERY_SERVER and parts[-1] in GROCERY_TOOLS:
+        return "shopping"
+    return parts[-1]
 
 
 def file_activity(tool_name, path):
@@ -6819,7 +6833,7 @@ class Companion:
                         # A Bash call waits for its command, a read for its path, and a pending request for its
                         # action, in the assistant message, to choose its form. An edit shows at once, since its text
                         # can take long to arrive.
-                        tool_short = block.get("name", "").split("__")[-1] if block.get("type") == "tool_use" else ""
+                        tool_short = overlay_activity(block.get("name", "")) if block.get("type") == "tool_use" else ""
                         if (block.get("type") == "tool_use"
                                 and block.get("name") not in ("ToolSearch", "Bash", "mcp__t3__t3_pending_request", *READ_TOOLS)
                                 and not (tool_short in ("draft_slide", "show_slide") and self.voice_texts)
@@ -8475,7 +8489,7 @@ class Companion:
 
         async def show(call):
             name, args = call["name"], call["input"]
-            activity = name.split("__")[-1]
+            activity = overlay_activity(name)
             if name == "Bash":
                 activity = bash_activity(args.get("command"), args.get("run_in_background") is True)
             elif name == "mcp__t3__t3_pending_request" and args.get("action") != "respond":

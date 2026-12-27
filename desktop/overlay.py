@@ -477,6 +477,7 @@ ACTIVITY_FORMS = {"find_npc": "figure2_a", "find_quest": "exclaim2_a", "find_ite
 # a WoW waypoint keeps today's prism.
 ACTIVITY_FORMS.update(dict.fromkeys(pack_player.FIND_ACTIVITIES, "prism2"), waypoint="prism")
 # The grocery tools, by the names their server gives them, and the render tools that put a slide on the desk.
+# "shopping" is another store's tool of the same name (rook.overlay_activity): the same form, a plain label.
 SHOPPING_ACTIVITIES = ("shopping", "search_products", "add_to_cart", "view_cart", "remove_from_cart",
                        "search_past_orders", "get_product_details")
 PRESENT_ACTIVITIES = ("present", "draft_slide", "show_slide")
@@ -522,6 +523,7 @@ ACTIVITY_LABELS.update(find="SEARCHING FILES", waypoint="SETTING A WAYPOINT", re
                        t3_mcp_servers_read="LOOKING AT THREADS",
                        **dict.fromkeys(PRESENT_ACTIVITIES, "SHOWING ON DESK"),
                        **dict.fromkeys(SHOPPING_ACTIVITIES, "SHOPPING GROCERIES"))
+ACTIVITY_LABELS["shopping"] = "SHOPPING"  # Another store's tool (rook.overlay_activity), not the grocery server.
 RETRY_LABEL = "RETRYING (503)"
 # Each sculpted choreography and the engine capability that draws it. An engine without it shows Devs.
 SCULPTED = {"koi_pond": "koi_pond_v1", "neo": "neo_v1"}
@@ -23387,7 +23389,7 @@ def _check_render():
                         "work": "UPDATING WORK LIST", "settings": "ADJUSTING SETTINGS", "dark": "QUIET MODE",
                         "clipboard": "USING CLIPBOARD", "t3_mcp_servers_read": "LOOKING AT THREADS",
                         "show_slide": "SHOWING ON DESK", "add_to_cart": "SHOPPING GROCERIES",
-                        "timer": "SETTING A TIMER"}.items():
+                        "shopping": "SHOPPING", "timer": "SETTING A TIMER"}.items():
         daily, t = _simulate(_thinking_on(tool), 1.5, lift=0)
         names = ACTIVITY_FORMS[tool] if ACTIVITY_FORMS[tool].__class__ is tuple else (ACTIVITY_FORMS[tool],)
         assert daily.form in names and daily.label_text(t) == words, (tool, daily.form, daily.label_text(t))
