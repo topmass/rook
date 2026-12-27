@@ -9,7 +9,7 @@ allowed-tools: Bash(/usr/bin/python ${CLAUDE_SKILL_DIR}/../../desktop/relay.py s
 The relay script is `${CLAUDE_SKILL_DIR}/../../desktop/relay.py`. Run it with `/usr/bin/python`.
 
 - `relay.py show /full/path/file.png --title "A few words"` shows a picture or animated GIF/WebP in Rook's media viewer.
-- `relay.py show /full/path/file.mp4 --title "A few words"` opens a video in the system default media player. On Omarchy/Hyprland it floats centered at an appropriate size on the focused monitor, and playback stays open at the end so ⟦owner⟧ can scrub or replay it. During a turn, Rook holds the player launch until your short spoken intro finishes so you never talk over the video.
+- `relay.py show /full/path/file.mp4 --title "A few words"` opens a video in the system default media player. On Omarchy/Hyprland it opens tiled on the focused monitor, never floating over a game, while videos ⟦owner⟧ opens keep their own float rule, and playback stays open at the end so ⟦owner⟧ can scrub or replay it. During a turn, Rook holds the player launch until your short spoken intro finishes so you never talk over the video.
 - `relay.py show /full/path/file.mp4 --title "A few words" --machine <machine>` copies a file from another machine into Rook's temporary media folder first. Picture copies are removed when the viewer closes, and video copies stay available while the external media player uses them.
 - `relay.py show --close` closes Rook's picture viewer.
 
