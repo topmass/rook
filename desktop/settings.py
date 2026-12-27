@@ -343,7 +343,7 @@ CLOUD_VOICE_URL = os.environ.get("OPENAI_BASE_URL", "").strip().rstrip("/") or D
 RECOGNISER_MODELS = {"en": "parakeet-unified-en-0.6b-int8", "multi": "parakeet-tdt-0.6b-v3-int8"}
 MEDIUM_VOICES = ("sound-engineer", "late-night-architect", "pocket-watch",
                  "concert-hall", "front-page", "copper-kettle", "paper-lantern", "caramel",
-                 "lone-star", "soft-synth", "coffee-desk")  # The first is the default. The server's /health lists its own.
+                 "lone-star", "soft-synth", "coffee-desk", "sunday-drive")  # The first is the default. The server's /health lists its own.
 # Each medium voice's name and a few words on how it sounds. Each turn names the voice in use with these words.
 MEDIUM_VOICE_LOOKS = {"late-night-architect": "Late Night Architect - a midnight desk friend a step ahead",
                       "pocket-watch": "Pocket Watch - a kind old professor with all the time in the world",
@@ -355,6 +355,7 @@ MEDIUM_VOICE_LOOKS = {"late-night-architect": "Late Night Architect - a midnight
                       "lone-star": "Lone Star - a dry, laconic rancher",
                       "soft-synth": "Soft Synth - warm, with the odd systems-check aside",
                       "coffee-desk": "Coffee Desk - an easy, friendly smile across the desk",
+                      "sunday-drive": "Sunday Drive - relaxed and conversational, a little lighter",
                       "sound-engineer": "Sound Engineer - smooth and close to the mic"}
 # An old medium voice name, and the name the voice goes by now. A saved old name reads as the new one. A retired
 # voice reads as the new voice closest to it.

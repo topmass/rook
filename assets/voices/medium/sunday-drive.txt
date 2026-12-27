@@ -1,0 +1,1 @@
+Yeah, that one's pretty easy actually. The app was holding on to an old setting, so it kept asking you to sign in again every time you opened it. I cleared that out, and it's been behaving itself since this morning. Give it a try when you get a minute, and tell me if it acts up.
