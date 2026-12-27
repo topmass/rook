@@ -413,8 +413,58 @@ def _needs_show_check(thread):
     return False
 
 
-def _fetch_machine_threads(machine, machines_table, custom_machines, projects, run_cmd, deadline, show_timeout):
-    """List threads across one machine's projects in parallel, then check active threads with thread show."""
+def _api_open_threads(machine, projects, deadline):
+    """Each configured project's open top-level threads from T3's own API, as (title, path, rows, error) like
+    _fetch_machine_threads' list_one, or None when the API cannot answer, so the t3 CLI lists them instead.
+    One t3_thread_list call per machine, filtered to unsettled threads with no subagents, answers in about a second.
+    t3 thread list has no such filter and reads every settled thread, which takes a large project past the budget."""
+    import models
+    import t3_bridge
+    try:
+        cred = t3_bridge.load_mcp_credential()
+        if not cred or not cred.get("url"):
+            return None
+        bridge = t3_bridge.T3McpBridge(cred["url"], cred["token"], timeout=max(1.0, min(5.0, deadline - time.monotonic())))
+        env = None
+        if machine != watch.local_machine():
+            link = watch.linked_environments(bridge, models.load()["machines"]).get(machine)
+            if not link or link["status"] != "reachable":
+                return None
+            env = link["environmentId"]
+        listed = bridge.list_projects(environment_id=env).get("projects")
+        if not isinstance(listed, list):
+            return None
+        roots = {p["id"]: p["workspaceRoot"].rstrip("/") for p in listed if isinstance(p, dict) and p.get("id")
+                 and isinstance(p.get("workspaceRoot"), str) and not p.get("deletedAt")}
+        rows, cursor = [], None
+        while True:
+            page = bridge.list_threads(all_projects=True, settled=False, include_subagents=False, limit=100,
+                                       cursor=cursor, environment_id=env)
+            threads = page.get("threads")
+            if not isinstance(threads, list):
+                return None
+            rows += threads
+            cursor, last = page.get("nextCursor"), cursor
+            if not threads or cursor is None or cursor == last:
+                break
+            if time.monotonic() > deadline:
+                return None
+    except (OSError, ValueError, KeyError, TypeError):  # Signed out, unreachable, or an older T3: the CLI still works.
+        return None
+    result = []
+    for title, path in projects:
+        # A configured path names the T3 project whose folder holds it, as t3 thread list --project does.
+        pid = max((pid for pid, root in roots.items() if path.rstrip("/") == root or path.startswith(root + "/")),
+                  key=lambda pid: len(roots[pid]), default=None)
+        result.append((title, path, [r for r in rows if isinstance(r, dict) and r.get("projectId") == pid], None)
+                      if pid else (title, path, None, "not a T3 project"))
+    return result
+
+
+def _fetch_machine_threads(machine, machines_table, custom_machines, projects, run_cmd, deadline, show_timeout,
+                           use_api=False):
+    """List threads across one machine's projects, from T3's API when use_api and it answers, else with the t3 CLI
+    in parallel. Then check active threads with thread show."""
     if not projects:
         return [], None, False
     is_remote = bool(machines_table[machine].get("run"))
@@ -448,10 +498,11 @@ def _fetch_machine_threads(machine, machines_table, custom_machines, projects, r
             return project_title, project_path, None, "unexpected json"
         return project_title, project_path, rows, None
 
+    from_api = _api_open_threads(machine, projects, deadline) if use_api else None
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = [pool.submit(list_one, title, path) for title, path in projects]
-        for fut in as_completed(futures):
-            project_title, project_path, rows, error = fut.result()
+        futures = [] if from_api is not None else [pool.submit(list_one, title, path) for title, path in projects]
+        listing = from_api if from_api is not None else (fut.result() for fut in as_completed(futures))
+        for project_title, project_path, rows, error in listing:
             if error is not None:
                 failed_projects += 1
                 continue
@@ -568,6 +619,7 @@ def _gather_core(
 ):
     """Gather open PRs, T3 threads, and waiting work entries in parallel. Return (public_data, meta)."""
     now = time.time() if now is None else float(now)
+    use_api = machines is None and run_cmd is None  # A live gather. The checks' stand-ins keep the CLI path.
     run_cmd = _run_cmd if run_cmd is None else run_cmd
     machines_table = watch.machines() if machines is None else machines
     by_machine = projects_by_machine(projects_path)
@@ -587,8 +639,8 @@ def _gather_core(
         work_fut = pool.submit(_fetch_work, work_path, now)
         machine_futs = {
             m: pool.submit(
-                _fetch_machine_threads, m, machines_table, machines, by_machine[m], run_cmd, deadline, per_show_timeout
-            )
+                _fetch_machine_threads, m, machines_table, machines, by_machine[m], run_cmd, deadline, per_show_timeout,
+                use_api)
             for m in active_machines
         }
 
@@ -1037,6 +1089,31 @@ def check():
     assert _classify_kind("approval_request") == "permission"
     assert request_kind({"pendingRequestKind": "task"}) == UNKNOWN_KIND
     assert request_kind({"pendingRequestCount": 1}) == UNKNOWN_KIND
+
+    # A live gather lists open top-level threads from T3's API, one call per machine, each under its project's folder.
+    import models
+    import t3_bridge
+    from unittest.mock import patch
+    pages = [{"threads": [{"threadId": "t1", "projectId": "p-rook"}, {"threadId": "t2", "projectId": "p-code"}],
+              "nextCursor": 2}, {"threads": [{"threadId": "t3", "projectId": "p-rook"}], "nextCursor": None}]
+    bridge = type("Bridge", (), {})()
+    bridge.list_projects = lambda environment_id=None: {"projects": [
+        {"id": "p-code", "workspaceRoot": "/home/bob/Code"}, {"id": "p-rook", "workspaceRoot": "/home/bob/Code/rook/"}]}
+    calls = []
+    bridge.list_threads = lambda **kw: calls.append(kw) or pages[len(calls) - 1]
+    link = {"nimbus-pc": {"environmentId": "env-nimbus", "status": "reachable"}}
+    with patch.object(t3_bridge, "load_mcp_credential", return_value={"url": "http://t3/mcp", "token": "x"}), \
+            patch.object(t3_bridge, "T3McpBridge", return_value=bridge), patch.object(models, "load", return_value={"machines": {}}), \
+            patch.object(watch, "local_machine", return_value="oak"), patch.object(watch, "linked_environments", return_value=link):
+        got = _api_open_threads("nimbus-pc", [("rook", "/home/bob/Code/rook/desktop"), ("lab", "/srv/lab")], time.monotonic() + 5)
+        assert [(t, [r["threadId"] for r in rows or ()], e) for t, _, rows, e in got] == [
+            ("rook", ["t1", "t3"], None), ("lab", [], "not a T3 project")], got
+        assert all(c["settled"] is c["include_subagents"] is False and c["environment_id"] == "env-nimbus" and c["all_projects"] for c in calls)
+        assert [c["cursor"] for c in calls] == [None, 2]
+        bridge.list_threads = lambda **kw: (_ for _ in ()).throw(t3_bridge.McpHttpError("down"))
+        assert _api_open_threads("nimbus-pc", [("rook", "/home/bob/Code/rook")], time.monotonic() + 5) is None
+        link["nimbus-pc"]["status"] = "offline"
+        assert _api_open_threads("nimbus-pc", [("rook", "/home/bob/Code/rook")], time.monotonic() + 5) is None
 
     with tempfile.TemporaryDirectory() as folder:
         scratch = Path(folder)
