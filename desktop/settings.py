@@ -291,6 +291,9 @@ PLANET_COLORS = "off"
 # The Neo theme's Speaking design. The overlay hands it to the engine as the manifest's speaking_form.
 NEO_SPEAKING_FORMS = ("crown", "halos", "struck-plate")
 NEO_SPEAKING = "crown"
+# Koi Pond's Speaking icon: one of its two, both taking turns as the theme ships, or a random one each time.
+KOI_SPEAKING_CHOICES = ("rotate", "random", "floating-ink", "breath-pearls")
+KOI_SPEAKING = "rotate"
 # Opt-in live thought and between-tool narration: off by default.
 # beats: prompt allows brief plain-English beats between later tool calls.
 # thoughts: narrates cleaned English agent_thought_chunk updates in real time.
@@ -351,7 +354,7 @@ MACHINES_CONFIG = desk.LazyPath(lambda: CONFIG.with_name("machines.json"))
 DEFAULT_THEME_PACK = "devs"
 THEMES_DIR = Path(__file__).resolve().parent.parent / "themes"
 SETTINGS = ("voice", "voice_engine", "voice_medium", "font", "light_dust", "theme", "stage", "companion_screen", "companion_home", "listen_after", "smart_turn",
-            "thread_milestones", "talk_sound", "talk_start_sound", "talk_end_sound", "debug_replay", "flights_view", "flight_titles", "roam_busy_mode", "planet_colors", "neo_speaking", "update_check", "nightly_reflection", "memory", "speak_thoughts",
+            "thread_milestones", "talk_sound", "talk_start_sound", "talk_end_sound", "debug_replay", "flights_view", "flight_titles", "roam_busy_mode", "planet_colors", "neo_speaking", "koi_speaking", "update_check", "nightly_reflection", "memory", "speak_thoughts",
             "call_hold", "voice_muted", "pair_on_loopback", "tool_checkins", *LIFECYCLE_SETTINGS, "recording_minutes", "context_trigger_tokens", *RANGES, *AGENT_SETTINGS, AGENT_FALLBACKS,
             "owner_name", "owner_pronouns", "talk_keys", "side_chat", "side_keys", "orchestrator", "projects_folder", "screenshots", "assistant_name",
             "recogniser_model", "presence_mode", "quick_key", "media_key",
@@ -500,6 +503,8 @@ def valid(data):
         elif key == "planet_colors" and isinstance(value, str) and value.strip().lower() in PLANET_COLORS_MODES:
             found[key] = value.strip().lower()
         elif key == "neo_speaking" and isinstance(value, str) and value.strip().lower() in NEO_SPEAKING_FORMS:
+            found[key] = value.strip().lower()
+        elif key == "koi_speaking" and isinstance(value, str) and value.strip().lower() in KOI_SPEAKING_CHOICES:
             found[key] = value.strip().lower()
         elif key == "update_check" and isinstance(value, str) and value.strip().lower() in ("on", "off"):
             found[key] = value.strip().lower()
@@ -1052,6 +1057,13 @@ def neo_speaking_in_force(saved):
     if saved.get("neo_speaking") in NEO_SPEAKING_FORMS:
         return saved["neo_speaking"], "settings file"
     return NEO_SPEAKING, "default"
+
+
+def koi_speaking_in_force(saved):
+    """Return the saved Koi Pond Speaking choice and its source. The default is rotate."""
+    if saved.get("koi_speaking") in KOI_SPEAKING_CHOICES:
+        return saved["koi_speaking"], "settings file"
+    return KOI_SPEAKING, "default"
 
 
 def thread_milestones_in_force(saved):

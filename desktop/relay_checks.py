@@ -991,6 +991,14 @@ def check_settings():
             assert "neo_speaking must be crown, halos or struck-plate" in run_cli("set", "neo_speaking", "braid").stderr
             assert [cmd for cmd, _ in asked] == ["overlay", "overlay"], asked
             run_cli("set", "neo_speaking", "previous")
+            # Koi Pond's Speaking icon: both take turns by default, and a spoken name picks one or a random run.
+            assert "koi_speaking: rotate (default)" in run_cli("get", "koi_speaking").stdout
+            assert run_cli("set", "koi_speaking", "Floating Ink").stdout.strip() == ("Saved koi_speaking = floating-ink. "
+                                                                                 "Koi Pond speaks with it now.")
+            assert "Saved koi_speaking = breath-pearls." in run_cli("set", "koi_speaking", "bubbles").stdout
+            assert "Saved koi_speaking = random." in run_cli("set", "koi_speaking", "randomized").stdout
+            assert "koi_speaking must be rotate, random" in run_cli("set", "koi_speaking", "lotus").stderr
+            run_cli("set", "koi_speaking", "rotate")
             refuse.append("overlay")
             assert "The running Rook did not take it (bad)" in run_cli("set", "flights_view", "previous").stdout
             old_dr = run_cli("set", "debug_replay", "off")

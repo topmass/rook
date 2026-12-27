@@ -753,6 +753,7 @@ def settings_command(argv):
         values["headset_device"] = dict(zip(("value", "source"), settings.headset_device_in_force(saved_file)))
         values["planet_colors"] = dict(zip(("value", "source"), settings.planet_colors_in_force(saved_file)))
         values["neo_speaking"] = dict(zip(("value", "source"), settings.neo_speaking_in_force(saved_file)))
+        values["koi_speaking"] = dict(zip(("value", "source"), settings.koi_speaking_in_force(saved_file)))
         values["nightly_reflection"] = dict(zip(("value", "source"), settings.nightly_reflection_in_force(saved_file)))
         values["memory"] = dict(zip(("value", "source"), settings.memory_in_force(saved_file)))
         # Rook reads side_chat at each side question. The side keys are those the running Rook armed, else the file's.
@@ -1221,16 +1222,20 @@ def settings_command(argv):
         else:
             utter(f"Saved {key} = off. The threads in flight are Rook's gold.")
         return
-    if key == "neo_speaking":  # Only the overlay draws it: no voice reload.
-        value = fold(value).replace(" ", "-")
-        value = {"halo": "halos", "plate": "struck-plate", "struck": "struck-plate"}.get(value, value)
-        old = settings.neo_speaking_in_force(saved)[0]
+    if key in ("neo_speaking", "koi_speaking"):  # Only the overlay draws them: no voice reload.
+        value = fold(value).replace(" ", "-").replace("_", "-")
+        value = {"halo": "halos", "plate": "struck-plate", "struck": "struck-plate", "ink": "floating-ink",
+                 "bubbles": "breath-pearls", "pearls": "breath-pearls", "rotating": "rotate", "alternate": "rotate",
+                 "randomized": "random", "shuffle": "random"}.get(value, value)
+        old = (settings.neo_speaking_in_force if key == "neo_speaking" else settings.koi_speaking_in_force)(saved)[0]
         if value == "previous":
             if key not in previous:
                 leave(f"There is no previous {key} to go back to.")
             value = previous[key]
-        if value not in settings.NEO_SPEAKING_FORMS:
+        if key == "neo_speaking" and value not in settings.NEO_SPEAKING_FORMS:
             leave(f"{key} must be crown, halos or struck-plate. {value} is not one of them.")
+        if key == "koi_speaking" and value not in settings.KOI_SPEAKING_CHOICES:
+            leave(f"{key} must be rotate, random, floating-ink or breath-pearls. {value} is not one of them.")
         save_checked({**saved, key: value}, {**previous, key: old}, updated={key})
         answer = ask_rook("overlay")
         if answer is None:
@@ -1239,7 +1244,7 @@ def settings_command(argv):
             utter(f"Saved {key} = {value}. The running Rook did not take it ({answer.get('error')}), so it takes effect "
                   "at Rook's next start.")
         else:
-            utter(f"Saved {key} = {value}. Neo speaks with it now.")
+            utter(f"Saved {key} = {value}. {'Neo' if key == 'neo_speaking' else 'Koi Pond'} speaks with it now.")
         return
     if key == "update_check":  # The daily check reads the file at each look, so nothing is applied now.
         value = value.strip().lower()

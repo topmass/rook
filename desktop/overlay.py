@@ -5764,6 +5764,7 @@ class Scene:
         self.flights_view = "hover"  # The flights_view setting, as Rook last sent it.
         self.flight_titles = "always"  # The flight_titles setting (hover or always), as Rook last sent it.
         self.neo_speaking = None  # The neo_speaking setting, as Rook last sent it. None keeps the manifest's own.
+        self.koi_speaking = None  # The koi_speaking setting, as Rook last sent it. None or rotate keeps the manifest's.
         self.flights = None  # The live threads around the loop (FlightsState), once a list comes and the view is on.
         self.flights_faulted = False  # A fault turned flights off for this run of the overlay (see flights_fault).
         self.flights_staged = False  # On the companion stage: set by the window.
@@ -6614,6 +6615,8 @@ class Scene:
             familiars.PLANET_HUES = msg["planet_colors"]
         if isinstance(msg.get("neo_speaking"), str):  # The native engine's select sends it with Neo's manifest.
             self.neo_speaking = msg["neo_speaking"]
+        if isinstance(msg.get("koi_speaking"), str):  # The same, for Koi Pond's Speaking icons.
+            self.koi_speaking = msg["koi_speaking"]
         if msg.get("flights_view") in FLIGHT_VIEWS:
             self.flights_view = msg["flights_view"]
             if self.flights_view == "off":
@@ -11521,7 +11524,7 @@ class _ParticleEngine:
             self.hit_thread.restype = size
             self.hit_buf = ctypes.create_string_buffer(800)
         self.pixels = self.last = self.pack = self.roster_key = None
-        self.neo_base, self.neo_pack = None, {}
+        self.choice_base, self.choice_key, self.choice_pack = None, None, None
         self.layout_buf, self.length = ctypes.create_string_buffer(32768), size()
         self.layout, self.sent, self.events, self.ids = {}, {}, set(), []
         self.aliases = {}
@@ -11646,10 +11649,24 @@ class _ParticleEngine:
                     self.unsupported.add(need)
                     print(f"Rook native engine lacks {need!r} for theme {scene.pack_name!r}; Using Devs.", file=sys.stderr)
                 pack = None
-        if choreo == "neo" and scene.neo_speaking and pack.get("speaking_form") != scene.neo_speaking:
-            if self.neo_base is not pack or self.neo_pack.get("speaking_form") != scene.neo_speaking:
-                self.neo_base, self.neo_pack = pack, {**pack, "speaking_form": scene.neo_speaking}
-            pack = self.neo_pack  # The same dict each frame, so the check below stays cheap until the choice changes.
+        states = pack.get("states") if isinstance(pack, dict) and choreo == "koi_pond" else None
+        speaking = states.get("speaking") if isinstance(states, dict) else None
+        if pack and choreo == "neo" and scene.neo_speaking and pack.get("speaking_form") != scene.neo_speaking:
+            key = ("neo", scene.neo_speaking)
+        elif isinstance(speaking, dict) and scene.koi_speaking in ("random", "floating-ink", "breath-pearls"):
+            key = ("koi", scene.koi_speaking)
+        else:
+            key = None
+        if key:  # The owner's Speaking choice, made into the theme's manifest once per choice.
+            if self.choice_base is not pack or self.choice_key != key:
+                if key[0] == "neo":
+                    chosen = {**pack, "speaking_form": key[1]}
+                else:  # The engine takes one icon, or a list it takes turns through: random is a long random list.
+                    motifs = speaking.get("motif") if isinstance(speaking.get("motif"), list) else ["floating_ink"]
+                    motif = random.choices(motifs, k=512) if key[1] == "random" else key[1].replace("-", "_")
+                    chosen = {**pack, "states": {**pack["states"], "speaking": {**speaking, "motif": motif}}}
+                self.choice_base, self.choice_key, self.choice_pack = pack, key, chosen
+            pack = self.choice_pack  # The same dict each frame, so the check below stays cheap until the choice changes.
         if self.pack is not pack and self.pack != pack:
             manifest = {"kind": "points", **{k: v for k, v in pack.items() if not k.startswith("_")}} if pack else None
             self.change("manifest", manifest=manifest)
@@ -23000,6 +23017,21 @@ def _check_points_pack():
     engine.select(scene)
     assert engine.sent["manifest"][1]["manifest"]["speaking_form"] == "struck-plate"
     scene.pack, scene.neo_speaking = pack, None
+    both = ["floating_ink", "breath_pearls"]  # The koi_speaking setting: one icon, or a random run of both.
+    koi = dict(pack, states={"speaking": {"icon": "speak", "motif": both}})
+    scene.pack = koi
+    scene.handle({"koi_speaking": "floating-ink"}, 0.)
+    engine.select(scene)
+    assert engine.sent["manifest"][1]["manifest"]["states"]["speaking"]["motif"] == "floating_ink"
+    assert koi["states"]["speaking"]["motif"] == both
+    scene.handle({"koi_speaking": "random"}, 0.)
+    engine.select(scene)
+    run = engine.sent["manifest"][1]["manifest"]["states"]["speaking"]["motif"]
+    assert len(run) == 512 and set(run) == set(both)
+    scene.handle({"koi_speaking": "rotate"}, 0.)
+    engine.select(scene)
+    assert engine.sent["manifest"][1]["manifest"]["states"]["speaking"]["motif"] == both
+    scene.pack, scene.koi_speaking = pack, None
     engine.select(scene)
     scene.orbit_fit = peek.layout(640, 400, dict(x=0, y=0, w=1280, h=800))["orbit"]
     scene.handle({"state": "speaking", "flights_view": "peek", "flights": [

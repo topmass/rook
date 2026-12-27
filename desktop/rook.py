@@ -9443,7 +9443,8 @@ class Companion:
         self.flight_titles = relay.settings.flight_titles_in_force(saved)[0]
         self._last_in_pulse = {}
         colors = {"planet_colors": relay.settings.planet_colors_in_force(saved)[0] == "on",
-                  "neo_speaking": relay.settings.neo_speaking_in_force(saved)[0]}
+                  "neo_speaking": relay.settings.neo_speaking_in_force(saved)[0],
+                  "koi_speaking": relay.settings.koi_speaking_in_force(saved)[0]}
         if wake := getattr(self, "flights_wake", None):  # The flights task reads now, or stops reading.
             wake.set()
         if self.overlay and self.overlay.returncode is None and (font or dust or theme_pack or self.gone_dark() or self.held_waiting):
@@ -9592,6 +9593,8 @@ class Companion:
                                                                  relay.settings.planet_colors_in_force(saved))),
                                              "neo_speaking": dict(zip(("value", "source"),
                                                                 relay.settings.neo_speaking_in_force(saved))),
+                                             "koi_speaking": dict(zip(("value", "source"),
+                                                                relay.settings.koi_speaking_in_force(saved))),
                                              "call_hold": dict(zip(("value", "source"), relay.settings.call_hold_in_force(saved))),
                                              "voice_muted": dict(zip(("value", "source"), relay.settings.voice_muted_in_force(saved))),
                                              "pair_on_loopback": dict(zip(("value", "source"), relay.settings.pair_on_loopback_in_force(saved))),
