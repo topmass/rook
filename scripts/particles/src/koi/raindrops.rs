@@ -105,7 +105,7 @@ fn surface(i: u32, phi: f64) -> KoiState {
     let mut x = r * a.cos() + along;
     let mut z = 0.76 * r * a.sin() + 5.0 + 1.5 * (noise_hash(i + 21) - 0.5);
     drift(&mut x, &mut z, phi, 1.0);
-    let power = (0.016 + 0.155 * sheen(x, z, phi)) * glow(x, z) * (0.28 + noise_hash(i + 18));
+    let power = (0.020 + 0.215 * sheen(x, z, phi)) * glow(x, z) * (0.28 + noise_hash(i + 18));
     project(i, x, z, 0.32 * (phi + 0.14 * x + 0.1 * z).sin(), power)
 }
 
@@ -154,7 +154,8 @@ fn wave(i: u32, j: u32, p: &Impact, t: f64, phi: f64) -> KoiState {
     let h = crest * (0.34 + 0.93 * flow + 0.44 * bend + 0.65 * scatter);
     let glint = sheen(x, z, phi);
     let spec = (0.22 + 0.72 * sq((angle + 0.61).sin()) + 0.68 * glint) * (0.15 + 1.28 * flow);
-    let mut light = (0.002 + 0.025 * glint) * (0.12 + 0.88 * sq(quiet)) * glow(x, z);
+    // The still pond stays visible between drops.
+    let mut light = (0.002 + 0.025 * glint + (0.012 + 0.085 * glint) * sq(quiet)) * glow(x, z);
     let mut interference = 0.0;
     for other in &SITES {
         if p.tick == other.tick {
@@ -172,7 +173,7 @@ fn wave(i: u32, j: u32, p: &Impact, t: f64, phi: f64) -> KoiState {
     }
     light += crest
         * spec
-        * (if inner { 0.19 } else { 0.45 })
+        * (if inner { 0.34 } else { 0.74 })
         * p.size
         * (0.36 + 1.15 * noise_hash(i + 602))
         * (1.0 + 1.45 * interference);
@@ -334,13 +335,15 @@ impl RaindropsState {
             previous: vec![(0.0, 0.0, 0.0); COUNT].into_boxed_slice(),
         }
     }
-    pub fn reset(&mut self) {
-        self.tick = 0;
+    /// Go back to the first drop, `wait` ticks ahead of it.
+    pub fn reset(&mut self, wait: i32) {
+        self.previous.fill((0.0, 0.0, 0.0));
+        self.tick = (PERIOD - wait) % PERIOD;
     }
 
     pub fn step(&mut self, reduced_motion: bool, out: &mut [KoiState; COUNT]) {
         if reduced_motion {
-            self.reset();
+            self.reset(0);
             frame(0, out);
             return;
         }

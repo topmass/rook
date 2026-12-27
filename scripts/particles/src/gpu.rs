@@ -851,6 +851,7 @@ impl Engine {
                 } else {
                     &[][..]
                 };
+                self.koi.choose_motifs(self.presence.pack.motifs());
                 let rows = self.koi.step(
                     self.presence.name,
                     self.presence.is_quiet(),

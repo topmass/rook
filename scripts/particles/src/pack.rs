@@ -12,6 +12,7 @@ pub struct Pack {
     pub look: Look,
     custom: Json,
     koi: bool,
+    motifs: Vec<crate::koi::voices::Motif>,
     neo: bool,
     neo_rest_b: bool,
     speaking: crate::neo::voices::Voice,
@@ -149,6 +150,14 @@ impl Pack {
                     .is_some_and(|v| v.eq_ignore_ascii_case("b")));
         let speaking = custom["speaking_form"].text().and_then(crate::neo::voices::Voice::named).unwrap_or_default();
         let looseness = f64::from(custom["looseness"].number().unwrap_or(1.).clamp(0., 3.));
+        // One name, or a list that takes turns. An empty list keeps the default icon.
+        let motif = &custom["states"]["speaking"]["motif"];
+        let motifs = motif
+            .list()
+            .unwrap_or(std::slice::from_ref(motif))
+            .iter()
+            .filter_map(|name| crate::koi::voices::Motif::named(name.text()?))
+            .collect();
         let mut look = [[0.; 4]; 51];
         apply(&mut look, &devs()["look"]);
         apply(&mut look, &custom["look"]);
@@ -166,6 +175,7 @@ impl Pack {
             look,
             custom,
             koi,
+            motifs,
             neo,
             neo_rest_b,
             speaking,
@@ -174,6 +184,10 @@ impl Pack {
     }
     pub fn is_koi(&self) -> bool {
         self.koi
+    }
+    /// The Koi Pond Speaking icons that the theme names, in turn order.
+    pub fn motifs(&self) -> &[crate::koi::voices::Motif] {
+        &self.motifs
     }
     pub fn is_neo(&self) -> bool {
         self.neo

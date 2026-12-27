@@ -2450,8 +2450,8 @@ fn koi_pond_all_states_agents_handoff_and_devs_parity() {
     let trans_px = render(&mut h, 256, 192);
     assert!(lit_pixels(&trans_px) > 350, "koi transcribing drop must draw visible particles");
 
-    // 3. Speaking Water Sphere: live speech currents vs calm level-0 Speech Pause
-    // Allow Listening drop's 47-tick fall+splash vanish + Disperse spawn to settle into the orb.
+    // 3. Speaking (Floating Ink): live speech vs calm level-0 Speech Pause
+    // Allow Listening drop's 47-tick fall+splash vanish + Disperse spawn to settle into the icon.
     h.command(br#"{"cmd":"state","state":"speaking"}"#).unwrap();
     for _ in 0..110 {
         h.command(br#"{"cmd":"speech_level","value":0.85}"#).unwrap();
@@ -3032,11 +3032,10 @@ fn devs_inbound_report_comet_preserves_planet_in_overlay_and_peek() {
 }
 
 #[test]
-fn koi_pond_listening_drop_and_speaking_orb_particle_first_invariants() {
+fn koi_pond_listening_drop_particle_first_invariants() {
     let _gpu = GPU.lock().unwrap_or_else(|err| err.into_inner());
     use crate::koi::common::{KoiState, COUNT};
     use crate::koi::listen::{ListenState, DROP_BODY};
-    use crate::koi::speaking::{SpeakingState, ORB_SHELL};
 
     // ---- A. Listening Slender Water Drop: direct geometry & voice invariants ----
     let mut drop_sim = ListenState::new();
@@ -3092,14 +3091,14 @@ fn koi_pond_listening_drop_and_speaking_orb_particle_first_invariants() {
         "live voice must visibly illuminate the drop with upward shimmer (quiet={quiet_energy:.1}/{quiet_upper:.1}, loud={loud_energy:.1}/{loud_upper:.1})"
     );
 
-    // 3. Gravity fall + 9-flute crown splash exit vanishes cleanly to zero energy at center.
+    // 3. Gravity fall + 9-flute crown splash ends lit at the crest, where the whirl takes the grains over.
     let start_cy = body_stats(&pose).0;
     drop_sim.start_dive();
     let mut max_fall_y = start_cy;
     let mut peak_splash_r = 0.0_f64;
     let mut finished = false;
     for tick in 1..=50 {
-        finished = drop_sim.step_dive(false, &mut pose);
+        finished = drop_sim.step_dive(&mut pose);
         if tick <= 24 {
             max_fall_y = max_fall_y.max(body_stats(&pose).0);
         } else if tick <= 40 {
@@ -3119,107 +3118,13 @@ fn koi_pond_listening_drop_and_speaking_orb_particle_first_invariants() {
         peak_splash_r > 40.0,
         "listening drop splash must fan out into a 9-flute crown + wave (peak_r={peak_splash_r:.1})"
     );
-    let drop_vanish_energy: f64 = pose.iter().map(|p| p.d).sum();
-    let drop_vanish_r: f64 = pose.iter().map(|p| p.x.hypot(p.y)).sum::<f64>() / COUNT as f64;
+    let crest_energy: f64 = pose.iter().map(|p| p.d).sum();
     assert!(
-        drop_vanish_energy < 1e-6 && drop_vanish_r < 1e-6,
-        "listening drop splash must vanish cleanly to center before particle spawn (energy={drop_vanish_energy:.4}, mean_r={drop_vanish_r:.4})"
+        crest_energy > quiet_energy * 0.4,
+        "listening drop splash must hand lit grains to the whirl (energy={crest_energy:.1}, quiet={quiet_energy:.1})"
     );
 
-    // ---- B. Speaking Minimal Water Sphere: zero scale-pumping, zero outer spin, living currents ----
-    let mut orb_sim = SpeakingState::new();
-    let mut orb_quiet = [KoiState::default(); COUNT];
-    let mut orb_quiet_next = [KoiState::default(); COUNT];
-    for _ in 0..80 {
-        orb_sim.step(Some(0.0), false, &mut orb_quiet);
-    }
-    orb_sim.step(Some(0.0), false, &mut orb_quiet_next);
-
-    let shell_radius = |state: &[KoiState; COUNT]| -> f64 {
-        state[..ORB_SHELL].iter().map(|p| p.x.hypot(p.y)).sum::<f64>() / ORB_SHELL as f64
-    };
-    let inner_energy = |state: &[KoiState; COUNT]| -> f64 {
-        state[ORB_SHELL..].iter().map(|p| p.d).sum()
-    };
-    let shell_dtheta = |a: &[KoiState; COUNT], b: &[KoiState; COUNT]| -> f64 {
-        let (mut sum, mut n) = (0.0_f64, 0.0_f64);
-        for (p, q) in a[..ORB_SHELL].iter().zip(&b[..ORB_SHELL]) {
-            if p.x.hypot(p.y) > 4.0 && q.x.hypot(q.y) > 4.0 {
-                let cross = p.x * q.y - p.y * q.x;
-                let dot = p.x * q.x + p.y * q.y;
-                sum += cross.atan2(dot);
-                n += 1.0;
-            }
-        }
-        sum / n.max(1.0)
-    };
-
-    let orb_quiet_r = shell_radius(&orb_quiet);
-    let orb_quiet_inner = inner_energy(&orb_quiet);
-    let quiet_spin = shell_dtheta(&orb_quiet, &orb_quiet_next).abs();
-    assert!(
-        quiet_spin < 0.002,
-        "speaking orb outer shell must NOT rigidly spin (quiet |dtheta|={quiet_spin:.5})"
-    );
-
-    let mut orb_loud = [KoiState::default(); COUNT];
-    let mut orb_loud_next = [KoiState::default(); COUNT];
-    for _ in 0..60 {
-        orb_sim.step(Some(0.90), false, &mut orb_loud);
-    }
-    orb_sim.step(Some(0.90), false, &mut orb_loud_next);
-    let orb_loud_r = shell_radius(&orb_loud);
-    let orb_loud_inner = inner_energy(&orb_loud);
-    let loud_spin = shell_dtheta(&orb_loud, &orb_loud_next).abs();
-    let orb_scale_drift = ((orb_loud_r - orb_quiet_r) / orb_quiet_r.max(1e-3)).abs();
-    assert!(
-        orb_scale_drift < 0.03,
-        "speaking orb outer shell must NOT scale-pump with speech (quiet_r={orb_quiet_r:.2}, loud_r={orb_loud_r:.2}, drift={:.2}%)",
-        orb_scale_drift * 100.0
-    );
-    assert!(
-        loud_spin < 0.002,
-        "speaking orb outer shell must NOT spin during loud speech (loud |dtheta|={loud_spin:.5})"
-    );
-    assert!(
-        orb_loud_inner > orb_quiet_inner * 1.45,
-        "speech amplitude must visibly energize internal water currents (quiet={orb_quiet_inner:.1}, loud={orb_loud_inner:.1})"
-    );
-
-    // 4. Fixed-tilt 3D whirlpool + caustic micro-mist exit vanishes cleanly before Disperse spawn.
-    let id_perm: [usize; COUNT] = std::array::from_fn(|i| i);
-    orb_sim.start_exit(&orb_loud_next, &id_perm);
-    let mut exit_pose = orb_loud_next;
-    let mut exit_done = false;
-    let mut min_pinch_r = f64::INFINITY;
-    let mut max_mist_r = 0.0_f64;
-    for tick in 1..=50 {
-        exit_done = orb_sim.step_exit(false, &mut exit_pose);
-        let mean_r = exit_pose.iter().map(|p| p.x.hypot(p.y)).sum::<f64>() / COUNT as f64;
-        if (15..=32).contains(&tick) {
-            min_pinch_r = min_pinch_r.min(mean_r);
-        }
-        if (18..=40).contains(&tick) {
-            let max_r = exit_pose.iter().map(|p| p.x.hypot(p.y)).fold(0.0_f64, f64::max);
-            max_mist_r = max_mist_r.max(max_r);
-        }
-        if exit_done {
-            break;
-        }
-    }
-    assert!(exit_done, "speaking orb whirlpool-mist exit must finish within 50 ticks");
-    assert!(
-        min_pinch_r < 22.0 && max_mist_r > 28.0,
-        "speaking orb exit must tighten into whirlpool and peel into caustic micro-mist ring (min_pinch_r={min_pinch_r:.1}, max_mist_r={max_mist_r:.1})"
-    );
-    let orb_vanish_energy: f64 = exit_pose.iter().map(|p| p.d).sum();
-    let orb_vanish_r: f64 = exit_pose.iter().map(|p| p.x.hypot(p.y)).sum::<f64>() / COUNT as f64;
-    assert!(
-        orb_vanish_energy < 1e-6 && orb_vanish_r < 1e-6,
-        "speaking orb whirlpool-mist exit must vanish cleanly to center (energy={orb_vanish_energy:.4}, mean_r={orb_vanish_r:.4})"
-    );
-
-    // ---- C. End-to-end EngineHandle lifecycle: Idle -> DiveExit -> Drop -> Splash -> Dual Koi -> Speaking Orb -> WhirlpoolExit -> Idle ----
+    // ---- B. End-to-end EngineHandle lifecycle: Idle -> Drop -> Splash -> Dual Koi -> Speaking -> Idle, lit all the way ----
     let manifest = include_bytes!("../../../themes/koi-pond/manifest.json");
     let mut h = EngineHandle::new(&instance(), None, manifest).expect("koi-pond manifest loads");
     let hero_rows = |h: &EngineHandle| -> Vec<[f32; 12]> {
@@ -3227,7 +3132,7 @@ fn koi_pond_listening_drop_and_speaking_orb_particle_first_invariants() {
         bytemuck::cast_slice::<_, [f32; 12]>(&raw)[..COUNT].to_vec()
     };
 
-    // Idle -> Listening triggers IdleDiveExit (45 ticks, vanishes cleanly) -> 3-frame lead Disperse -> Drop.
+    // Idle -> Listening: the koi winds into the whirl, and the whirl spins off into the drop.
     for _ in 0..20 {
         assert!(h.tick(DT, None, 1., 384., 224.));
     }
@@ -3240,7 +3145,7 @@ fn koi_pond_listening_drop_and_speaking_orb_particle_first_invariants() {
         .zip(&idle_dive_f1)
         .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
         .fold(0.0_f32, f32::max);
-    assert!(step1 < 12.0, "Idle->IdleDiveExit snapped on frame 1 (step1={step1:.2} px)");
+    assert!(step1 < 12.0, "Idle->whirl snapped on frame 1 (step1={step1:.2} px)");
 
     let mut min_idle_dive_energy = f32::INFINITY;
     for _ in 1..=48 {
@@ -3249,10 +3154,10 @@ fn koi_pond_listening_drop_and_speaking_orb_particle_first_invariants() {
         min_idle_dive_energy = min_idle_dive_energy.min(e);
     }
     assert!(
-        min_idle_dive_energy < 1.0,
-        "IdleDiveExit must vanish cleanly before Disperse spawns Listening drop (min_e={min_idle_dive_energy:.3})"
+        min_idle_dive_energy > 0.3 * before_idle_dive.iter().map(|r| r[2]).sum::<f32>(),
+        "Idle->Listening must stay lit from icon to icon (min_e={min_idle_dive_energy:.1})"
     );
-    // Settle Disperse into Listening drop, then feed live voice (including 2-tick steps).
+    // Settle into the Listening drop, then feed live voice (including 2-tick steps).
     for _ in 0..60 {
         assert!(h.tick(DT, None, 1., 384., 224.));
     }
@@ -3270,7 +3175,8 @@ fn koi_pond_listening_drop_and_speaking_orb_particle_first_invariants() {
         "engine Listening drop must visibly brighten on live mic_rms (quiet={drop_quiet_energy:.1}, loud={drop_loud_energy:.1})"
     );
 
-    // Listening -> Thinking triggers Drop fall+splash vanish -> Disperse into Dual Koi.
+    // Listening -> Thinking: the drop falls and splashes, then its crown whirls into Dual Koi.
+    let before_splash = hero_rows(&h);
     h.command(br#"{"cmd":"state","state":"thinking"}"#).unwrap();
     let mut min_splash_energy = f32::INFINITY;
     for _ in 0..52 {
@@ -3279,8 +3185,8 @@ fn koi_pond_listening_drop_and_speaking_orb_particle_first_invariants() {
         min_splash_energy = min_splash_energy.min(e);
     }
     assert!(
-        min_splash_energy < 1.0,
-        "Listening drop splash must vanish cleanly before Disperse spawns Dual Koi (min_e={min_splash_energy:.3})"
+        min_splash_energy > 0.3 * before_splash.iter().map(|r| r[2]).sum::<f32>(),
+        "Listening->Thinking must stay lit from icon to icon (min_e={min_splash_energy:.1})"
     );
     for _ in 0..65 {
         assert!(h.tick(DT, None, 1., 384., 224.));
@@ -3290,7 +3196,7 @@ fn koi_pond_listening_drop_and_speaking_orb_particle_first_invariants() {
         "Dual Koi must reform brightly after Listening drop splash"
     );
 
-    // Thinking -> Speaking -> SpeakingExit (whirlpool-mist vanish) -> Disperse -> Idle.
+    // Thinking -> Speaking -> Idle.
     h.command(br#"{"cmd":"state","state":"speaking"}"#).unwrap();
     for _ in 0..105 {
         h.command(br#"{"cmd":"speech_level","value":0.85}"#).unwrap();
@@ -3305,7 +3211,7 @@ fn koi_pond_listening_drop_and_speaking_orb_particle_first_invariants() {
         .zip(&orb_exit_f1)
         .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
         .fold(0.0_f32, f32::max);
-    assert!(orb_step1 < 12.0, "Speaking->SpeakingExit snapped on frame 1 (step1={orb_step1:.2} px)");
+    assert!(orb_step1 < 12.0, "Speaking->whirl snapped on frame 1 (step1={orb_step1:.2} px)");
     let mut min_orb_exit_energy = f32::INFINITY;
     for _ in 1..=48 {
         assert!(h.tick(DT, None, 1., 384., 224.));
@@ -3313,20 +3219,20 @@ fn koi_pond_listening_drop_and_speaking_orb_particle_first_invariants() {
         min_orb_exit_energy = min_orb_exit_energy.min(e);
     }
     assert!(
-        min_orb_exit_energy < 1.0,
-        "SpeakingExit whirlpool-mist must vanish cleanly before Disperse spawns Idle (min_e={min_orb_exit_energy:.3})"
+        min_orb_exit_energy > 0.3 * before_orb_exit.iter().map(|r| r[2]).sum::<f32>(),
+        "Speaking->Idle must stay lit from icon to icon (min_e={min_orb_exit_energy:.1})"
     );
     for _ in 0..65 {
         assert!(h.tick(DT, None, 1., 384., 224.));
     }
     assert!(
         hero_rows(&h).iter().filter(|r| r[2] > 0.04).count() > 600,
-        "Idle koi must reform brightly after SpeakingExit"
+        "Idle koi must reform brightly after Speaking"
     );
 }
 
 #[test]
-fn koi_pond_dual_koi_spin_in_exit_into_speaking_and_lanterns() {
+fn koi_pond_circuits_wind_up_spin_off_and_never_go_dark() {
     let _gpu = GPU.lock().unwrap_or_else(|err| err.into_inner());
     let manifest = include_bytes!("../../../themes/koi-pond/manifest.json");
     let mut h = EngineHandle::new(&instance(), None, manifest).expect("koi-pond manifest loads");
@@ -3387,8 +3293,9 @@ fn koi_pond_dual_koi_spin_in_exit_into_speaking_and_lanterns() {
         let mut prev = live_b;
         let mut peak_omega = 0.0_f32;
         let mut min_r = f32::INFINITY;
-        let mut vanish_energy = f32::INFINITY;
-        for tick in 1..=42 {
+        let start_energy = prev.iter().map(|r| r[2]).sum::<f32>();
+        let mut min_energy = f32::INFINITY;
+        for tick in 1..=71 {
             assert!(h.tick(DT, None, 1., 384., 224.));
             let now = hero_rows(&h);
             if tick == 1 {
@@ -3399,34 +3306,32 @@ fn koi_pond_dual_koi_spin_in_exit_into_speaking_and_lanterns() {
                     .fold(0.0_f32, f32::max);
                 assert!(
                     step1 < 12.0,
-                    "{label}: DualSpinExit frame 1 snapped (step1={step1:.2} px)"
+                    "{label}: wind-up frame 1 snapped (step1={step1:.2} px)"
                 );
             }
             if tick <= 37 {
                 let omega = signed_dtheta(&prev, &now);
                 assert!(
                     omega > 0.0,
-                    "{label}: backward/stalled rotation on whip tick {tick} (omega={omega:.5}, live={live_omega:.5})"
+                    "{label}: backward/stalled rotation on tick {tick} (omega={omega:.5}, live={live_omega:.5})"
                 );
                 peak_omega = peak_omega.max(omega);
             }
             min_r = min_r.min(mean_radius(&now));
-            if tick == 42 {
-                vanish_energy = now.iter().map(|r| r[2]).sum::<f32>();
-            }
+            min_energy = min_energy.min(now.iter().map(|r| r[2]).sum::<f32>());
             prev = now;
         }
         assert!(
             peak_omega >= live_omega * 5.0,
-            "{label}: DualSpinExit must accelerate spin sharply inward (peak={peak_omega:.4}, live={live_omega:.4})"
+            "{label}: the wind-up must accelerate sharply (peak={peak_omega:.4}, live={live_omega:.4})"
         );
         assert!(
-            min_r < 6.0,
-            "{label}: DualSpinExit must collapse tightly into center pinch (min_r={min_r:.2})"
+            min_r < start_r * 0.75,
+            "{label}: the whirl must gather the icon before the spin-off (min_r={min_r:.2}, start_r={start_r:.2})"
         );
         assert!(
-            vanish_energy < 1.0,
-            "{label}: DualSpinExit must vanish cleanly at center before particle spawn (energy={vanish_energy:.3})"
+            min_energy > 0.3 * start_energy,
+            "{label}: grains must stay lit from icon to icon (min={min_energy:.1}, start={start_energy:.1})"
         );
 
         // Stage 2: target icon spawns cleanly out of particles.
@@ -3437,7 +3342,7 @@ fn koi_pond_dual_koi_spin_in_exit_into_speaking_and_lanterns() {
         let lit = settled.iter().filter(|r| r[2] > 0.04).count();
         assert!(
             lit > 650,
-            "{label}: target icon must reform brightly out of particles after DualSpinExit (lit={lit})"
+            "{label}: target icon must reform brightly out of particles after the spin-off (lit={lit})"
         );
         assert!(
             settled
@@ -3448,7 +3353,7 @@ fn koi_pond_dual_koi_spin_in_exit_into_speaking_and_lanterns() {
     }
 
     // Also verify active command/tool icon (L3 Banked Pond Current, e.g. prompt2_c / search)
-    // swirls smoothly inward into itself to vanish before particle-spawning Speaking Lotus or Thinking.
+    // winds up and spins off into Speaking or Thinking the same way.
     for (label, enter_cmd, exit_cmd) in [
         (
             "command->speaking_lotus",
@@ -3493,8 +3398,9 @@ fn koi_pond_dual_koi_spin_in_exit_into_speaking_and_lanterns() {
         let mut prev = live_b;
         let mut peak_omega = 0.0_f32;
         let mut min_r = f32::INFINITY;
-        let mut vanish_energy = f32::INFINITY;
-        for tick in 1..=40 {
+        let start_energy = prev.iter().map(|r| r[2]).sum::<f32>();
+        let mut min_energy = f32::INFINITY;
+        for tick in 1..=71 {
             assert!(h.tick(DT, None, 1., 384., 224.));
             let now = hero_rows(&h);
             if tick == 1 {
@@ -3505,34 +3411,32 @@ fn koi_pond_dual_koi_spin_in_exit_into_speaking_and_lanterns() {
                     .fold(0.0_f32, f32::max);
                 assert!(
                     step1 < 12.0,
-                    "{label}: CurrentSpinExit frame 1 snapped (step1={step1:.2} px)"
+                    "{label}: wind-up frame 1 snapped (step1={step1:.2} px)"
                 );
             }
             if tick <= 35 {
                 let omega = signed_dtheta(&prev, &now);
                 assert!(
                     omega > 0.0,
-                    "{label}: backward/stalled rotation on command swirl tick {tick} (omega={omega:.5}, live={live_omega:.5})"
+                    "{label}: backward/stalled rotation on tick {tick} (omega={omega:.5}, live={live_omega:.5})"
                 );
                 peak_omega = peak_omega.max(omega);
             }
             min_r = min_r.min(mean_radius(&now));
-            if tick == 40 {
-                vanish_energy = now.iter().map(|r| r[2]).sum::<f32>();
-            }
+            min_energy = min_energy.min(now.iter().map(|r| r[2]).sum::<f32>());
             prev = now;
         }
         assert!(
             peak_omega >= live_omega * 4.5,
-            "{label}: CurrentSpinExit must accelerate swirl sharply inward (peak={peak_omega:.4}, live={live_omega:.4})"
+            "{label}: the wind-up must accelerate sharply (peak={peak_omega:.4}, live={live_omega:.4})"
         );
         assert!(
-            min_r < 6.0,
-            "{label}: CurrentSpinExit must collapse tightly into center pinch (min_r={min_r:.2})"
+            min_r < start_r * 0.75,
+            "{label}: the whirl must gather the icon before the spin-off (min_r={min_r:.2}, start_r={start_r:.2})"
         );
         assert!(
-            vanish_energy < 1.0,
-            "{label}: CurrentSpinExit must vanish cleanly at center before particle spawn (energy={vanish_energy:.3})"
+            min_energy > 0.3 * start_energy,
+            "{label}: grains must stay lit from icon to icon (min={min_energy:.1}, start={start_energy:.1})"
         );
 
         for _ in 0..75 {
@@ -3542,13 +3446,78 @@ fn koi_pond_dual_koi_spin_in_exit_into_speaking_and_lanterns() {
         let lit = settled.iter().filter(|r| r[2] > 0.04).count();
         assert!(
             lit > 650,
-            "{label}: target icon must reform brightly out of particles after CurrentSpinExit (lit={lit})"
+            "{label}: target icon must reform brightly out of particles after the spin-off (lit={lit})"
         );
         assert!(
             settled
                 .iter()
                 .all(|r| r[0].is_finite() && r[1].is_finite() && r[0].abs() < 80.0 && r[1].abs() < 80.0),
             "{label}: reformed target icon grains must stay finite and bounded"
+        );
+    }
+}
+
+#[test]
+fn koi_pond_speaking_motifs_are_moved_by_speech_without_jumps_or_scale_pumping() {
+    use crate::koi::common::{COUNT, KoiState};
+    use crate::koi::voices::{Motif, Voices};
+
+    // Outline: mean radius of the 120 outermost grains that show at all.
+    let outline = |state: &[KoiState; COUNT]| -> f64 {
+        let mut r: Vec<f64> = state.iter().filter(|p| p.d > 0.012).map(|p| p.x.hypot(p.y)).collect();
+        r.sort_by(|a, b| b.total_cmp(a));
+        r[..120].iter().sum::<f64>() / 120.0
+    };
+    for (name, motif) in Motif::ALL {
+        assert_eq!(Motif::named(name), Some(motif), "{name} must load from the manifest key");
+        // Speech as Rook sends it: one reading every 50 ms, syllables of uneven strength, and a pause.
+        let measure = |level: f64| -> (f64, f64) {
+            let mut voices = Voices::new();
+            voices.choose(motif);
+            let mut pose = [KoiState::default(); COUNT];
+            let mut last: Option<[KoiState; COUNT]> = None;
+            let (mut size, mut travel) = (0.0, 0.0);
+            for tick in 0..720usize {
+                let t = tick as f64 / 60.0;
+                let syllable = (0.5 - 0.5 * (26.0 * t).cos()) * (0.65 + 0.35 * (7.1 * t).sin());
+                let reading = if t % 3.0 < 2.3 { level * syllable } else { 0.0 };
+                voices.step((tick % 3 == 0).then_some(reading), false, &mut pose);
+                assert!(
+                    pose.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.d.is_finite() && p.x.abs() < 70.0 && p.y.abs() < 62.0),
+                    "{name}: a grain left the icon"
+                );
+                if let Some(old) = &last {
+                    let steps = || old.iter().zip(&pose).filter(|(a, b)| a.d.min(b.d) > 0.05).map(|(a, b)| (a.x - b.x).hypot(a.y - b.y));
+                    let jump = steps().fold(0.0_f64, f64::max);
+                    assert!(jump < 9.0, "{name}: a lit grain jumped {jump:.1} px in one tick at level {level}");
+                    if tick >= 180 {
+                        travel += steps().sum::<f64>() / steps().count() as f64;
+                    }
+                }
+                last = Some(pose);
+                if tick >= 180 {
+                    size += outline(&pose) / 540.0;
+                }
+            }
+            (size, travel)
+        };
+        let (quiet, still) = measure(0.0);
+        let (loud, moved) = measure(0.85);
+        println!("{name}: outline {quiet:.1} to {loud:.1} px, travel {still:.0} to {moved:.0} px");
+        assert!((loud / quiet - 1.0).abs() < 0.03, "{name}: outline must not pump with the voice ({quiet:.1} to {loud:.1})");
+        assert!(moved > 1.5 * still, "{name}: speech must move the grains ({still:.0} to {moved:.0} px)");
+        // Rook's real voices peak near 0.17 to 0.7. All of them must move the icon alike.
+        let (_, soft) = measure(0.17);
+        assert!((soft / moved - 1.0).abs() < 0.15, "{name}: a quiet voice must move the icon like a loud one ({soft:.0}, {moved:.0} px)");
+        let mut voices = Voices::new();
+        voices.choose(motif);
+        let mut pose = [KoiState::default(); COUNT];
+        voices.step(Some(1.0), true, &mut pose);
+        let held = pose;
+        voices.step(Some(0.0), true, &mut pose);
+        assert!(
+            held.iter().zip(&pose).all(|(a, b)| a.x == b.x && a.y == b.y && a.d == b.d),
+            "{name}: reduced motion must hold still"
         );
     }
 }

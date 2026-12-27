@@ -12,14 +12,11 @@ const DROP_WATER: f64 = 38.0;
 const DROP_HEIGHT: f64 = 66.0;
 const DROP_FALL_END: f64 = 0.38;
 const DROP_SPLASH_SPAN: f64 = 0.40;
-const DROP_EXIT_END: f64 = 0.78;
-const DROP_EXIT_TICKS: u32 = 47;
+/// The crown stands at its height here. The whirl takes the spray from this point.
+const DROP_CREST: f64 = 0.585;
+const DROP_EXIT_TICKS: u32 = 35;
 
 const L3_BODY_COUNT: usize = 1120;
-const CURRENT_ROLL: f64 = -0.145;
-const CURRENT_EXIT_PINCH: f64 = 0.58;
-const CURRENT_EXIT_END: f64 = 0.66;
-const CURRENT_EXIT_TICKS: u32 = 40;
 
 fn rand1(i: usize) -> f64 {
     noise_hash(i as u32 + 11041)
@@ -157,10 +154,46 @@ fn current_model() -> &'static [usize; L3_BODY_COUNT] {
     MODEL.get_or_init(|| sample(2))
 }
 
-fn view(mut p: V) -> V {
-    rotate(&mut p.y, &mut p.z, -0.57);
-    rotate(&mut p.x, &mut p.y, -0.145);
-    p
+/// The water that the working koi swims in. At rest it is the circuit. While the koi arrives, the water
+/// behind `join` still runs straight and the camera is still low and close.
+#[derive(Clone, Copy)]
+struct Course {
+    /// Bearing where the straight water meets the circuit.
+    join: f64,
+    /// 0 keeps the water behind `join` straight, 1 closes the circuit.
+    bend: f64,
+    /// Radius of the water, as a share of the circuit.
+    wide: f64,
+    tilt: f64,
+    roll: f64,
+    zoom: f64,
+    shift: V,
+}
+
+const CIRCUIT: Course =
+    Course { join: 0.0, bend: 1.0, wide: 1.0, tilt: -0.57, roll: -0.145, zoom: 1.0, shift: V::new(0.0, 0.0, 0.0) };
+
+impl Course {
+    fn view(&self, mut p: V) -> V {
+        rotate(&mut p.y, &mut p.z, self.tilt);
+        rotate(&mut p.x, &mut p.y, self.roll);
+        p
+    }
+
+    /// Point of the unit circuit at bearing `a`, and the way it runs there.
+    fn at(&self, a: f64) -> (V, V) {
+        let back = self.join - a;
+        let (sin, cos) = a.sin_cos();
+        if self.bend >= 1.0 || back <= 0.0 {
+            return (V::new(cos, 0.0, sin), V::new(-sin, 0.0, cos));
+        }
+        let (sin, cos) = self.join.sin_cos();
+        let (ahead, inward) = (V::new(-sin, 0.0, cos), V::new(-cos, 0.0, -sin));
+        let bend = self.bend.max(1e-4);
+        let (s, c) = (bend * back).sin_cos();
+        let p = inward.scale(-1.0).sub(ahead.scale(s / bend)).add(inward.scale((1.0 - c) / bend));
+        (p, ahead.scale(c).sub(inward.scale(s)))
+    }
 }
 
 fn wave_radius(t: f64) -> f64 {
@@ -245,24 +278,8 @@ fn apply_splash(state: &mut [KoiState; COUNT], t: f64, rate: f64) {
             d * if sparkle(i as u32) { 0.43 } else { 1.0 },
             w,
         );
-        let death = 0.54 + 0.46 * drop_rand01(i, 18);
-        p.d *= 1.0 - ease((t - (death - 0.23)) / 0.23);
         if w > 0.5 {
             p.tone = if j > 0.48 || i % 6 == 0 { 2 } else { 1 };
-        }
-        // Only dark grains return to the vanished center for the incoming scatter.
-        let ret = ramp(t, death, 1.0);
-        p.x *= 1.0 - ret;
-        p.y *= 1.0 - ret;
-        p.z *= 1.0 - ret;
-        p.vy *= 1.0 - ret;
-        if t >= 1.0 {
-            p.x = 0.0;
-            p.y = 0.0;
-            p.z = 0.0;
-            p.vx = 0.0;
-            p.vy = 0.0;
-            p.d = 0.0;
         }
     }
 }
@@ -307,7 +324,6 @@ pub struct ListenState {
     t_sec: f64,
     exit_clock: f64,
     exit_tick: u32,
-    diving: bool,
     levels: [f64; 64],
     pulses: [f64; 64],
     slow_level: f64,
@@ -320,7 +336,6 @@ impl ListenState {
             t_sec: 0.0,
             exit_clock: 0.0,
             exit_tick: 0,
-            diving: false,
             levels: [0.0; 64],
             pulses: [0.0; 64],
             slow_level: 0.0,
@@ -334,7 +349,6 @@ impl ListenState {
 
     /// Prepare a fresh poised hovering drop when entering Listening or Transcribing.
     pub fn enter_listening(&mut self) {
-        self.diving = false;
         self.exit_tick = 0;
         self.exit_clock = self.t_sec;
         self.levels = [0.0; 64];
@@ -344,41 +358,19 @@ impl ListenState {
 
     /// Begin the gravity-fall + 9-flute 3D crown splash vanish from the live drop pose.
     pub fn start_dive(&mut self) {
-        self.diving = true;
         self.exit_tick = 0;
         self.exit_clock = self.t_sec;
     }
 
-    pub fn cancel_dive(&mut self) {
-        self.diving = false;
-        self.exit_tick = 0;
-    }
-
-    pub fn step_dive(&mut self, reduced_motion: bool, state: &mut [KoiState; COUNT]) -> bool {
-        if reduced_motion {
-            self.still(state);
-            self.diving = false;
-            return true;
-        }
-        if !self.diving {
-            return true;
-        }
+    /// Drop the water bead into the pool. Returns true when its crown stands at full height.
+    pub fn step_dive(&mut self, state: &mut [KoiState; COUNT]) -> bool {
         self.exit_tick = (self.exit_tick + 1).min(DROP_EXIT_TICKS);
-        let e = (f64::from(self.exit_tick) * DT).min(DROP_EXIT_END);
+        let e = DROP_CREST * f64::from(self.exit_tick) / f64::from(DROP_EXIT_TICKS);
         let rate = self.render_drop(self.exit_clock, e.min(DROP_FALL_END), state);
         if e > DROP_FALL_END {
-            let splash_t = if self.exit_tick >= DROP_EXIT_TICKS {
-                1.0
-            } else {
-                sat((e - DROP_FALL_END) / DROP_SPLASH_SPAN)
-            };
-            apply_splash(state, splash_t, rate);
+            apply_splash(state, (e - DROP_FALL_END) / DROP_SPLASH_SPAN, rate);
         }
-        let done = self.exit_tick >= DROP_EXIT_TICKS;
-        if done {
-            self.diving = false;
-        }
-        done
+        self.exit_tick >= DROP_EXIT_TICKS
     }
 
     pub fn step(
@@ -392,7 +384,6 @@ impl ListenState {
             self.still(state);
             return;
         }
-        self.diving = false;
         self.exit_tick = 0;
         self.push_audio(if transcribing { 0.0 } else { mic_level });
         self.t_sec += DT;
@@ -594,19 +585,20 @@ struct CurrentScene {
     w: f64,
     bank: f64,
     orbit: f64,
+    course: Course,
 }
 
 impl CurrentScene {
     fn angle(&self, x: f64) -> f64 {
-        self.orbit - 0.0205 * x + 0.055 * (0.055 * x + self.f).sin()
+        self.orbit - 0.0205 * x / self.course.wide + 0.055 * (0.055 * x + self.f).sin()
     }
 
     fn axis(&self, mut p: V, x: f64) -> V {
         rotate(&mut p.y, &mut p.z, self.bank);
-        let a = self.angle(x);
-        let b = (32.0 * a.cos()).atan2(38.0 * a.sin());
+        let (_, way) = self.course.at(self.angle(x));
+        let b = (32.0 * way.z).atan2(-38.0 * way.x);
         rotate(&mut p.x, &mut p.z, -b);
-        view(p)
+        self.course.view(p)
     }
 
     fn swim(&self, mut p: V) -> V {
@@ -617,21 +609,23 @@ impl CurrentScene {
         p.y += r * 4.2 * (beat + 0.73).sin() + 0.24 * beat.sin();
         let path = |x| {
             let a = self.angle(x);
-            view(V::new(
-                38.0 * a.cos(),
+            let (at, _) = self.course.at(a);
+            self.course.view(V::new(
+                38.0 * self.course.wide * at.x,
                 3.6 * (2.0 * a + 0.54).sin() + 2.0 * self.f.sin(),
-                32.0 * a.sin(),
+                32.0 * self.course.wide * at.z,
             ))
         };
         p.x = 0.0;
         let mut pos = path(x).add(self.axis(p.scale(0.8), x));
         if x > 18.0 {
-            let bend = ramp(self.orbit, 0.1, 1.09) * ramp(self.orbit, 2.35, 1.54);
+            let bend = ramp(self.orbit, 0.1, 1.09) * ramp(self.orbit, 2.35, 1.54) * self.course.bend;
             let mut trail = V::new(x - 18.0, p.y, p.z);
             rotate(&mut trail.x, &mut trail.y, 0.44 + 0.045 * beat.sin());
             rotate(&mut trail.x, &mut trail.z, -0.97);
             pos = between(pos, path(18.0).add(trail.scale(0.8)), bend);
         }
+        let pos = pos.scale(self.course.zoom).add(self.course.shift);
         let lens = 520.0 / (520.0 - pos.z);
         V::new(pos.x * lens, pos.y * lens, pos.z)
     }
@@ -649,8 +643,9 @@ impl CurrentScene {
                 power,
                 u,
                 v,
-                tone,
+                ..
             } = fish[source];
+            let (gain, tone) = coat()[source];
             let x = p.x;
             let beat = self.w - 0.077 * x;
             match part {
@@ -732,6 +727,7 @@ impl CurrentScene {
                 };
                 d = (if u == 1.0 { 5.4 } else { 0.235 }) * ease((v * facing + 0.24) / 0.48);
             }
+            d *= gain * 1.12;
             let cell = depth_cell(pos.x, pos.y);
             depth[cell] = depth[cell].max(pos.z);
             state[j] = KoiState::simple(pos.x, pos.y, 0.0, 0.0, d, pos.z, tone);
@@ -766,14 +762,29 @@ fn current_pulse(f: f64) -> f64 {
     0.28 + 0.16 * (2.0 * f).sin() + 0.10 * (3.0 * f + 0.7).cos()
 }
 
-fn current_frame(tick: usize, state: &mut [KoiState]) {
+fn current_orbit(tick: usize) -> f64 {
     let f = TAU * tick as f64 / 360.0;
-    let orbit = f - 2.14 + 0.105 * (2.0 * f - 0.6).sin() + 0.06 * f.sin();
+    f - 2.14 + 0.105 * (2.0 * f - 0.6).sin() + 0.06 * f.sin()
+}
+
+fn current_frame(tick: usize, state: &mut [KoiState]) {
+    current_scene(tick, 0.0, CIRCUIT, |_| None, state);
+}
+
+/// Draw the working koi `late` radians behind its place on the circuit. The trail keeps its place in the water.
+/// `rider` gives the spot on the koi and the light of a trail grain that the koi carries until it swims past
+/// the place of that grain.
+fn current_scene(tick: usize, late: f64, course: Course, rider: impl Fn(usize) -> Option<(V, f64)>, state: &mut [KoiState]) {
+    let f = TAU * tick as f64 / 360.0;
+    let home = current_orbit(tick);
+    let orbit = home - late;
     let scene = CurrentScene {
         f,
-        w: 4.0 * f + 0.28 * (2.0 * f).sin(),
+        // The tail beats faster while the koi catches up.
+        w: 4.0 * f + 0.28 * (2.0 * f).sin() - TAIL_BEATS * late,
         bank: 0.06 + 0.105 * (2.0 * f - 0.7).sin(),
         orbit,
+        course,
     };
     let pulse = current_pulse(f);
     for (j, out) in state[L3_BODY_COUNT..].iter_mut().enumerate() {
@@ -784,7 +795,7 @@ fn current_frame(tick: usize, state: &mut [KoiState]) {
         let depth = 2.0 * rand1(j + 500);
         let age = u + 0.02 * (8.0 * u + 2.0 * f + b).sin();
         let a =
-            orbit - 1.24 - (2.85 + 0.21 * depth) * age + 0.31 * (f + depth).sin() + 0.22 * depth;
+            home - 1.24 - (2.85 + 0.21 * depth) * age + 0.31 * (f + depth).sin() + 0.22 * depth;
         let wave = current_pulse(f - TAU * 0.54 * age / 6.0);
         let bloom = 0.56 * pulse + 0.44 * wave;
         let radial = 2.8 * (3.0 * a - f + 0.9 * depth).sin()
@@ -798,14 +809,31 @@ fn current_frame(tick: usize, state: &mut [KoiState]) {
         let y = 3.7 * (2.0 * a + 0.54).sin()
             + 1.6 * (4.0 * a + f + depth * 0.8).sin()
             + 1.25 * (rand1(j + 394) - 0.5);
-        let p = view(V::new(r * a.cos(), y, 0.85 * r * a.sin()));
+        let water = |a: f64, r: f64, y: f64| {
+            let (at, _) = course.at(a);
+            let r = r * course.wide;
+            course.view(V::new(r * at.x, y, 0.85 * r * at.z)).scale(course.zoom).add(course.shift)
+        };
+        let ride = rider(j).map(|(spot, light)| {
+            let seat = scene.angle(spot.x);
+            let free = (home - a - (orbit - seat)).clamp(SHED, SHED_FIRST);
+            let gone = ramp(late, free, free - SHED);
+            (scene.swim(spot).sub(water(seat, 38.0, 0.0)), seat, light, gone)
+        });
+        let p = match ride {
+            Some((body, seat, _, gone)) => water(mix(seat, a, gone), mix(38.0, r, gone), y * gone).add(body.scale(1.0 - gone)),
+            None => water(a, r, y),
+        };
         let lace = sq((2.0 * a + 2.0 * f + depth * 1.1).sin());
-        let mut d = 0.60
+        let mut d = 0.86
             * (0.038 + 0.42 * bloom + 0.25 * wave)
             * (0.08 + 1.06 * lace)
             * (0.05 + 0.95 * (0.5 * TAU * sat(age)).sin());
         d *= (if sparkle(i as u32) { 0.32 } else { 1.42 }) / (1.0 + 1.45 * salt(i as u32))
             * (0.5 + rand1(j + 901));
+        if let Some((_, _, light, gone)) = ride {
+            d = mix(light, d, gone);
+        }
         let tone = if i % 4 == 1 { 1 } else { 2 };
         *out = KoiState::simple(p.x, p.y, 0.0, 0.0, d, p.z, tone);
     }
@@ -843,29 +871,69 @@ fn cap_fins(state: &mut [KoiState]) {
     }
 }
 
-#[derive(Default, Clone, Copy)]
-struct CurrentExitGrain {
-    e_r: f64,
-    e_ang: f64,
-    start_z: f64,
-    start_d: f64,
-    aft: f64,
-    seed: f64,
-    lane: f64,
-    prev_x: f64,
-    prev_y: f64,
-    tone: u8,
-    rad_scale: f32,
-    shade: f32,
-    salt_override: f32,
+/// Place of a grain along the koi, 0 at the snout and 1 at the tail tip. The trail comes last.
+pub fn current_aft(i: usize) -> f64 {
+    current_model().get(i).map_or(1.0, |&source| {
+        sat((base_sculpture().fish[source].p.x + 52.0) / 114.0)
+    })
+}
+
+/// Ticks of the glide from Rest into the circuit.
+const GLIDE_TICKS: usize = 90;
+/// Tick of the circuit where the glide arrives, one lap after the koi leaves its resting place.
+const ARRIVAL: usize = 460;
+/// Bearing where the circuit runs straight to the left, as the resting koi does.
+const JOIN: f64 = 0.25 * TAU;
+/// Radius of the lap where it begins, as a share of the circuit.
+const WIDE: f64 = 1.45;
+/// Tail beat per radian that the koi swims beyond its normal pace.
+const TAIL_BEATS: f64 = 3.0;
+/// Radians that the koi swims while a grain leaves it, and radians left when the first grain may leave.
+const SHED: f64 = 1.1;
+const SHED_FIRST: f64 = 3.2;
+
+/// Rest to work. The same koi swims one lap that spirals in to the circuit, and the trail grows behind its tail.
+struct Glide {
+    tick: usize,
+    /// Radians that the koi still has to swim beyond its normal pace.
+    late: f64,
+    /// Spot on the koi of each grain that becomes the trail.
+    seats: Vec<V>,
+    from: Vec<KoiState>,
+    /// Distance of each grain from its place and light on the model when the glide began.
+    off: Vec<(f64, f64, f64)>,
+    last: Vec<(f64, f64)>,
+}
+
+impl Glide {
+    fn draw(&self, p: f64, state: &mut [KoiState; COUNT]) {
+        let turn = ramp(p, 0.0, 0.80);
+        let course = Course {
+            join: JOIN,
+            // Only the end of the trail is still on the straight water by then.
+            bend: ramp(p, 0.55, 0.95),
+            wide: mix(WIDE, 1.0, ramp(p, 0.08, 0.85)),
+            // The view looks down into the turn, so the koi never folds up at the end of the loop.
+            tilt: mix(0.09, CIRCUIT.tilt, ramp(p, 0.0, 0.50)) - 0.36 * ramp(p, 0.0, 0.42) * ramp(p, 0.92, 0.46),
+            roll: mix(0.045, CIRCUIT.roll, turn),
+            zoom: mix(1.25, 1.0, turn),
+            shift: V::new(-51.0, 4.0, 0.0)
+                .scale(1.0 - ramp(p, 0.0, 0.32))
+                .add(V::new(3.0, -9.0, 0.0).scale(ramp(p, 0.0, 0.34) * ramp(p, 0.90, 0.40))),
+        };
+        let rider = |j: usize| Some((self.seats[j], self.from[L3_BODY_COUNT + j].d));
+        // The koi starts from rest, so it first holds back the pace of the circuit.
+        let start = ARRIVAL - GLIDE_TICKS;
+        let pace = GLIDE_TICKS as f64 * (current_orbit(start + 1) - current_orbit(start));
+        let late = self.late * (1.0 - ease(p)) + pace * p * (1.0 - p).powi(4);
+        current_scene(start + self.tick, late, course, rider, state);
+    }
 }
 
 pub struct CurrentState {
     tick: usize,
     frames: Option<Frames>,
-    exit_grains: Vec<CurrentExitGrain>,
-    exit_tick: u32,
-    exit_active: bool,
+    glide: Option<Glide>,
 }
 
 impl CurrentState {
@@ -873,9 +941,7 @@ impl CurrentState {
         Self {
             tick: 0,
             frames: None,
-            exit_grains: Vec::new(),
-            exit_tick: 0,
-            exit_active: false,
+            glide: None,
         }
     }
 
@@ -883,152 +949,113 @@ impl CurrentState {
         *self = Self::new();
     }
 
-    /// Snapshot the exact live Banked Pond Current hero slots so the inward swirl-into-itself
-    /// exit continues seamlessly with zero frame-1 pop and strictly forward accelerating spin.
-    pub fn start_exit(&mut self, hero: &[KoiState; COUNT], to_perm: &[usize; COUNT]) {
+    /// Start the glide from the resting koi on screen. `perm` gives the pose grain that each slot draws, and
+    /// comes back with the grains of the working koi.
+    pub fn start_glide(&mut self, hero: &[KoiState; COUNT], before: &[(f64, f64)], perm: &mut [usize; COUNT]) {
+        self.tick = (ARRIVAL - GLIDE_TICKS) % 360;
+        self.frames = None;
         let fish = &base_sculpture().fish;
-        let model = current_model();
-        let y_ratio = (32.0 / 38.0) * 0.57_f64.sin();
-        if self.exit_grains.len() != COUNT {
-            self.exit_grains
-                .resize(COUNT, CurrentExitGrain::default());
+        // Every grain of the working koi takes the same grain of the resting koi. A sparkle grain has to stay
+        // one, so its neighbour on the same part steps in where the two koi differ.
+        let mut slot = [0; COUNT];
+        for (k, &i) in perm.iter().enumerate() {
+            slot[i] = k;
         }
-        for i in 0..COUNT {
-            let s = hero[i];
-            let src_idx = to_perm[i];
-            let aft = if src_idx < L3_BODY_COUNT {
-                sat((fish[model[src_idx]].p.x + 52.0) / 114.0)
-            } else {
-                let j = src_idx - L3_BODY_COUNT;
-                0.55 + 0.45 * fract(j as f64 * 0.618_033_988_75 + 0.19)
-            };
-            let mut ex = s.x;
-            let mut ey = s.y;
-            rotate(&mut ex, &mut ey, -CURRENT_ROLL);
-            ey /= y_ratio;
-            let e_r = ex.hypot(ey);
-            let e_ang = ey.atan2(ex);
-            let seed = fract(src_idx as f64 * 0.754_877_666_25 + 0.426);
-            let lane = (src_idx as f64 * 2.399_963).sin() + 0.52 * (src_idx as f64 * 0.718).cos();
-            let salt_val = if s.salt_override >= 0.0 {
-                s.salt_override
-            } else {
-                salt(src_idx as u32) as f32
-            };
-            self.exit_grains[i] = CurrentExitGrain {
-                e_r,
-                e_ang,
-                start_z: s.z,
-                start_d: s.d,
-                aft,
-                seed,
-                lane,
-                prev_x: s.x,
-                prev_y: s.y,
-                tone: s.tone,
-                rad_scale: s.rad_scale,
-                shade: s.shade,
-                salt_override: salt_val,
-            };
+        let mut spare = [true; COUNT];
+        let mut take = [None; COUNT];
+        for (j, &i) in current_model().iter().enumerate() {
+            if sparkle(i as u32) == sparkle(j as u32) {
+                take[j] = Some(i);
+                spare[i] = false;
+            }
         }
-        self.exit_tick = 0;
-        self.exit_active = true;
+        for (j, &i) in current_model().iter().enumerate() {
+            if take[j].is_none() {
+                let g = fish[i];
+                let near = |k: &usize| fish[*k].p.sub(g.p).len3() + if fish[*k].part == g.part { 0.0 } else { 40.0 };
+                let best = (0..COUNT)
+                    .filter(|&k| spare[k] && sparkle(k as u32) == sparkle(j as u32))
+                    .min_by(|a, b| near(a).total_cmp(&near(b)))
+                    .unwrap();
+                take[j] = Some(best);
+                spare[best] = false;
+            }
+        }
+        // The rest slips aft and becomes the trail.
+        for class in [false, true] {
+            let mut rest = (0..COUNT).filter(|&k| spare[k] && sparkle(k as u32) == class);
+            for j in L3_BODY_COUNT..COUNT {
+                if sparkle(j as u32) == class {
+                    take[j] = rest.next();
+                }
+            }
+        }
+        let take = take.map(|i| i.unwrap());
+        for (j, &i) in take.iter().enumerate() {
+            perm[slot[i]] = j;
+        }
+        let mut glide = Glide {
+            tick: 0,
+            late: current_orbit(ARRIVAL - GLIDE_TICKS) - (JOIN - 1.09 / WIDE),
+            seats: take[L3_BODY_COUNT..]
+                .iter()
+                .map(|&i| {
+                    let p = fish[i].p;
+                    let flank = fish.iter().filter(|g| g.part == Part::Body).map(|g| g.p);
+                    let near = flank.min_by(|a, b| a.sub(p).len3().total_cmp(&b.sub(p).len3())).unwrap();
+                    between(near, p, 0.15)
+                })
+                .collect(),
+            from: take.iter().map(|&i| hero[slot[i]]).collect(),
+            off: Vec::new(),
+            last: take.iter().map(|&i| (hero[slot[i]].x, hero[slot[i]].y)).collect(),
+        };
+        let mut model = [KoiState::default(); COUNT];
+        glide.draw(0.0, &mut model);
+        glide.off = take
+            .iter()
+            .zip(&model)
+            .map(|(&i, m)| {
+                let (r, b) = (hero[slot[i]], before[slot[i]]);
+                (2.0 * r.x - b.0 - m.x, 2.0 * r.y - b.1 - m.y, r.d - m.d)
+            })
+            .collect();
+        self.glide = Some(glide);
     }
 
-    pub fn cancel_exit(&mut self) {
-        self.exit_active = false;
-        self.exit_tick = 0;
-    }
-
-    /// Accelerating inward swirl-into-itself collapse for active command/tool work
-    /// (L3 Banked Pond Current). Returns `true` once vanished at the center so the next
-    /// icon can spawn cleanly out of particles.
-    pub fn step_exit(&mut self, reduced_motion: bool, out: &mut [KoiState; COUNT]) -> bool {
-        if reduced_motion || !self.exit_active || self.exit_grains.len() != COUNT {
-            self.exit_active = false;
+    /// Swim one tick of the glide into `state`, which holds the working koi of this tick. Returns true at the end.
+    pub fn step_glide(&mut self, state: &mut [KoiState; COUNT]) -> bool {
+        let Some(glide) = &mut self.glide else {
             return true;
-        }
-        self.exit_tick = (self.exit_tick + 1).min(CURRENT_EXIT_TICKS);
-        let elapsed = f64::from(self.exit_tick) * DT;
-        let speed = TAU / 6.0;
-        let boost = 13.0;
-        let w_in = CURRENT_EXIT_PINCH - 0.04;
-        let a_in = sat((elapsed - 0.04) / w_in);
-        let spin_in = speed
-            * (elapsed.min(CURRENT_EXIT_PINCH)
-                + boost * w_in * (a_in.powi(4) - 0.6 * a_in.powi(5)));
-        let spin_post = if elapsed > CURRENT_EXIT_PINCH {
-            let dt_post = elapsed - CURRENT_EXIT_PINCH;
-            let span_post = (CURRENT_EXIT_END - CURRENT_EXIT_PINCH).max(DT);
-            let p = sat(dt_post / span_post);
-            speed * (1.0 + boost) * dt_post * (1.0 - 0.45 * p)
-        } else {
-            0.0
         };
-        let spin = spin_in + spin_post;
-        let breath = ramp(elapsed, 0.0, 0.09);
-        let wind = ramp(elapsed, 0.09, CURRENT_EXIT_PINCH);
-        let light_morph = ramp(elapsed, 0.11, 0.40);
-        let vanish = ramp(elapsed, CURRENT_EXIT_PINCH - 0.01, CURRENT_EXIT_END);
-        let post_pull = if elapsed > CURRENT_EXIT_PINCH {
-            ramp(elapsed, CURRENT_EXIT_PINCH, CURRENT_EXIT_END)
-        } else {
-            0.0
-        };
-        let flash_env = (-sq((elapsed - CURRENT_EXIT_PINCH) / 0.030)).exp();
-        let y_ratio = (32.0 / 38.0) * 0.57_f64.sin();
-        let u_base = sat((elapsed - 0.09) / (CURRENT_EXIT_PINCH - 0.09));
-
-        for (i, dst) in out.iter_mut().enumerate() {
-            let g = &mut self.exit_grains[i];
-            let u = sat(u_base + 0.34 * u_base * (1.0 - u_base) * (0.48 - g.aft));
-            let contraction = u * u * (3.0 - 2.0 * u);
-            let r0 = g.e_r + 1.4 * breath;
-            let gem = 0.45 + 2.1 * g.aft + 0.25 * g.lane.abs();
-            let mut radius = mix(r0, gem, contraction);
-            if post_pull > 0.0 {
-                radius = mix(radius, 0.35 + 0.70 * g.aft, post_pull);
-            }
-            let ang = g.e_ang + spin + 1.55 * (1.0 - g.aft) * wind;
-            let y_scale = mix(y_ratio, 1.0, contraction);
-            let roll = mix(CURRENT_ROLL, 0.0, contraction);
-            let mut nx = radius * ang.cos();
-            let mut ny = radius * ang.sin() * y_scale;
-            rotate(&mut nx, &mut ny, roll);
-            let nz = mix(g.start_z, -0.28 + 0.14 * g.lane, wind);
-
-            let vx = ((nx - g.prev_x) * 60.0 * mix(0.52, 0.36, wind)).clamp(-130.0, 130.0);
-            let vy = ((ny - g.prev_y) * 60.0 * mix(0.52, 0.36, wind)).clamp(-130.0, 130.0);
-            g.prev_x = nx;
-            g.prev_y = ny;
-
-            let mut glow = (0.084
-                + 0.84 * g.seed.powi(7)
-                + 0.24 * f64::from(g.lane.abs() > 0.97))
-                * (1.0 - 0.5 * ramp(g.aft, 0.81, 1.18));
-            if sparkle(i as u32) {
-                glow *= 0.24;
-            }
-            let sheen = 1.0 + 0.29 * (2.0 * ang + 14.0 * elapsed).sin();
-            let pack = contraction;
-            let density = 1.6 * pack + 44.0 * pack.powi(6);
-            let mut light = mix(g.start_d, glow * sheen, light_morph) / (1.0 + density);
-            light *= 1.0 + pack.powi(3) * (3.2 * f64::from(g.seed > 0.9) - 0.55);
-            if g.aft < 0.05 && g.seed > 0.78 {
-                light += flash_env * 0.28;
-            }
-            light *= 1.0 - vanish;
-
-            let mut row = KoiState::simple(nx, ny, vx, vy, light, nz, g.tone);
-            row.rad_scale = g.rad_scale;
-            row.shade = g.shade;
-            row.salt_override = g.salt_override;
-            *dst = row;
+        glide.tick += 1;
+        let p = glide.tick as f64 / GLIDE_TICKS as f64;
+        let mut model = [KoiState::default(); COUNT];
+        glide.draw(p, &mut model);
+        let (own, arrive) = (1.0 - ramp(p, 0.0, 0.40), ramp(p, 0.90, 1.0));
+        for (j, live) in state.iter_mut().enumerate() {
+            let (m, from, off, last) = (model[j], glide.from[j], glide.off[j], &mut glide.last[j]);
+            let x = mix(m.x + off.0 * own, live.x, arrive);
+            let y = mix(m.y + off.1 * own, live.y, arrive);
+            let (vx, vy) = ((x - last.0) * 0.42 / DT, (y - last.1) * 0.42 / DT);
+            let limit = (130.0 / vx.hypot(vy).max(1.0)).min(1.0);
+            *last = (x, y);
+            let light = (m.d + off.2 * own).max(0.0);
+            let late = noise_hash(j as u32 + 70001);
+            *live = KoiState::simple(
+                x,
+                y,
+                vx * limit,
+                vy * limit,
+                mix(light, live.d, arrive),
+                mix(from.z, live.z, ramp(p, 0.0, 0.8)),
+                if p > 0.15 + 0.5 * late { live.tone } else { from.tone },
+            );
+            live.salt_override = mix(f64::from(from.salt_override), salt(j as u32), ramp(p, 0.0, 0.7)) as f32;
         }
-
-        let done = self.exit_tick >= CURRENT_EXIT_TICKS;
+        let done = glide.tick >= GLIDE_TICKS;
         if done {
-            self.exit_active = false;
+            self.glide = None;
         }
         done
     }
@@ -1040,9 +1067,9 @@ impl CurrentState {
             freeze(state);
         } else {
             let frames = self.frames.get_or_insert_with(|| {
-                current_frame(359, state);
+                current_frame((self.tick + 359) % 360, state);
                 let mut frames = Frames::new(state);
-                current_frame(0, &mut frames.middle);
+                current_frame(self.tick, &mut frames.middle);
                 frames
             });
             self.tick = (self.tick + 1) % 360;

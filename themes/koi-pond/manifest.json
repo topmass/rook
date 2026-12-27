@@ -5,7 +5,7 @@
   "kind": "points",
   "base": "devs",
   "choreography": "koi_pond",
-  "description": "Living golden koi in a dark pond: sculptural 3D koi, acoustic S-curve listening, banked pond current, voice-pulsing lotus, pond raindrops, dual koi with pagoda lantern and paper orb, skipping stone handoffs, twilight surface breach return, and upright agent koi with trailing micro-bubbles.",
+  "description": "Living golden koi in a dark pond: sculptural 3D koi, acoustic S-curve listening, banked pond current, floating ink that opens a ring for every spoken syllable, pond raindrops, dual koi with pagoda lantern and paper orb, skipping stone handoffs, a koi curled into a question mark for waiting, and upright agent koi with trailing micro-bubbles.",
   "palette": {
     "gold": "#E8B45A",
     "amber": "#FF941A",
@@ -35,7 +35,7 @@
     "listening": {"cycle": ["listen"], "level": "in"},
     "transcribing": "transcribe",
     "thinking": {"rook": "koi_twins", "turn": 6.0},
-    "speaking": {"icon": "speak", "level": "out"},
+    "speaking": {"icon": "speak", "level": "out", "motif": ["floating_ink", "breath_pearls"]},
     "result": "result",
     "send": "cascade",
     "open": "koi_current",

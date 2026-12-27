@@ -288,6 +288,43 @@ pub struct BaseSculpture {
     pub wake_source: [usize; AURA],
 }
 
+/// Light gain and tone of each sculpture grain for a koi in profile.
+/// Amber kohaku patches cross a pearl back, the belly falls into shade, and the fins pale toward their tips.
+pub fn coat() -> &'static [(f64, u8); COUNT] {
+    use std::sync::OnceLock;
+    static COAT: OnceLock<[(f64, u8); COUNT]> = OnceLock::new();
+    COAT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let g = base_sculpture().fish[i];
+            let edge = 0.10 * (noise_hash(i as u32 + 6113) - 0.5);
+            match g.part {
+                Part::Body | Part::Arch => {
+                    let (t, h) = (g.u + 0.5 * edge, g.v + edge);
+                    let patch = bell(t - 0.13 - 0.03 * h, 0.075)
+                        .max(bell(t - 0.43 + 0.05 * h, 0.115))
+                        .max(bell(t - 0.76 - 0.04 * h, 0.085))
+                        * ramp(h, 0.62, 0.10);
+                    let row = (5.0 * h.clamp(-1.0, 1.0).asin()).floor();
+                    let scale = 0.80 + 0.36 * (TAU * (17.0 * g.u + 0.5 * row)).sin();
+                    let shade = mix(1.0, 0.58, ramp(h, -0.10, 0.85));
+                    if patch > 0.46 {
+                        (0.80 * scale * shade, 0)
+                    } else if h > 0.42 {
+                        (0.74 * scale * shade, 1)
+                    } else {
+                        (0.72 * scale * shade, 2)
+                    }
+                }
+                Part::Tail | Part::Fan | Part::Dorsal | Part::Pelvic => {
+                    let tone = if g.u < 0.30 { 0 } else if g.u < 0.62 { 1 } else { 2 };
+                    (mix(0.78, 1.04, ease(g.u)), tone)
+                }
+                _ => (1.0, g.tone),
+            }
+        })
+    })
+}
+
 #[inline]
 pub fn koi_radius(t: f64) -> f64 {
     12.9 * (1.0 - (1.0 - t).powf(5.0)).max(0.0).sqrt() * (1.0 - 0.82 * ease((t - 0.27) / 0.76))

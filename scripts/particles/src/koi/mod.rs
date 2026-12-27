@@ -1,67 +1,108 @@
-//! Complete Koi Pond particle theme orchestrator (locked visual redesign + continuous transitions).
+//! The Koi Pond theme: hero icons, one flowing transition between them, the agent pond and the skipping stones.
 //! Runs strictly within MAX_GRAINS (16,384) and keeps Devs 100% untouched.
 
 pub mod agents;
+mod carp;
 pub mod common;
+mod dive;
+mod flow;
 pub mod handoff;
 pub mod idle;
 pub mod listen;
 pub mod raindrops;
-pub mod speaking;
 pub mod thinking;
+pub mod voices;
 pub mod waiting_error;
 
 use std::collections::VecDeque;
 
 use agents::{AgentPlacement, AgentPond, AgentSpec, PondBounds};
 use common::*;
+use dive::KoiDive;
+use flow::{Flow, Launch, Stance};
 use handoff::{HandoffFlight, HandoffKind};
 use idle::IdleState;
-use listen::{CurrentState, ListenState};
+use listen::{CurrentState, ListenState, current_aft};
 use raindrops::RaindropsState;
-use speaking::SpeakingState;
-use thinking::{KOI as TWINS_KOI, ThinkingState, twins_lead_slots};
+use thinking::{ThinkingState, twins_aft};
+use voices::{Motif, Voices};
 use waiting_error::WaitingErrorState;
 
 use crate::presence::MAX_GRAINS;
 
 const MAX_TRANSIENT_FLIGHTS: usize = 3;
-const BASE_TRANSITION_TICKS: u32 = 38;
-const BASE_DISPERSE_TICKS: u32 = 48;
-const MAX_TRANSITION_TICKS: u32 = 66;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum HeroMode {
     Idle,
-    IdleDiveExit,
     Listening,
     Transcribing,
-    ListenDive,
     ActiveCurrent,
-    CurrentSpinExit,
     Speaking,
-    SpeakingExit,
     Result,
     Thinking(usize),
-    DualSpinExit,
     Waiting,
     Error,
     Handoff,
     Passthrough,
 }
 
+/// What the hero grains do this tick.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum MorphKind {
-    Split,
-    Disperse,
+enum Phase {
+    /// The grains draw the icon of `mode`.
+    Live,
+    /// The listening drop falls and its crown rises. The spray lands in the next icon.
+    Dive,
+    /// The resting koi swirls and dives. The next icon rises from the ring it leaves.
+    Plunge,
+    /// The resting koi swims into the circuit of the working koi.
+    Glide,
+    /// The old icon winds into the whirl.
+    Wind,
+    /// The whirl spins off and its grains form the icon of `mode`.
+    Form,
 }
 
-#[derive(Clone, Copy, Default, Debug)]
-struct Residual {
-    dx: f64,
-    dy: f64,
-    dvx: f64,
-    dvy: f64,
+/// The next icon rises out of the pool where the koi dived.
+const RISE: Launch =
+    Launch { ticks: 40, pool: dive::POOL, around: true, size: 0.80, spin: 0.55, fling: 0.25, gravity: 620.0, ..Launch::WHIRL };
+/// The crown of the listening drop falls into the next icon.
+const SPLASH: Launch =
+    Launch { ticks: 50, pool: 38.0, around: true, size: 0.92, spin: 0.42, fling: 0.20, gravity: 620.0, ..Launch::WHIRL };
+/// The working koi melts along its own circuit and spreads over the pond.
+const SPREAD: Launch = Launch { ticks: 62, tilt: 0.455, around: true, size: 0.86, spin: 0.62, fling: 0.10, swim: 2.2, ..Launch::WHIRL };
+
+fn hears(mode: HeroMode) -> bool {
+    matches!(mode, HeroMode::Listening | HeroMode::Transcribing)
+}
+
+fn stance(mode: HeroMode, motif: Motif) -> Stance {
+    match mode {
+        HeroMode::Speaking => motif.stance(),
+        HeroMode::Idle => Stance::Swim { snout: V::new(-52.0, 0.0, 0.0), pitch: 0.045 },
+        HeroMode::Thinking(0) => Stance::Ring(0.605),
+        HeroMode::ActiveCurrent => Stance::Ring(SPREAD.tilt),
+        HeroMode::Result => Stance::Ring(0.306),
+        HeroMode::Error => Stance::Ring(0.574),
+        _ => Stance::Upright,
+    }
+}
+
+/// Landing turn of pose grain `i`: 0 lands first, 1 lands last.
+fn landing(mode: HeroMode, i: usize, pose: &[KoiState; COUNT]) -> f64 {
+    let p = pose[i];
+    let up = (44.0 - p.y) / 100.0;
+    match mode {
+        HeroMode::Idle => sat((base_sculpture().fish[i].p.x + 52.0) / 114.0),
+        HeroMode::Waiting => waiting_error::waiting_aft(i),
+        HeroMode::Thinking(0) => twins_aft(i),
+        HeroMode::ActiveCurrent => current_aft(i),
+        // Water fills these from the middle outward.
+        HeroMode::Result | HeroMode::Error | HeroMode::Speaking => sat(p.x.hypot(p.y) / 60.0),
+        // Drops and lanterns rise from the water line.
+        _ => sat(up),
+    }
 }
 
 fn mode_for_form(name: &str) -> HeroMode {
@@ -90,132 +131,23 @@ fn boxed_states() -> Box<[KoiState; COUNT]> {
         .unwrap()
 }
 
-fn boxed_residuals() -> Box<[Residual; COUNT]> {
-    vec![Residual::default(); COUNT]
-        .into_boxed_slice()
-        .try_into()
-        .unwrap()
-}
-
 fn identity_perm() -> Box<[usize; COUNT]> {
     let v: Vec<usize> = (0..COUNT).collect();
     v.into_boxed_slice().try_into().unwrap()
 }
 
-/// Match outgoing rendered slots to incoming pose indices by polar bearing and (radius + 3*z)
-/// within sectors of 40 grains, matching transitions.cpp:match() so adjacent scales stay together.
-fn match_sector(
-    outgoing: &[KoiState; COUNT],
-    from_perm: &[usize; COUNT],
-    incoming: &[KoiState; COUNT],
-) -> [usize; COUNT] {
-    let mut src: [usize; COUNT] = std::array::from_fn(|i| i);
-    let mut dst: [usize; COUNT] = std::array::from_fn(|i| i);
-
-    let order_src = |idx: &mut [usize]| {
-        idx.sort_by(|&a, &b| {
-            let sa = outgoing[from_perm[a]];
-            let sb = outgoing[from_perm[b]];
-            sa.y.atan2(sa.x).total_cmp(&sb.y.atan2(sb.x))
-        });
-        for chunk in idx.chunks_mut(40) {
-            chunk.sort_by(|&a, &b| {
-                let sa = outgoing[from_perm[a]];
-                let sb = outgoing[from_perm[b]];
-                (sa.x.hypot(sa.y) + 3.0 * sa.z).total_cmp(&(sb.x.hypot(sb.y) + 3.0 * sb.z))
-            });
-        }
-    };
-    let order_dst = |idx: &mut [usize]| {
-        idx.sort_by(|&a, &b| {
-            let sa = incoming[a];
-            let sb = incoming[b];
-            sa.y.atan2(sa.x).total_cmp(&sb.y.atan2(sb.x))
-        });
-        for chunk in idx.chunks_mut(40) {
-            chunk.sort_by(|&a, &b| {
-                let sa = incoming[a];
-                let sb = incoming[b];
-                (sa.x.hypot(sa.y) + 3.0 * sa.z).total_cmp(&(sb.x.hypot(sb.y) + 3.0 * sb.z))
-            });
-        }
-    };
-
-    order_src(&mut src);
-    order_dst(&mut dst);
-
-    let mut out = [0usize; COUNT];
-    for k in 0..COUNT {
-        out[src[k]] = dst[k];
-    }
-    out
-}
-
-/// Split correspondence from Idle/Listening into Dual Koi Current:
-/// keep the 792 lead-koi grains anatomically attached and sector-match the remaining 1,000 wake/partner grains.
-fn match_split(
-    outgoing: &[KoiState; COUNT],
-    from_perm: &[usize; COUNT],
-    incoming: &[KoiState; COUNT],
-) -> [usize; COUNT] {
-    let lead = twins_lead_slots();
-    // Map base_sculpture index -> twins lead index (0..TWINS_KOI) if part of lead koi.
-    let mut base_to_lead = [usize::MAX; COUNT];
-    for (twins_idx, &base_idx) in lead[..TWINS_KOI].iter().enumerate() {
-        base_to_lead[base_idx] = twins_idx;
-    }
-
-    let mut out = [0usize; COUNT];
-    let mut rem_src = Vec::with_capacity(COUNT - TWINS_KOI);
-    for slot in 0..COUNT {
-        let base_idx = from_perm[slot];
-        let mapped = base_to_lead[base_idx];
-        if mapped < TWINS_KOI {
-            out[slot] = mapped;
-        } else {
-            rem_src.push(slot);
-        }
-    }
-    let mut rem_dst: Vec<usize> = (TWINS_KOI..COUNT).collect();
-
-    rem_src.sort_by(|&a, &b| {
-        let sa = outgoing[from_perm[a]];
-        let sb = outgoing[from_perm[b]];
-        sa.y.atan2(sa.x).total_cmp(&sb.y.atan2(sb.x))
-    });
-    for chunk in rem_src.chunks_mut(40) {
-        chunk.sort_by(|&a, &b| {
-            let sa = outgoing[from_perm[a]];
-            let sb = outgoing[from_perm[b]];
-            (sa.x.hypot(sa.y) + 3.0 * sa.z).total_cmp(&(sb.x.hypot(sb.y) + 3.0 * sb.z))
-        });
-    }
-    rem_dst.sort_by(|&a, &b| {
-        let sa = incoming[a];
-        let sb = incoming[b];
-        sa.y.atan2(sa.x).total_cmp(&sb.y.atan2(sb.x))
-    });
-    for chunk in rem_dst.chunks_mut(40) {
-        chunk.sort_by(|&a, &b| {
-            let sa = incoming[a];
-            let sb = incoming[b];
-            (sa.x.hypot(sa.y) + 3.0 * sa.z).total_cmp(&(sb.x.hypot(sb.y) + 3.0 * sb.z))
-        });
-    }
-    for (slot, dst) in rem_src.into_iter().zip(rem_dst) {
-        out[slot] = dst;
-    }
-    out
-}
-
 pub struct KoiPond {
     mode: HeroMode,
-    outgoing_mode: Option<HeroMode>,
-    morph_kind: MorphKind,
+    phase: Phase,
+    flow: Flow,
     idle: IdleState,
     listen: ListenState,
     current: CurrentState,
-    speaking: SpeakingState,
+    speaking: Voices,
+    /// Speaking icons of the theme, and how many times Rook has started to speak.
+    motifs: Vec<Motif>,
+    talks: usize,
+    dive: KoiDive,
     raindrops: RaindropsState,
     thinking: ThinkingState,
     waiting: WaitingErrorState,
@@ -227,7 +159,6 @@ pub struct KoiPond {
     pending_births: Vec<String>,
     handoff_form_triggered: bool,
     hero: Box<[KoiState; COUNT]>,
-    from_pose: Box<[KoiState; COUNT]>,
     target_pose: Box<[KoiState; COUNT]>,
     idle_base: Box<[KoiState; COUNT]>,
     listen_pose: Box<[KoiState; COUNT]>,
@@ -236,18 +167,16 @@ pub struct KoiPond {
     handoff_peel_base: Box<[KoiState; COUNT]>,
     world_hero: Box<[KoiState; COUNT]>,
     scratch_pose: Box<[KoiState; COUNT]>,
-    from_perm: Box<[usize; COUNT]>,
-    to_perm: Box<[usize; COUNT]>,
-    residual: Box<[Residual; COUNT]>,
-    residual_active: bool,
-    residual_age: f64,
+    /// Pose grain that each GPU slot draws. It survives between changes so no grain ever jumps.
+    perm: Box<[usize; COUNT]>,
+    /// Hero positions one tick ago, for the true velocity of each grain.
+    before: Vec<(f64, f64)>,
     hero_was_world: bool,
     agent_scratch: Vec<KoiState>,
     transient_scratch: Vec<KoiState>,
     gpu_rows: Vec<[f32; 12]>,
-    trans_ticks: u32,
-    trans_len: u32,
     anchor_y: f32,
+    anchor_speed: f64,
     anchor_inited: bool,
     err_strength: f32,
     carry_offset: [f32; 2],
@@ -262,20 +191,21 @@ impl KoiPond {
         idle.step(false, false, &mut hero);
         let mut idle_base = boxed_states();
         idle_base.copy_from_slice(hero.as_slice());
-        let mut from_pose = boxed_states();
-        from_pose.copy_from_slice(hero.as_slice());
         let mut target_pose = boxed_states();
         target_pose.copy_from_slice(hero.as_slice());
         let mut handoff_peel_base = boxed_states();
         handoff_peel_base.copy_from_slice(hero.as_slice());
         Self {
             mode: HeroMode::Idle,
-            outgoing_mode: None,
-            morph_kind: MorphKind::Disperse,
+            phase: Phase::Live,
+            flow: Flow::new(),
             idle,
             listen: ListenState::new(),
             current: CurrentState::new(),
-            speaking: SpeakingState::new(),
+            speaking: Voices::new(),
+            motifs: Vec::new(),
+            talks: 0,
+            dive: KoiDive::new(),
             raindrops: RaindropsState::new(),
             thinking: ThinkingState::new(),
             waiting: WaitingErrorState::new(),
@@ -286,7 +216,6 @@ impl KoiPond {
             queued_flights: VecDeque::new(),
             pending_births: Vec::new(),
             handoff_form_triggered: false,
-            from_pose,
             target_pose,
             idle_base,
             listen_pose: boxed_states(),
@@ -295,19 +224,15 @@ impl KoiPond {
             handoff_peel_base,
             world_hero: boxed_states(),
             scratch_pose: boxed_states(),
-            from_perm: identity_perm(),
-            to_perm: identity_perm(),
-            residual: boxed_residuals(),
-            residual_active: false,
-            residual_age: 0.0,
+            perm: identity_perm(),
+            before: hero.iter().map(|r| (r.x, r.y)).collect(),
             hero_was_world: false,
             hero,
             agent_scratch: Vec::with_capacity(2048),
             transient_scratch: Vec::with_capacity(1024),
             gpu_rows: Vec::with_capacity(4096),
-            trans_ticks: BASE_TRANSITION_TICKS,
-            trans_len: BASE_TRANSITION_TICKS,
             anchor_y: 0.0,
+            anchor_speed: 0.0,
             anchor_inited: false,
             err_strength: 0.0,
             carry_offset: [0.0; 2],
@@ -456,6 +381,22 @@ impl KoiPond {
         self.err_strength
     }
 
+    /// Set the Speaking icons of the theme. Rook takes the next one each time it starts to speak.
+    pub fn choose_motifs(&mut self, motifs: &[Motif]) {
+        if self.motifs != motifs {
+            self.motifs = motifs.to_vec();
+            self.talks = 0;
+        }
+    }
+
+    /// Each talk starts on the next Speaking icon of the theme.
+    fn next_motif(&mut self) {
+        if !self.motifs.is_empty() {
+            self.speaking.choose(self.motifs[self.talks % self.motifs.len()]);
+            self.talks += 1;
+        }
+    }
+
     pub fn has_flight(&self) -> bool {
         self.hero_flight.is_some()
             || !self.transient_flights.is_empty()
@@ -516,7 +457,7 @@ impl KoiPond {
     }
 
     /// Step a single non-handoff HeroMode simulation into `dst` without disturbing other modes.
-    /// Returns `(target_err, dive_done)`.
+    /// Returns the error strength of that mode.
     #[allow(clippy::too_many_arguments)]
     fn step_mode(
         &mut self,
@@ -527,16 +468,12 @@ impl KoiPond {
         mic_level: f32,
         passthrough_goals: &[[f32; 4]],
         dst: &mut [KoiState; COUNT],
-    ) -> (f32, bool) {
+    ) -> f32 {
         match mode {
             HeroMode::Idle => {
                 self.idle.step(quiet, reduced_motion, &mut self.idle_base);
                 dst.copy_from_slice(self.idle_base.as_slice());
-                (0.0, false)
-            }
-            HeroMode::IdleDiveExit => {
-                let done = self.idle.step_dive_exit(reduced_motion, dst);
-                (0.0, done)
+                0.0
             }
             HeroMode::Listening => {
                 self.listen.step(
@@ -546,7 +483,7 @@ impl KoiPond {
                     &mut self.listen_pose,
                 );
                 dst.copy_from_slice(self.listen_pose.as_slice());
-                (0.0, false)
+                0.0
             }
             HeroMode::Transcribing => {
                 self.listen.step(
@@ -556,51 +493,34 @@ impl KoiPond {
                     &mut self.listen_pose,
                 );
                 dst.copy_from_slice(self.listen_pose.as_slice());
-                (0.0, false)
-            }
-            HeroMode::ListenDive => {
-                let done = self.listen.step_dive(reduced_motion, &mut self.listen_pose);
-                dst.copy_from_slice(self.listen_pose.as_slice());
-                (0.0, done)
+                0.0
             }
             HeroMode::ActiveCurrent => {
                 self.current.step(reduced_motion, &mut self.current_pose);
                 dst.copy_from_slice(self.current_pose.as_slice());
-                (0.0, false)
-            }
-            HeroMode::CurrentSpinExit => {
-                let done = self.current.step_exit(reduced_motion, dst);
-                (0.0, done)
+                0.0
             }
             HeroMode::Speaking => {
                 self.speaking
                     .step(raw_level.map(f64::from), reduced_motion, &mut self.speaking_pose);
                 dst.copy_from_slice(self.speaking_pose.as_slice());
-                (0.0, false)
-            }
-            HeroMode::SpeakingExit => {
-                let done = self.speaking.step_exit(reduced_motion, dst);
-                (0.0, done)
+                0.0
             }
             HeroMode::Result => {
                 self.raindrops.step(reduced_motion, dst);
-                (0.0, false)
+                0.0
             }
             HeroMode::Thinking(icon) => {
                 self.thinking.step(icon, reduced_motion, dst);
-                (0.0, false)
-            }
-            HeroMode::DualSpinExit => {
-                let done = self.thinking.step_dual_exit(reduced_motion, dst);
-                (0.0, done)
+                0.0
             }
             HeroMode::Waiting => {
                 self.waiting.step_waiting(reduced_motion, dst);
-                (0.0, false)
+                0.0
             }
             HeroMode::Error => {
                 let err = self.error.step_error(reduced_motion, dst);
-                (err, false)
+                err
             }
             HeroMode::Passthrough => {
                 for (i, out) in dst.iter_mut().enumerate() {
@@ -618,156 +538,82 @@ impl KoiPond {
                         *out = KoiState::simple(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1);
                     }
                 }
-                (0.0, false)
+                0.0
             }
-            HeroMode::Handoff => (0.0, false),
+            HeroMode::Handoff => 0.0,
         }
     }
 
-    fn classify_morph(from: HeroMode, to: HeroMode) -> MorphKind {
-        match (from, to) {
-            // Explicit paired custom choreography: Idle koi splits directly into Twin Koi Current.
-            (HeroMode::Idle, HeroMode::Thinking(0)) => MorphKind::Split,
-            // Universal Particle-First two-stage grammar: finished custom exits (IdleDiveExit,
-            // ListenDive, DualSpinExit, CurrentSpinExit, SpeakingExit) and all unchoreographed
-            // transitions spawn the incoming icon cleanly out of particles via Disperse.
-            _ => MorphKind::Disperse,
+    /// Bring the hero grains back to local coordinates after a stone flight.
+    fn localize(&mut self) {
+        if self.hero_was_world {
+            let ay = f64::from(self.anchor_y);
+            for (r, b) in self.hero.iter_mut().zip(&mut self.before) {
+                r.y -= ay;
+                b.1 -= ay;
+            }
+            self.hero_was_world = false;
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn begin_transition(
+    /// Each slot draws its grain of the pose, at the size of that grain.
+    fn draw_pose(&mut self) {
+        for (r, &j) in self.hero.iter_mut().zip(self.perm.iter()) {
+            *r = self.target_pose[j];
+            if r.salt_override < 0.0 {
+                r.salt_override = salt(j as u32) as f32;
+            }
+        }
+    }
+
+    fn begin_wind(&mut self, from: HeroMode, loose: bool) {
+        let motif = self.speaking.motif();
+        let stance = stance(from, motif);
+        if loose {
+            self.flow.wind(&self.hero, &self.before, Stance::Upright, |_| false, true);
+        } else {
+            self.flow.wind(&self.hero, &self.before, stance, |_| from == HeroMode::Idle, false);
+        }
+        self.phase = Phase::Wind;
+    }
+
+    /// Form the icon of the newest request from the loose grains on screen.
+    fn begin_form(
         &mut self,
-        from_mode: HeroMode,
-        to_mode: HeroMode,
+        to: HeroMode,
+        launch: Launch,
         quiet: bool,
-        reduced_motion: bool,
         raw_level: Option<f32>,
         mic_level: f32,
         passthrough_goals: &[[f32; 4]],
     ) {
-        if reduced_motion {
-            self.outgoing_mode = None;
-            self.trans_ticks = self.trans_len;
-            self.residual_active = false;
-            self.to_perm = identity_perm();
-            self.from_perm = identity_perm();
-            return;
+        if hears(to) {
+            self.listen.enter_listening();
         }
-
-        // Convert world-space hero back to local coordinates if coming out of Handoff.
-        if self.hero_was_world {
-            let ay = f64::from(self.anchor_y);
-            for r in self.hero.iter_mut() {
-                r.y -= ay;
-            }
-            self.hero_was_world = false;
+        if to == HeroMode::Speaking {
+            self.next_motif();
         }
-
-        // Keep outgoing pose live (unless it was Handoff or a finished vanish exit, which stays
-        // anchored at the vanished hero snapshot while the incoming icon births from particles).
-        let vanished_exit = matches!(
-            from_mode,
-            HeroMode::IdleDiveExit
-                | HeroMode::ListenDive
-                | HeroMode::DualSpinExit
-                | HeroMode::CurrentSpinExit
-                | HeroMode::SpeakingExit
+        if to == HeroMode::Result {
+            // Each result opens with its first drop, once the pond is there.
+            self.raindrops.reset(launch.ticks.saturating_sub(Launch::WHIRL.ticks) as i32);
+        }
+        let mut pose = std::mem::replace(&mut self.target_pose, boxed_states());
+        self.step_mode(to, quiet, false, raw_level, mic_level, passthrough_goals, &mut pose);
+        self.target_pose = pose;
+        let pose = &self.target_pose;
+        let motif = self.speaking.motif();
+        self.flow.spin_off(
+            &self.hero,
+            &self.before,
+            pose,
+            stance(to, motif),
+            |_| to == HeroMode::Idle,
+            |i| landing(to, i, pose),
+            launch,
         );
-        let live_outgoing = if from_mode == HeroMode::Handoff || vanished_exit {
-            self.from_pose.copy_from_slice(self.hero.as_slice());
-            self.from_perm = identity_perm();
-            None
-        } else {
-            self.from_perm.copy_from_slice(self.to_perm.as_slice());
-            let mut from_snap = std::mem::replace(&mut self.scratch_pose, boxed_states());
-            self.step_mode(
-                from_mode,
-                quiet,
-                false,
-                raw_level,
-                mic_level,
-                passthrough_goals,
-                &mut from_snap,
-            );
-            self.from_pose.copy_from_slice(from_snap.as_slice());
-            self.scratch_pose = from_snap;
-            Some(from_mode)
-        };
-
-        // Measure interruption residual between the currently displayed hero and the live outgoing pose
-        // so mid-transition interruptions never pop (PARITY_AUDIT.md:154-156).
-        let mut max_res = 0.0_f64;
-        for i in 0..COUNT {
-            let cur = self.hero[i];
-            let src = self.from_pose[self.from_perm[i]];
-            let dx = cur.x - src.x;
-            let dy = cur.y - src.y;
-            let cur_vx = if cur.stone_or_crest < 0.0 { 0.0 } else { cur.vx };
-            let cur_vy = if cur.stone_or_crest < 0.0 { 0.0 } else { cur.vy };
-            let src_vx = if src.stone_or_crest < 0.0 { 0.0 } else { src.vx };
-            let src_vy = if src.stone_or_crest < 0.0 { 0.0 } else { src.vy };
-            self.residual[i] = Residual {
-                dx,
-                dy,
-                dvx: (cur_vx - src_vx).clamp(-240.0, 240.0),
-                dvy: (cur_vy - src_vy).clamp(-240.0, 240.0),
-            };
-            max_res = max_res.max(dx.hypot(dy));
-        }
-        self.residual_active = max_res > 0.15;
-        self.residual_age = 0.0;
-
-        // Sample the live incoming pose once (continuing its own clock!) to build the one-time
-        // correspondence permutation and size the transition duration.
-        let mut to_snap = std::mem::replace(&mut self.scratch_pose, boxed_states());
-        self.step_mode(
-            to_mode,
-            quiet,
-            false,
-            raw_level,
-            mic_level,
-            passthrough_goals,
-            &mut to_snap,
-        );
-        self.target_pose.copy_from_slice(to_snap.as_slice());
-        self.scratch_pose = to_snap;
-
-        let kind = Self::classify_morph(from_mode, to_mode);
-        let next_perm = match kind {
-            MorphKind::Split => match_split(&self.from_pose, &self.from_perm, &self.target_pose),
-            MorphKind::Disperse => {
-                match_sector(&self.from_pose, &self.from_perm, &self.target_pose)
-            }
-        };
-        self.to_perm.copy_from_slice(&next_perm);
-
-        // Compute dynamic duration D based on matched travel distance so dispersion-reformation
-        // and long moves always breathe smoothly.
-        let mut max_dist = 0.0_f64;
-        for i in 0..COUNT {
-            let a = self.from_pose[self.from_perm[i]];
-            let b = self.target_pose[self.to_perm[i]];
-            if a.d > 0.02 || b.d > 0.02 {
-                max_dist = max_dist.max((b.x - a.x).hypot(b.y - a.y));
-            }
-        }
-        let base_ticks = if kind == MorphKind::Disperse {
-            BASE_DISPERSE_TICKS
-        } else {
-            BASE_TRANSITION_TICKS
-        };
-        let extra = ((max_dist - 48.0).max(0.0) * 0.25).round() as u32;
-        self.trans_len = (base_ticks + extra).min(MAX_TRANSITION_TICKS);
-        // Apply Designer's 3-frame earlier Disperse spawn lead after vanished custom exits,
-        // trimming the empty dark beat from ~100 ms down to ~33-50 ms.
-        self.trans_ticks = if kind == MorphKind::Disperse && vanished_exit {
-            3.min(self.trans_len.saturating_sub(1))
-        } else {
-            0
-        };
-        self.morph_kind = kind;
-        self.outgoing_mode = live_outgoing;
+        self.perm.copy_from_slice(self.flow.perm());
+        self.mode = to;
+        self.phase = Phase::Form;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -841,88 +687,13 @@ impl KoiPond {
             self.handoff_form_triggered = true;
         }
 
-        // Two-stage custom exit routing:
-        // - Idle -> Listening/Transcribing: Idle koi dive-exit -> Disperse spawn into Listening drop.
-        // - Listening/Transcribing -> any non-listening target: Drop gravity fall + 9-flute crown splash -> Disperse.
-        // - Speaking -> any non-speaking target: Water sphere 3D whirlpool + micro-mist vanish -> Disperse.
-        // - Thinking(0) -> any non-twins target: Dual Koi 16x inward whip vanish -> Disperse.
-        // - ActiveCurrent -> any non-current target: Banked Pond Current swirl-in vanish -> Disperse.
         let effective = if self.hero_flight.is_some() {
-            self.idle.cancel_dive_exit();
-            self.listen.cancel_dive();
-            self.thinking.cancel_dual_exit();
-            self.current.cancel_exit();
-            self.speaking.cancel_exit();
             HeroMode::Handoff
-        } else if self.mode == HeroMode::IdleDiveExit {
-            if matches!(requested, HeroMode::Handoff) || reduced_motion {
-                self.idle.cancel_dive_exit();
-                requested
-            } else {
-                HeroMode::IdleDiveExit
-            }
-        } else if self.mode == HeroMode::DualSpinExit {
-            if matches!(requested, HeroMode::Handoff) || reduced_motion {
-                self.thinking.cancel_dual_exit();
-                requested
-            } else {
-                HeroMode::DualSpinExit
-            }
-        } else if self.mode == HeroMode::CurrentSpinExit {
-            if matches!(requested, HeroMode::Handoff) || reduced_motion {
-                self.current.cancel_exit();
-                requested
-            } else {
-                HeroMode::CurrentSpinExit
-            }
-        } else if self.mode == HeroMode::SpeakingExit {
-            if matches!(requested, HeroMode::Handoff) || reduced_motion {
-                self.speaking.cancel_exit();
-                requested
-            } else {
-                HeroMode::SpeakingExit
-            }
-        } else if self.mode == HeroMode::ListenDive {
-            if matches!(requested, HeroMode::Handoff) || reduced_motion {
-                self.listen.cancel_dive();
-                requested
-            } else {
-                HeroMode::ListenDive
-            }
-        } else if self.mode == HeroMode::Idle
-            && matches!(requested, HeroMode::Listening | HeroMode::Transcribing)
-            && !reduced_motion
-        {
-            HeroMode::IdleDiveExit
-        } else if self.mode == HeroMode::Thinking(0)
-            && !matches!(requested, HeroMode::Thinking(0) | HeroMode::Handoff)
-            && !reduced_motion
-        {
-            HeroMode::DualSpinExit
-        } else if self.mode == HeroMode::ActiveCurrent
-            && !matches!(requested, HeroMode::ActiveCurrent | HeroMode::Handoff)
-            && !reduced_motion
-        {
-            HeroMode::CurrentSpinExit
-        } else if self.mode == HeroMode::Speaking
-            && !matches!(requested, HeroMode::Speaking | HeroMode::Handoff)
-            && !reduced_motion
-        {
-            HeroMode::SpeakingExit
-        } else if matches!(self.mode, HeroMode::Listening | HeroMode::Transcribing)
-            && !matches!(
-                requested,
-                HeroMode::Listening | HeroMode::Transcribing | HeroMode::Handoff
-            )
-            && !reduced_motion
-        {
-            self.listen.start_dive();
-            HeroMode::ListenDive
         } else {
             requested
         };
 
-        let target_anchor = if matches!(effective, HeroMode::Idle | HeroMode::IdleDiveExit | HeroMode::Handoff) {
+        let target_anchor = if matches!(effective, HeroMode::Idle | HeroMode::Handoff) {
             rest_y
         } else {
             form_y
@@ -932,68 +703,19 @@ impl KoiPond {
         } else {
             target_anchor
         };
-        if !self.anchor_inited {
+        if !self.anchor_inited || reduced_motion {
             self.anchor_y = target_anchor;
+            self.anchor_speed = 0.0;
             self.anchor_inited = true;
         } else {
-            self.anchor_y += (target_anchor - self.anchor_y) * 0.14;
+            let mut y = f64::from(self.anchor_y);
+            spring_step_1d(&mut y, &mut self.anchor_speed, f64::from(target_anchor), 11.0);
+            self.anchor_y = y as f32;
         }
 
-        // Detect state switches and prepare continuous two-live-pose morphs.
-        if effective != self.mode {
-            let seamless_pair = matches!(
-                (self.mode, effective),
-                (HeroMode::Idle, HeroMode::IdleDiveExit)
-                    | (HeroMode::Listening, HeroMode::Transcribing)
-                    | (HeroMode::Transcribing, HeroMode::Listening)
-                    | (HeroMode::Listening, HeroMode::ListenDive)
-                    | (HeroMode::Transcribing, HeroMode::ListenDive)
-                    | (HeroMode::Thinking(0), HeroMode::DualSpinExit)
-                    | (HeroMode::ActiveCurrent, HeroMode::CurrentSpinExit)
-                    | (HeroMode::Speaking, HeroMode::SpeakingExit)
-            );
-            let prev_mode = self.mode;
-            if effective == HeroMode::IdleDiveExit {
-                self.idle.start_dive_exit(&self.hero, &self.to_perm);
-                self.outgoing_mode = None;
-                self.residual_active = false;
-                self.trans_ticks = self.trans_len;
-                self.from_perm = identity_perm();
-                self.to_perm = identity_perm();
-            } else if effective == HeroMode::DualSpinExit {
-                // Capture the exact currently displayed hero slots so the accelerating 16x inward
-                // whip continues seamlessly from live Dual Koi with zero snap or backward turn.
-                self.thinking.start_dual_exit(&self.hero, &self.to_perm);
-                self.outgoing_mode = None;
-                self.residual_active = false;
-                self.trans_ticks = self.trans_len;
-                self.from_perm = identity_perm();
-                self.to_perm = identity_perm();
-            } else if effective == HeroMode::CurrentSpinExit {
-                // Capture the exact currently displayed Banked Pond Current slots so the inward
-                // swirl-into-itself exit continues seamlessly with zero snap or backward turn.
-                self.current.start_exit(&self.hero, &self.to_perm);
-                self.outgoing_mode = None;
-                self.residual_active = false;
-                self.trans_ticks = self.trans_len;
-                self.from_perm = identity_perm();
-                self.to_perm = identity_perm();
-            } else if effective == HeroMode::SpeakingExit {
-                // Capture the exact currently displayed Water Sphere slots for the fixed-tilt 3D
-                // liquid whirlpool -> caustic micro-mist ring vanish exit.
-                self.speaking.start_exit(&self.hero, &self.to_perm);
-                self.outgoing_mode = None;
-                self.residual_active = false;
-                self.trans_ticks = self.trans_len;
-                self.from_perm = identity_perm();
-                self.to_perm = identity_perm();
-            } else if effective == HeroMode::ListenDive {
-                self.outgoing_mode = None;
-                self.residual_active = false;
-                self.trans_ticks = self.trans_len;
-            } else if effective == HeroMode::Handoff {
-                self.outgoing_mode = None;
-                self.residual_active = false;
+        if effective == HeroMode::Handoff {
+            if self.mode != HeroMode::Handoff {
+                self.phase = Phase::Live;
                 self.handoff_peel_base.copy_from_slice(self.hero.as_slice());
                 if !self.hero_was_world {
                     let ay = f64::from(prev_anchor_y);
@@ -1001,21 +723,44 @@ impl KoiPond {
                         r.y += ay;
                     }
                 }
-            } else if !seamless_pair {
-                if matches!(effective, HeroMode::Listening | HeroMode::Transcribing) {
-                    self.listen.enter_listening();
-                }
-                self.begin_transition(
-                    prev_mode,
-                    effective,
-                    quiet,
-                    reduced_motion,
-                    raw_level,
-                    mic_level,
-                    passthrough_goals,
-                );
+                self.mode = HeroMode::Handoff;
+            }
+        } else if reduced_motion {
+            // Reduced motion swaps the icon at once.
+            self.localize();
+            self.phase = Phase::Live;
+            self.perm = identity_perm();
+            if effective == HeroMode::Speaking && self.mode != effective {
+                self.next_motif();
             }
             self.mode = effective;
+        } else if self.phase == Phase::Live && hears(self.mode) && hears(effective) {
+            self.mode = effective;
+        } else if self.phase == Phase::Live && self.mode != effective {
+            self.localize();
+            if hears(self.mode) {
+                self.listen.start_dive();
+                self.phase = Phase::Dive;
+            } else if self.mode == HeroMode::Idle && hears(effective) {
+                self.idle.calm(&mut self.idle_base);
+                self.dive.start(&self.hero, &self.before, &self.idle_base, &self.perm);
+                self.phase = Phase::Plunge;
+            } else if self.mode == HeroMode::Idle && effective == HeroMode::ActiveCurrent {
+                self.current.start_glide(&self.hero, &self.before, &mut self.perm);
+                self.mode = effective;
+                self.phase = Phase::Glide;
+            } else if self.mode == HeroMode::ActiveCurrent && effective == HeroMode::Result {
+                self.begin_form(effective, SPREAD, quiet, raw_level, mic_level, passthrough_goals);
+            } else {
+                self.begin_wind(self.mode, self.mode == HeroMode::Handoff);
+            }
+        } else if matches!(self.phase, Phase::Form | Phase::Glide) && self.mode != effective {
+            if hears(self.mode) && hears(effective) {
+                self.mode = effective;
+            } else {
+                // The grains already fly, so a short whirl gathers them for the newer request.
+                self.begin_wind(self.mode, true);
+            }
         }
 
         // Smooth carry lag (window drag feel) + tether offset.
@@ -1033,9 +778,12 @@ impl KoiPond {
             }
         }
 
-        // Advance hero simulations. During transitions, BOTH outgoing and incoming run live at 60 Hz!
+        // Advance the hero. The incoming icon runs live while its grains form it.
         let mut target_err = 0.0_f32;
         let mut hero_in_world = false;
+        for (b, r) in self.before.iter_mut().zip(self.hero.iter()) {
+            *b = (r.x, r.y);
+        }
         if effective == HeroMode::Handoff {
             // Keep calm base idle ticking in world coordinates for the stone's return.
             self.idle.step(true, reduced_motion, &mut self.idle_base);
@@ -1077,104 +825,59 @@ impl KoiPond {
                         }
                     }
                     self.hero_flight = None;
-                    for r in self.hero.iter_mut() {
+                    for (r, b) in self.hero.iter_mut().zip(&mut self.before) {
                         r.y -= ay;
+                        b.1 -= ay;
                     }
                     hero_in_world = false;
-                    self.to_perm = identity_perm();
-                    self.from_perm = identity_perm();
-                    if matches!(requested, HeroMode::Idle | HeroMode::Handoff) {
-                        self.mode = HeroMode::Idle;
-                        self.outgoing_mode = None;
-                        self.trans_ticks = self.trans_len;
-                    } else {
-                        // Never force Idle when Rook already moved into an active state.
-                        self.begin_transition(
-                            HeroMode::Idle,
-                            requested,
-                            quiet,
-                            reduced_motion,
-                            raw_level,
-                            mic_level,
-                            passthrough_goals,
-                        );
-                        self.mode = requested;
-                    }
+                    self.perm = identity_perm();
+                    self.mode = HeroMode::Idle;
                 }
             } else {
                 self.hero.copy_from_slice(self.idle_base.as_slice());
-                self.to_perm = identity_perm();
+                self.perm = identity_perm();
             }
         } else {
-            // Step outgoing simulation live if a transition is active (and outgoing != incoming).
-            if let Some(out_mode) = self.outgoing_mode {
-                if !reduced_motion && self.trans_ticks < self.trans_len && out_mode != effective {
-                    let mut out_buf = std::mem::replace(&mut self.scratch_pose, boxed_states());
-                    let (out_err, _) = self.step_mode(
-                        out_mode,
-                        quiet,
-                        false,
-                        // Only the active voice channel accepts fresh audio samples; outgoing decays gently.
-                        if out_mode == HeroMode::Speaking {
-                            Some(0.0)
-                        } else {
-                            raw_level
-                        },
-                        if matches!(out_mode, HeroMode::Listening | HeroMode::Transcribing) {
-                            0.0
-                        } else {
-                            mic_level
-                        },
-                        passthrough_goals,
-                        &mut out_buf,
-                    );
-                    self.from_pose.copy_from_slice(out_buf.as_slice());
-                    self.scratch_pose = out_buf;
-                    if out_mode == HeroMode::Error {
-                        let frac = 1.0 - (self.trans_ticks as f32 / self.trans_len.max(1) as f32);
-                        target_err = target_err.max(out_err * frac);
-                    }
+            // Every change of request during the way out costs nothing. Only the last one forms.
+            let launch = match self.phase {
+                Phase::Dive => {
+                    let crest = self.listen.step_dive(&mut self.target_pose);
+                    self.draw_pose();
+                    crest.then_some(SPLASH)
                 }
-            }
-
-            let mut target_buf = std::mem::replace(&mut self.scratch_pose, boxed_states());
-            let (in_err, dive_done) = self.step_mode(
-                effective,
-                quiet,
-                reduced_motion,
-                raw_level,
-                mic_level,
-                passthrough_goals,
-                &mut target_buf,
-            );
-            self.target_pose.copy_from_slice(target_buf.as_slice());
-            self.scratch_pose = target_buf;
-            target_err = target_err.max(in_err);
-            self.blend_hero(reduced_motion);
-
-            if dive_done
-                && matches!(
-                    effective,
-                    HeroMode::IdleDiveExit
-                        | HeroMode::ListenDive
-                        | HeroMode::DualSpinExit
-                        | HeroMode::CurrentSpinExit
-                        | HeroMode::SpeakingExit
-                )
-            {
-                if matches!(requested, HeroMode::Listening | HeroMode::Transcribing) {
-                    self.listen.enter_listening();
+                Phase::Plunge => {
+                    self.idle.step(true, false, &mut self.idle_base);
+                    self.dive.step(&self.idle_base, &self.perm, &mut self.hero).then_some(RISE)
                 }
-                self.begin_transition(
-                    effective,
-                    requested,
+                Phase::Wind => self.flow.step_wind(&mut self.hero).then_some(Launch::WHIRL),
+                _ => None,
+            };
+            if let Some(launch) = launch {
+                self.begin_form(requested, launch, quiet, raw_level, mic_level, passthrough_goals);
+            } else if matches!(self.phase, Phase::Live | Phase::Form | Phase::Glide) {
+                let mut pose = std::mem::replace(&mut self.target_pose, boxed_states());
+                let err = self.step_mode(
+                    self.mode,
                     quiet,
                     reduced_motion,
                     raw_level,
                     mic_level,
                     passthrough_goals,
+                    &mut pose,
                 );
-                self.mode = requested;
+                if self.phase == Phase::Glide && self.current.step_glide(&mut pose) {
+                    self.phase = Phase::Live;
+                }
+                self.target_pose = pose;
+                if self.phase == Phase::Form {
+                    target_err = err * ramp(self.flow.progress(), 0.15, 0.85) as f32;
+                    if self.flow.step_form(&self.target_pose, &mut self.hero) {
+                        self.phase = Phase::Live;
+                    }
+                } else {
+                    target_err = err;
+                    self.draw_pose();
+                }
             }
         }
         self.hero_was_world = hero_in_world;
@@ -1301,177 +1004,5 @@ impl KoiPond {
         }
 
         &self.gpu_rows
-    }
-
-    fn blend_hero(&mut self, reduced_motion: bool) {
-        if reduced_motion || self.trans_ticks >= self.trans_len {
-            for i in 0..COUNT {
-                self.hero[i] = self.target_pose[self.to_perm[i]];
-            }
-            self.trans_ticks = self.trans_len;
-            self.outgoing_mode = None;
-            self.residual_active = false;
-            return;
-        }
-
-        self.trans_ticks += 1;
-        let d_sec = (self.trans_len as f64) * DT;
-        let t_sec = (self.trans_ticks as f64) * DT;
-        if self.residual_active {
-            self.residual_age += DT;
-            if self.residual_age > 0.65 {
-                self.residual_active = false;
-            }
-        }
-        let fish = &base_sculpture().fish;
-        let kind = self.morph_kind;
-        let h_res = self.residual_age;
-        let exp_res = if self.residual_active {
-            (-12.0 * h_res).exp()
-        } else {
-            0.0
-        };
-
-        for i in 0..COUNT {
-            let from_idx = self.from_perm[i];
-            let to_idx = self.to_perm[i];
-            let mut from = self.from_pose[from_idx];
-            let to = self.target_pose[to_idx];
-
-            // Apply exponentially decaying interruption residual to the live source pose (PARITY_AUDIT.md:155).
-            if self.residual_active {
-                let res = self.residual[i];
-                let rx = (res.dx + (res.dvx + 12.0 * res.dx) * h_res) * exp_res;
-                let ry = (res.dy + (res.dvy + 12.0 * res.dy) * h_res) * exp_res;
-                let rvx = (res.dvx - 12.0 * (res.dvx + 12.0 * res.dx) * h_res) * exp_res;
-                let rvy = (res.dvy - 12.0 * (res.dvy + 12.0 * res.dy) * h_res) * exp_res;
-                from.x += rx;
-                from.y += ry;
-                if from.stone_or_crest >= 0.0 {
-                    from.vx += rvx;
-                    from.vy += rvy;
-                }
-            }
-
-            // Compute structured anatomical or staggered delay (zero per-grain random pop delays!).
-            let aft = sat((fish[from_idx.min(COUNT - 1)].p.x + 52.0) / 114.0);
-            let delay = match kind {
-                MorphKind::Split => 0.14 * d_sec * aft,
-                MorphKind::Disperse => 0.22 * d_sec * noise_hash(i as u32 + 173),
-            };
-
-            let span = (d_sec - delay).max(DT);
-            let u = sat((t_sec - delay) / span);
-            let e = u * u * u * (10.0 + u * (-15.0 + u * 6.0));
-            let ep = 30.0 * u * u * (1.0 - u) * (1.0 - u) / span;
-            let w = 4.0 * e * (1.0 - e);
-
-            // Compute smooth trajectory P and analytical velocity V (PARITY_AUDIT.md:140-148).
-            let dx = to.x - from.x;
-            let dy = to.y - from.y;
-            let dist = dx.hypot(dy);
-
-            let (nx, ny, nz);
-            let mut d_blend = mix(from.d, to.d, e);
-
-            match kind {
-                MorphKind::Split => {
-                    // Lead koi keeps body coherence with slight graceful bow; partner rises from wake.
-                    if to_idx < TWINS_KOI {
-                        nx = mix(from.x, to.x, e) - 4.0 * w;
-                        ny = mix(from.y, to.y, e) + 3.5 * w;
-                        nz = mix(from.z, to.z, e) + (5.0 / 48.0) * w;
-                    } else {
-                        let bow = (0.08 * dist).min(10.0);
-                        let (bx, by) = if dist > 1e-3 {
-                            (-dy / dist * bow, dx / dist * bow)
-                        } else {
-                            (0.0, 0.0)
-                        };
-                        nx = mix(from.x, to.x, e) + w * bx;
-                        ny = mix(from.y, to.y, e) + w * by;
-                        nz = mix(from.z, to.z, e) + (4.0 / 48.0) * w;
-                    }
-                }
-                MorphKind::Disperse => {
-                    // Devs-style particle dispersion and reformation: grains peel off on a staggered
-                    // clock, scatter along golden-angle vectors with signed tangential swirl into a
-                    // luminous dust cloud, and gather smoothly into the incoming silhouette.
-                    let env = (std::f64::consts::PI * e).sin();
-                    let s_var = noise_hash(i as u32 + 311);
-                    let spin = if (i & 1) == 0 { 1.0 } else { -1.0 };
-                    let g_ang = (i as f64) * 2.399_963_229_728_653 + 0.65 * spin * e;
-                    let scatter_r = (11.0 + 25.0 * s_var * s_var) * env;
-                    let curl_amp = (0.24 * dist).clamp(6.0, 22.0) * (0.45 + 0.55 * s_var) * spin * env;
-                    let (bx, by) = if dist > 1e-3 {
-                        (-dy / dist * curl_amp, dx / dist * curl_amp)
-                    } else {
-                        (0.0, 0.0)
-                    };
-                    nx = mix(from.x, to.x, e) + scatter_r * g_ang.cos() + bx;
-                    ny = mix(from.y, to.y, e) + scatter_r * g_ang.sin() + by;
-                    nz = mix(from.z, to.z, e) + 0.14 * (s_var - 0.5) * env;
-                    let dust_lift = 0.36 * to.d * env * (0.45 + 0.55 * s_var);
-                    d_blend = mix(from.d, to.d, e) * (1.0 - 0.24 * env * (1.0 - s_var))
-                        + dust_lift * (1.0 - sat(from.d * 3.0) * 0.72);
-                }
-            }
-
-            let from_vx = if from.stone_or_crest < 0.0 { 0.0 } else { from.vx };
-            let from_vy = if from.stone_or_crest < 0.0 { 0.0 } else { from.vy };
-            let to_vx = if to.stone_or_crest < 0.0 { 0.0 } else { to.vx };
-            let to_vy = if to.stone_or_crest < 0.0 { 0.0 } else { to.vy };
-            let mut vx = mix(from_vx, to_vx, e) + ep * dx;
-            let mut vy = mix(from_vy, to_vy, e) + ep * dy;
-            let spd = vx.hypot(vy);
-            if spd > 130.0 {
-                let s = 130.0 / spd;
-                vx *= s;
-                vy *= s;
-            }
-
-            let mut out = if e < 0.5 { from } else { to };
-            out.x = nx;
-            out.y = ny;
-            out.z = nz;
-            out.d = d_blend;
-            out.vx = vx;
-            out.vy = vy;
-            out.rad_scale = mix(f64::from(from.rad_scale), f64::from(to.rad_scale), e) as f32;
-            out.shade = mix(f64::from(from.shade), f64::from(to.shade), e) as f32;
-
-            // Keep slot salt continuous across permutation changes.
-            let from_salt = if from.salt_override >= 0.0 {
-                f64::from(from.salt_override)
-            } else {
-                salt(from_idx as u32)
-            };
-            let to_salt = if to.salt_override >= 0.0 {
-                f64::from(to.salt_override)
-            } else {
-                salt(to_idx as u32)
-            };
-            out.salt_override = mix(from_salt, to_salt, e) as f32;
-
-            if from.stone_or_crest.abs() > 0.001 || to.stone_or_crest.abs() > 0.001 {
-                if e < 0.45 {
-                    out.stone_or_crest = from.stone_or_crest * (1.0 - e / 0.45) as f32;
-                    if from.stone_or_crest < -0.001 {
-                        out.vx = from.vx;
-                        out.vy = from.vy;
-                    }
-                } else if e > 0.55 {
-                    out.stone_or_crest = to.stone_or_crest * ((e - 0.55) / 0.45) as f32;
-                    if to.stone_or_crest < -0.001 {
-                        out.vx = to.vx;
-                        out.vy = to.vy;
-                    }
-                } else {
-                    out.stone_or_crest = 0.0;
-                }
-            }
-
-            self.hero[i] = out;
-        }
     }
 }
