@@ -546,6 +546,32 @@ def check_settings():
         assert ("late-night-architect, pocket-watch, "
                 "concert-hall" in run_cli("set", "voice_medium", "Bob").stderr)
         assert settings_path.read_text() == before_bad_voice
+        # The user's own voices, as /health lists them: a file name or its words pick one, and a built-in name wins.
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class OwnVoices(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"voices": [*settings.MEDIUM_VOICES, "my-voice", "pocket"],
+                                   "custom_voices": ["my-voice", "pocket"]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        own_srv = ThreadingHTTPServer(("127.0.0.1", 0), OwnVoices)
+        threading.Thread(target=own_srv.serve_forever, daemon=True).start()
+        own_url = f"http://127.0.0.1:{own_srv.server_port}"
+        try:
+            for said in ("My Voice", "my_voice.wav"):
+                assert "Saved voice_medium = my-voice." in run_cli("set", "voice_medium", said, med_url=own_url).stdout, said
+            assert "Saved voice_medium = pocket-watch." in run_cli("set", "voice_medium", "Pocket", med_url=own_url).stdout
+            assert "Saved voice_medium = pocket." in run_cli("set", "voice_medium", "pocket.wav", med_url=own_url).stdout
+        finally:
+            own_srv.shutdown()
+            own_srv.server_close()
 
         # Safe writes: preserve unknown keys and file mode, refuse corrupt file, survive concurrent writers.
         settings_path.write_text(json.dumps({**initial, "custom_note": "keep-me", "nested_extra": [1, 2]}, indent=2) + "\n")

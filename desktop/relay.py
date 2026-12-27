@@ -577,13 +577,30 @@ def settings_command(argv):
         return
     if command == "voices":
         catalogue, error = voices()
-        if error:
+        medium = bool(medium_voice_url())
+        health = medium_voice("/health") if medium else None
+        if error and not health:
             leave(error)
         running = ask_rook("get")
         current = running["settings"]["voice"]["value"] if running and running.get("ok") else read_settings()[0].get("voice")
-        for voice in catalogue:
+        if error:  # No small voices to list, but the medium server answers.
+            utter(error)
+        for voice in catalogue or ():
             mark = " (current)" if current and fold(voice["name"]) == fold(current) else ""
             utter(f"{voice['name']}{mark}: {voice.get('description') or 'no description'}")
+        if not medium:
+            return
+        health = health or {}
+        live = [n for n in health.get("voices", ()) if isinstance(n, str)]
+        own = [n for n in health.get("custom_voices", ()) if isinstance(n, str) and n not in MEDIUM_VOICES]
+        current = ((running["settings"].get("voice_medium") or {}).get("value") if running and running.get("ok")
+                   else read_settings()[0].get("voice_medium", MEDIUM_VOICES[0]))
+        utter("Medium voices, set with voice_medium:")
+        for name in [n for n in MEDIUM_VOICES if n in live or not live] + own:
+            mark = " (current)" if name == current else ""
+            utter(f"  {name}{mark}: {settings.MEDIUM_VOICE_LOOKS.get(name) or 'your own voice'}")
+        if health.get("custom_voices_dir"):
+            utter(f"To add your own medium voice, put a WAV clip in {health['custom_voices_dir']}.")
         return
     if command == "sounds":
         saved = read_settings()[0]
@@ -1457,13 +1474,17 @@ def settings_command(argv):
         if value not in VOICE_ENGINES:
             leave(f"voice_engine must be small, medium, or cloud. {value} is not one of them.")
     elif key == "voice_medium":
-        names = [n for n in (medium_voice("/health") or {}).get("voices", ())  # A retired name is not offered.
+        health = medium_voice("/health") or {}
+        names = [n for n in health.get("voices", ())  # A retired name is not offered.
                  if isinstance(n, str) and n not in settings.MEDIUM_VOICE_RENAMES] or MEDIUM_VOICES
         # The short names first, so "Pocket" is pocket-watch and not also the server's folder for it.
         short = [{"name": n} for n in MEDIUM_VOICES if n in names]
         renamed = settings.renamed_voice(str(value))  # An old name, such as Southern Ember, picks the voice's new one.
-        fit = (short and match_voice(str(value), short)[0] or match_voice(str(value), [{"name": n} for n in names])[0]
-               or (renamed if renamed in names else None))
+        # The user's own voice by its file name, as the server names it: "My Voice" and "my_voice.wav" are my-voice.
+        own = re.sub(r"[^a-z0-9]+", "-", re.sub(r"\.wav$", "", str(value).strip().lower()).replace("'", "")).strip("-")
+        fit = (short and match_voice(str(value), short)[0]
+               or (own if own in names and own in health.get("custom_voices", ()) else None)
+               or match_voice(str(value), [{"name": n} for n in names])[0] or (renamed if renamed in names else None))
         if not fit:
             leave(f"There is no medium voice named {value!r}. The medium voices are {', '.join(names)}.")
         value = fit
