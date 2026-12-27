@@ -5348,7 +5348,7 @@ class FlightsState:
         if always and scene.engine:  # The planets stay out through every state, including in-game, except card reads.
             give = (scene._flights_can_draw() and not scene.flights_hidden and not scene.flights_card
                     and not scene.flights_panel and scene.form != "frame"
-                    and scene.state not in ("frame", "permission", "hidden"))
+                    and scene.state not in ("frame", "permission"))  # "hidden" is rest, as after a PASS.
         if self.orbit_fit and not self.orbit_fit["open"]:
             out = give = False
         if not self.flock.bodies and not (self.staged and self.flock.landed):
@@ -22986,6 +22986,9 @@ def _check_points_pack():
     engine.flights(scene)
     thread, = engine.snapshot["threads"]
     assert thread["status"] == "asking" and thread["family"] == 1 and len(thread["moons"]) == 2
+    scene.handle({"state": "hidden"}, 0.5)  # A PASS, or a fresh overlay: Peek's ring stays out at rest.
+    scene.step(0.5 + 1 / 60, engine=engine)
+    assert scene.flights.native_open
     # Koi Pond launch and send handoffs while speaking (both hover and always views) must emit
     # native launch/send effects without overwriting the Speaking Lotus or touching Devs.
     scene.orbit_fit = None
