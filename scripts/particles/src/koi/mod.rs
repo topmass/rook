@@ -5,6 +5,7 @@ pub mod agents;
 mod carp;
 pub mod common;
 mod dive;
+mod drift;
 mod flow;
 pub mod handoff;
 pub mod idle;
@@ -19,6 +20,7 @@ use std::collections::VecDeque;
 use agents::{AgentPlacement, AgentPond, AgentSpec, PondBounds};
 use common::*;
 use dive::KoiDive;
+use drift::Drift;
 use flow::{Flow, Launch, Stance};
 use handoff::{HandoffFlight, HandoffKind};
 use idle::IdleState;
@@ -58,7 +60,9 @@ enum Phase {
     Plunge,
     /// The resting koi swims into the circuit of the working koi.
     Glide,
-    /// The old icon winds into the whirl.
+    /// The old icon melts into the current grain by grain, and the icon of `mode` rises out of it.
+    Drift,
+    /// The two koi wind into the whirl.
     Wind,
     /// The whirl spins off and its grains form the icon of `mode`.
     Form,
@@ -105,6 +109,19 @@ fn landing(mode: HeroMode, i: usize, pose: &[KoiState; COUNT]) -> f64 {
     }
 }
 
+/// Turn of pose grain `i` to leave its icon: 0 goes first, 1 goes last.
+fn leaving(mode: HeroMode, i: usize, pose: &[KoiState; COUNT]) -> f64 {
+    let p = pose[i];
+    match mode {
+        // A koi lets go from the tail, and its head swims on the longest.
+        HeroMode::Idle | HeroMode::Waiting | HeroMode::Thinking(0) | HeroMode::ActiveCurrent => 1.0 - landing(mode, i, pose),
+        // Open water lets go at the rim.
+        HeroMode::Result | HeroMode::Error | HeroMode::Speaking => 1.0 - sat(p.x.hypot(p.y) / 56.0),
+        // A lantern melts from its top down to the water line.
+        _ => sat((p.y + 50.0) / 94.0),
+    }
+}
+
 fn mode_for_form(name: &str) -> HeroMode {
     match name {
         "loop" => HeroMode::Idle,
@@ -131,6 +148,15 @@ fn boxed_states() -> Box<[KoiState; COUNT]> {
         .unwrap()
 }
 
+fn draw(pose: &[KoiState; COUNT], perm: &[usize; COUNT], out: &mut [KoiState; COUNT]) {
+    for (r, &j) in out.iter_mut().zip(perm) {
+        *r = pose[j];
+        if r.salt_override < 0.0 {
+            r.salt_override = salt(j as u32) as f32;
+        }
+    }
+}
+
 fn identity_perm() -> Box<[usize; COUNT]> {
     let v: Vec<usize> = (0..COUNT).collect();
     v.into_boxed_slice().try_into().unwrap()
@@ -140,6 +166,11 @@ pub struct KoiPond {
     mode: HeroMode,
     phase: Phase,
     flow: Flow,
+    drift: Drift,
+    /// Icon that the drift comes from, while some of its grains still hold on. The grain that each slot draws of it.
+    leaving: Option<HeroMode>,
+    leaving_perm: Box<[usize; COUNT]>,
+    leaving_pose: Box<[KoiState; COUNT]>,
     idle: IdleState,
     listen: ListenState,
     current: CurrentState,
@@ -199,6 +230,10 @@ impl KoiPond {
             mode: HeroMode::Idle,
             phase: Phase::Live,
             flow: Flow::new(),
+            drift: Drift::new(),
+            leaving: None,
+            leaving_perm: identity_perm(),
+            leaving_pose: boxed_states(),
             idle,
             listen: ListenState::new(),
             current: CurrentState::new(),
@@ -558,23 +593,72 @@ impl KoiPond {
 
     /// Each slot draws its grain of the pose, at the size of that grain.
     fn draw_pose(&mut self) {
-        for (r, &j) in self.hero.iter_mut().zip(self.perm.iter()) {
-            *r = self.target_pose[j];
-            if r.salt_override < 0.0 {
-                r.salt_override = salt(j as u32) as f32;
-            }
-        }
+        draw(&self.target_pose, &self.perm, &mut self.hero);
     }
 
-    fn begin_wind(&mut self, from: HeroMode, loose: bool) {
-        let motif = self.speaking.motif();
-        let stance = stance(from, motif);
-        if loose {
-            self.flow.wind(&self.hero, &self.before, Stance::Upright, |_| false, true);
-        } else {
-            self.flow.wind(&self.hero, &self.before, stance, |_| from == HeroMode::Idle, false);
-        }
+    fn begin_wind(&mut self) {
+        self.flow.wind(&self.hero, &self.before, stance(self.mode, self.speaking.motif()));
         self.phase = Phase::Wind;
+    }
+
+    /// Melt the icon on screen into the current and raise the icon of `to` from it.
+    /// `loose` means that the grains already swim, so there is no icon left to melt.
+    #[allow(clippy::too_many_arguments)]
+    fn begin_drift(
+        &mut self,
+        to: HeroMode,
+        loose: bool,
+        quiet: bool,
+        raw_level: Option<f32>,
+        mic_level: f32,
+        passthrough_goals: &[[f32; 4]],
+    ) {
+        let from = self.mode;
+        let old = stance(from, self.speaking.motif());
+        self.leaving = (!loose).then_some(from);
+        self.leaving_perm.copy_from_slice(self.perm.as_slice());
+        self.leaving_pose.copy_from_slice(self.target_pose.as_slice());
+        self.open_icon(to, 24, quiet, raw_level, mic_level, passthrough_goals);
+        let (pose, gone, slots) = (&self.target_pose, &self.leaving_pose, &self.leaving_perm);
+        let leave = |i: usize| leaving(from, slots[i], gone);
+        self.drift.start(
+            &self.hero,
+            &self.before,
+            pose,
+            (if loose { Stance::Upright } else { old }, stance(to, self.speaking.motif())),
+            if loose { None } else { Some(&leave) },
+            |j| landing(to, j, pose),
+        );
+        self.perm.copy_from_slice(self.drift.perm());
+        self.mode = to;
+        self.phase = Phase::Drift;
+    }
+
+    /// Keep the old icon alive while some of its grains still hold on to it. `scratch_pose` gets it by slot.
+    fn step_leaving(&mut self, raw_level: Option<f32>, mic_level: f32, passthrough_goals: &[[f32; 4]]) {
+        let Some(from) = self.leaving.filter(|_| self.drift.holds()) else {
+            return;
+        };
+        let mut pose = std::mem::replace(&mut self.leaving_pose, boxed_states());
+        self.step_mode(from, false, false, raw_level, mic_level, passthrough_goals, &mut pose);
+        draw(&pose, &self.leaving_perm, &mut self.scratch_pose);
+        self.leaving_pose = pose;
+    }
+
+    /// Start the icon of `to` and put its first picture in `target_pose`. A result drops its first drop after `wait` ticks.
+    fn open_icon(&mut self, to: HeroMode, wait: i32, quiet: bool, raw_level: Option<f32>, mic_level: f32, passthrough_goals: &[[f32; 4]]) {
+        if hears(to) {
+            self.listen.enter_listening();
+        }
+        if to == HeroMode::Speaking {
+            self.next_motif();
+        }
+        if to == HeroMode::Result {
+            self.raindrops.reset(wait);
+        }
+        let mut pose = std::mem::replace(&mut self.target_pose, boxed_states());
+        self.step_mode(to, quiet, false, raw_level, mic_level, passthrough_goals, &mut pose);
+        self.target_pose = pose;
     }
 
     /// Form the icon of the newest request from the loose grains on screen.
@@ -587,19 +671,9 @@ impl KoiPond {
         mic_level: f32,
         passthrough_goals: &[[f32; 4]],
     ) {
-        if hears(to) {
-            self.listen.enter_listening();
-        }
-        if to == HeroMode::Speaking {
-            self.next_motif();
-        }
-        if to == HeroMode::Result {
-            // Each result opens with its first drop, once the pond is there.
-            self.raindrops.reset(launch.ticks.saturating_sub(Launch::WHIRL.ticks) as i32);
-        }
-        let mut pose = std::mem::replace(&mut self.target_pose, boxed_states());
-        self.step_mode(to, quiet, false, raw_level, mic_level, passthrough_goals, &mut pose);
-        self.target_pose = pose;
+        // Each result opens with its first drop, once the pond is there.
+        let wait = launch.ticks.saturating_sub(Launch::WHIRL.ticks) as i32;
+        self.open_icon(to, wait, quiet, raw_level, mic_level, passthrough_goals);
         let pose = &self.target_pose;
         let motif = self.speaking.motif();
         self.flow.spin_off(
@@ -637,6 +711,9 @@ impl KoiPond {
         family_colors: bool,
     ) -> &[[f32; 12]] {
         self.last_bounds = Some(bounds);
+        if !self.anchor_inited {
+            thinking::warm_lanterns();
+        }
         let requested = mode_for_form(form_name);
         if requested != HeroMode::Handoff {
             self.handoff_form_triggered = false;
@@ -751,15 +828,18 @@ impl KoiPond {
                 self.phase = Phase::Glide;
             } else if self.mode == HeroMode::ActiveCurrent && effective == HeroMode::Result {
                 self.begin_form(effective, SPREAD, quiet, raw_level, mic_level, passthrough_goals);
+            } else if self.mode == HeroMode::Thinking(0) && effective == HeroMode::Speaking {
+                self.begin_wind();
             } else {
-                self.begin_wind(self.mode, self.mode == HeroMode::Handoff);
+                let loose = self.mode == HeroMode::Handoff;
+                self.begin_drift(effective, loose, quiet, raw_level, mic_level, passthrough_goals);
             }
-        } else if matches!(self.phase, Phase::Form | Phase::Glide) && self.mode != effective {
+        } else if matches!(self.phase, Phase::Form | Phase::Glide | Phase::Drift) && self.mode != effective {
             if hears(self.mode) && hears(effective) {
                 self.mode = effective;
             } else {
-                // The grains already fly, so a short whirl gathers them for the newer request.
-                self.begin_wind(self.mode, true);
+                // The grains already swim, so the current turns them toward the newer request.
+                self.begin_drift(effective, true, quiet, raw_level, mic_level, passthrough_goals);
             }
         }
 
@@ -854,7 +934,7 @@ impl KoiPond {
             };
             if let Some(launch) = launch {
                 self.begin_form(requested, launch, quiet, raw_level, mic_level, passthrough_goals);
-            } else if matches!(self.phase, Phase::Live | Phase::Form | Phase::Glide) {
+            } else if matches!(self.phase, Phase::Live | Phase::Form | Phase::Glide | Phase::Drift) {
                 let mut pose = std::mem::replace(&mut self.target_pose, boxed_states());
                 let err = self.step_mode(
                     self.mode,
@@ -872,6 +952,12 @@ impl KoiPond {
                 if self.phase == Phase::Form {
                     target_err = err * ramp(self.flow.progress(), 0.15, 0.85) as f32;
                     if self.flow.step_form(&self.target_pose, &mut self.hero) {
+                        self.phase = Phase::Live;
+                    }
+                } else if self.phase == Phase::Drift {
+                    target_err = err * ramp(self.drift.progress(), 0.35, 0.95) as f32;
+                    self.step_leaving(raw_level, mic_level, passthrough_goals);
+                    if self.drift.step(&self.scratch_pose, &self.target_pose, &mut self.hero) {
                         self.phase = Phase::Live;
                     }
                 } else {

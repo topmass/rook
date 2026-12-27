@@ -38,7 +38,7 @@ fn icon_picks_hold_take_turns_and_default_to_shipped() {
     assert_eq!(with(neo, r#"{"speaking":"lotus"}"#).voices(), [Voice::Crown], "an unknown name keeps the shipped one");
 
     let shipped = with(koi, "");
-    assert_eq!(thinking(&shipped), ["rook", "lattice", "rook", "astrolabe", "rook", "lattice"]);
+    assert_eq!(thinking(&shipped), ["rook", "lattice"].repeat(3));
     assert_eq!(shipped.motifs(), [Motif::FloatingInk, Motif::BreathPearls]);
     let pack = with(koi, r#"{"speaking":"floating-ink","thinking":"paper-orb"}"#);
     assert_eq!(thinking(&pack), ["rook", "astrolabe", "rook", "astrolabe", "rook", "astrolabe"]);
@@ -2783,10 +2783,8 @@ fn koi_pond_always_on_stability_entrance_listen_dive_and_twins_first() {
         Some("rook"),
         "first thinking turn must lead with Twin Koi Current (rook)"
     );
-    // Advance through the full interleaved thinking cycle:
-    // Dual Koi ("rook") -> N3 Pagoda ("lattice") -> Dual Koi ("rook") -> N1 Paper Orb ("astrolabe") -> Dual Koi ("rook").
-    // Never transitions directly from one lantern to another.
-    for expected in ["lattice", "rook", "astrolabe", "rook"] {
+    // Dual Koi ("rook") takes turns with the one lantern of the theme, the pagoda ("lattice") by default.
+    for expected in ["lattice", "rook", "lattice", "rook"] {
         for _ in 0..365 {
             assert!(h.tick(DT, None, 1., 384., 224.));
         }
@@ -2794,8 +2792,18 @@ fn koi_pond_always_on_stability_entrance_listen_dive_and_twins_first() {
         assert_eq!(
             l_think_next["form"].text(),
             Some(expected),
-            "interleaved koi thinking cycle must visit {expected} without lantern-to-lantern jumps"
+            "koi thinking must take turns with one lantern and visit {expected}"
         );
+    }
+    // Picking the paper orb changes the lantern at once, and the pagoda never comes back.
+    let orb = std::str::from_utf8(manifest).unwrap().replacen(r#""kind": "points","#, r#""kind": "points", "picks": {"thinking": "paper-orb"},"#, 1);
+    h.command(format!(r#"{{"cmd":"manifest","manifest":{orb}}}"#).as_bytes()).unwrap();
+    for expected in ["astrolabe", "rook", "astrolabe"] {
+        for _ in 0..365 {
+            assert!(h.tick(DT, None, 1., 384., 224.));
+        }
+        let turn = Json::parse(h.layout().as_bytes()).unwrap();
+        assert_eq!(turn["form"].text(), Some(expected), "the paper orb must be the only lantern");
     }
 
     // Return to rest, then start a second thinking turn -> MUST start on Twin Koi ("rook") again!
@@ -3122,10 +3130,20 @@ fn koi_pond_listening_drop_particle_first_invariants() {
     );
     let (_, quiet_r, quiet_energy, quiet_upper) = body_stats(&pose);
 
+    // The shadow is one small oval on the water: no wide band, and no second shape hanging below it.
+    let shadow_is_one_oval = |state: &[KoiState; COUNT], when: &str| {
+        for p in &state[DROP_BODY..] {
+            let reach = (p.x / 32.0).hypot((p.y - 38.0) / 11.0);
+            assert!(reach < 1.0, "{when}: a grain of the drop's shadow left its oval ({:.1}, {:.1})", p.x, p.y);
+        }
+    };
+    shadow_is_one_oval(&pose, "silence");
+
     // 2. Live voice drives bottom-to-tip shimmer with ZERO whole-drop scale-pumping (< 3% radius drift).
     for _ in 0..32 {
         drop_sim.step(false, 0.25, false, &mut pose);
     }
+    shadow_is_one_oval(&pose, "speech");
     let (_, loud_r, loud_energy, loud_upper) = body_stats(&pose);
     let drop_scale_drift = ((loud_r - quiet_r) / quiet_r.max(1e-3)).abs();
     assert!(
@@ -3279,7 +3297,7 @@ fn koi_pond_listening_drop_particle_first_invariants() {
 }
 
 #[test]
-fn koi_pond_circuits_wind_up_spin_off_and_never_go_dark() {
+fn koi_pond_dual_koi_wind_up_and_spin_off_into_speaking() {
     let _gpu = GPU.lock().unwrap_or_else(|err| err.into_inner());
     let manifest = include_bytes!("../../../themes/koi-pond/manifest.json");
     let mut h = EngineHandle::new(&instance(), None, manifest).expect("koi-pond manifest loads");
@@ -3307,8 +3325,6 @@ fn koi_pond_circuits_wind_up_spin_off_and_never_go_dark() {
 
     for (label, exit_cmd) in [
         ("twins->speaking_lotus", &br#"{"cmd":"state","state":"speaking"}"#[..]),
-        ("twins->pagoda_lantern", &br#"{"cmd":"form","form":"lattice"}"#[..]),
-        ("twins->idle", &br#"{"cmd":"state","state":"rest"}"#[..]),
     ] {
         // Enter Spinning Dual Koi Thinking and settle into live orbit.
         h.command(br#"{"cmd":"state","state":"rest"}"#).unwrap();
@@ -3316,7 +3332,8 @@ fn koi_pond_circuits_wind_up_spin_off_and_never_go_dark() {
             assert!(h.tick(DT, None, 1., 384., 224.));
         }
         h.command(br#"{"cmd":"state","state":"thinking"}"#).unwrap();
-        for _ in 0..65 {
+        // The koi arrive in 72 ticks. A change before that would turn the current instead.
+        for _ in 0..80 {
             assert!(h.tick(DT, None, 1., 384., 224.));
         }
 
@@ -3398,109 +3415,58 @@ fn koi_pond_circuits_wind_up_spin_off_and_never_go_dark() {
             "{label}: reformed target icon grains must stay finite and bounded"
         );
     }
+}
 
-    // Also verify active command/tool icon (L3 Banked Pond Current, e.g. prompt2_c / search)
-    // winds up and spins off into Speaking or Thinking the same way.
-    for (label, enter_cmd, exit_cmd) in [
-        (
-            "command->speaking_lotus",
-            &br#"{"cmd":"form","form":"prompt2_c"}"#[..],
-            &br#"{"cmd":"state","state":"speaking"}"#[..],
-        ),
-        (
-            "search->thinking_twins",
-            &br#"{"cmd":"state","state":"search"}"#[..],
-            &br#"{"cmd":"state","state":"thinking"}"#[..],
-        ),
-        (
-            "command->idle",
-            &br#"{"cmd":"form","form":"prompt2_c"}"#[..],
-            &br#"{"cmd":"state","state":"rest"}"#[..],
-        ),
+#[test]
+fn koi_pond_icons_melt_into_the_current_without_shrinking_or_going_dark() {
+    let _gpu = GPU.lock().unwrap_or_else(|err| err.into_inner());
+    let manifest = include_bytes!("../../../themes/koi-pond/manifest.json");
+    let mut h = EngineHandle::new(&instance(), None, manifest).expect("koi-pond manifest loads");
+    let hero_rows = |h: &EngineHandle| -> Vec<[f32; 12]> {
+        let raw = read(&h.gpu, &h.gpu.rows);
+        bytemuck::cast_slice::<_, [f32; 12]>(&raw)[..crate::koi::common::COUNT].to_vec()
+    };
+    let light = |rows: &[[f32; 12]]| rows.iter().map(|r| r[2]).sum::<f32>();
+    // Mean distance of the light from the middle of the icon.
+    let reach = |rows: &[[f32; 12]]| rows.iter().map(|r| r[2] * r[0].hypot(r[1])).sum::<f32>() / light(rows);
+    for (from, to) in [
+        (r#""form","form":"rook""#, r#""form","form":"lattice""#),
+        (r#""form","form":"lattice""#, r#""form","form":"rook""#),
+        (r#""form","form":"astrolabe""#, r#""state","state":"rest""#),
+        (r#""state","state":"rest""#, r#""state","state":"thinking""#),
+        (r#""state","state":"rest""#, r#""state","state":"speaking""#),
+        (r#""form","form":"prompt2_c""#, r#""state","state":"thinking""#),
+        (r#""state","state":"speaking""#, r#""state","state":"rest""#),
+        (r#""state","state":"waiting""#, r#""state","state":"listening""#),
+        (r#""state","state":"error""#, r#""state","state":"rest""#),
     ] {
-        h.command(br#"{"cmd":"state","state":"rest"}"#).unwrap();
-        for _ in 0..55 {
+        let label = format!("{from} -> {to}");
+        h.command(format!(r#"{{"cmd":{from}}}"#).as_bytes()).unwrap();
+        for _ in 0..125 {
             assert!(h.tick(DT, None, 1., 384., 224.));
         }
-        h.command(enter_cmd).unwrap();
-        for _ in 0..65 {
-            assert!(h.tick(DT, None, 1., 384., 224.));
-        }
-
-        let live_a = hero_rows(&h);
-        assert!(h.tick(DT, None, 1., 384., 224.));
-        let live_b = hero_rows(&h);
-        let live_omega = signed_dtheta(&live_a, &live_b);
-        assert!(
-            live_omega > 0.005,
-            "{label}: live Banked Pond Current must orbit positively before exit (live_omega={live_omega:.5})"
-        );
-        let start_r = mean_radius(&live_b);
-        assert!(
-            start_r > 20.0,
-            "{label}: live Banked Pond Current should start at orbital radius (start_r={start_r:.2})"
-        );
-
-        h.command(exit_cmd).unwrap();
-        let mut prev = live_b;
-        let mut peak_omega = 0.0_f32;
-        let mut min_r = f32::INFINITY;
-        let start_energy = prev.iter().map(|r| r[2]).sum::<f32>();
-        let mut min_energy = f32::INFINITY;
-        for tick in 1..=71 {
+        let start = hero_rows(&h);
+        let (mut prev, mut rows) = (start.clone(), Vec::new());
+        h.command(format!(r#"{{"cmd":{to}}}"#).as_bytes()).unwrap();
+        for tick in 1..=80 {
             assert!(h.tick(DT, None, 1., 384., 224.));
             let now = hero_rows(&h);
-            if tick == 1 {
-                let step1 = prev
-                    .iter()
-                    .zip(&now)
-                    .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
-                    .fold(0.0_f32, f32::max);
-                assert!(
-                    step1 < 12.0,
-                    "{label}: wind-up frame 1 snapped (step1={step1:.2} px)"
-                );
-            }
-            if tick <= 35 {
-                let omega = signed_dtheta(&prev, &now);
-                assert!(
-                    omega > 0.0,
-                    "{label}: backward/stalled rotation on tick {tick} (omega={omega:.5}, live={live_omega:.5})"
-                );
-                peak_omega = peak_omega.max(omega);
-            }
-            min_r = min_r.min(mean_radius(&now));
-            min_energy = min_energy.min(now.iter().map(|r| r[2]).sum::<f32>());
+            let step = prev
+                .iter()
+                .zip(&now)
+                .filter(|(a, b)| a[2].min(b[2]) > 0.05)
+                .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
+                .fold(0.0_f32, f32::max);
+            assert!(step < 18.0, "{label}: a lit grain jumped {step:.1} px on tick {tick}");
+            rows.push((light(&now), reach(&now)));
             prev = now;
         }
-        assert!(
-            peak_omega >= live_omega * 4.5,
-            "{label}: the wind-up must accelerate sharply (peak={peak_omega:.4}, live={live_omega:.4})"
-        );
-        assert!(
-            min_r < start_r * 0.75,
-            "{label}: the whirl must gather the icon before the spin-off (min_r={min_r:.2}, start_r={start_r:.2})"
-        );
-        assert!(
-            min_energy > 0.3 * start_energy,
-            "{label}: grains must stay lit from icon to icon (min={min_energy:.1}, start={start_energy:.1})"
-        );
-
-        for _ in 0..75 {
-            assert!(h.tick(DT, None, 1., 384., 224.));
-        }
-        let settled = hero_rows(&h);
-        let lit = settled.iter().filter(|r| r[2] > 0.04).count();
-        assert!(
-            lit > 650,
-            "{label}: target icon must reform brightly out of particles after the spin-off (lit={lit})"
-        );
-        assert!(
-            settled
-                .iter()
-                .all(|r| r[0].is_finite() && r[1].is_finite() && r[0].abs() < 80.0 && r[1].abs() < 80.0),
-            "{label}: reformed target icon grains must stay finite and bounded"
-        );
+        let (dim, small) = rows.iter().fold((f32::MAX, f32::MAX), |(d, s), &(l, r)| (d.min(l), s.min(r)));
+        let end = &rows[79];
+        assert!(dim > 0.6 * light(&start).min(end.0), "{label}: the light fell to {dim:.0}");
+        assert!(small > 0.75 * reach(&start).min(end.1), "{label}: the grains drew together to {small:.1} px");
+        let lit = prev.iter().filter(|r| r[2] > 0.04).count();
+        assert!(lit > 600, "{label}: the next icon must stand after 80 ticks (lit={lit})");
     }
 }
 

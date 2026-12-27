@@ -1,4 +1,4 @@
-//! Each thinking turn starts with Dual Koi Current and interleaves it between Pagoda Lantern and Paper Orb.
+//! Each thinking turn starts with Dual Koi Current, which takes turns with the theme's lantern: Pagoda Lantern or Paper Orb.
 use super::common::*;
 use std::sync::OnceLock;
 
@@ -407,6 +407,11 @@ fn twins(f: f64, frame: &mut [Sample]) {
 enum Lantern {
     Orb = 0,
     Pagoda = 2,
+}
+
+/// Work out both lanterns away from the render thread. The first lantern would otherwise hold a frame for 0.1 seconds.
+pub fn warm_lanterns() {
+    std::thread::spawn(|| [Lantern::Pagoda, Lantern::Orb].map(|lantern| lantern.settled().len()));
 }
 
 impl Lantern {

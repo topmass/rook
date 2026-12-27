@@ -1,5 +1,5 @@
-//! One current carries every state change. The old icon winds into a whirl, the whirl spins off its
-//! grains, and the same lit grains form the next icon.
+//! The two koi wind into a whirl when Rook starts to speak, and the whirl spins off into the Speaking icon.
+//! The splash and the melting work koi form their next icon the same way. `drift` carries every other change.
 //! Each phase starts from the position and velocity on screen, so a change can interrupt another change.
 use super::common::*;
 
@@ -98,7 +98,6 @@ impl Orbit {
 #[derive(Clone, Copy, Default)]
 struct Seed {
     from: KoiState,
-    v: V,
     orbit: Orbit,
     /// 0 leads the change, 1 follows last.
     order: f64,
@@ -203,7 +202,6 @@ impl Flow {
             let p = V::new(from.x, from.y - pool, from.z * 48.0);
             *seed = Seed {
                 from,
-                v,
                 orbit: Orbit::of(p, v, stance),
                 order: 0.0,
                 noise: hash(i, 1),
@@ -217,20 +215,11 @@ impl Flow {
         }
     }
 
-    /// Start the wind-up from the icon on screen. `swims` marks the grains of a koi in profile.
-    /// `quick` shortens it when the grains already spin.
-    pub fn wind(
-        &mut self,
-        hero: &[KoiState; COUNT],
-        before: &[(f64, f64)],
-        stance: Stance,
-        swims: impl Fn(usize) -> bool,
-        quick: bool,
-    ) {
+    /// Start the wind-up from the icon on screen.
+    pub fn wind(&mut self, hero: &[KoiState; COUNT], before: &[(f64, f64)], stance: Stance) {
         self.capture(hero, before, stance, 0.0);
-        self.length = if quick { WIND_TICKS * 2 / 3 } else { WIND_TICKS };
-        for (i, seed) in self.seeds.iter_mut().enumerate() {
-            seed.swim = swims(i);
+        self.length = WIND_TICKS;
+        for seed in &mut self.seeds {
             seed.order = sat(seed.orbit.r / self.reach);
         }
     }
@@ -245,10 +234,6 @@ impl Flow {
         let turn = WHIRL_SPEED * span * x * x * x * (1.0 - 0.5 * x) * 0.8;
         let carry = coast(t, span);
         let breath = 2.6 * ramp(x, 0.0, 0.22) * ramp(x, 0.62, 0.22);
-        let (snout, pitch) = match self.stance {
-            Stance::Swim { snout, pitch } => (snout, pitch),
-            _ => (V::default(), 0.0),
-        };
         let tilt = match self.stance {
             Stance::Ring(k) => k,
             _ => WHIRL_TILT,
@@ -266,41 +251,15 @@ impl Flow {
             let k = mix(tilt, WHIRL_TILT, draw);
             let fall = ramp(x, 0.10 + 0.22 * (1.0 - s.order), 0.94);
             let height = (o.h + o.dh * carry) * (1.0 - fall);
-            let mut p = V::new(r * a.cos(), k * r * a.sin() + height, r * a.sin());
-            if s.swim {
-                // The koi darts forward and swims into its own whirl. Its back stays up all the way.
-                let q = turn_xy(V::new(s.from.x - snout.x, s.from.y - snout.y, 0.0), -pitch);
-                let body = mix(1.0, 0.96, x);
-                let dart = x * x * (278.0 - 142.0 * x) - 2.4 * ramp(x, 0.0, 0.16) * ramp(x, 0.36, 0.16);
-                let ahead = dart - q.x * body;
-                let gap = mix(9.0, 2.0, x);
-                let path = curl(ahead.max(0.0), gap, -1.0);
-                let along = if ahead < 0.0 { -ahead } else { path.x };
-                let slim = mix(1.0, 0.20, ramp(ahead, -14.0, 60.0));
-                // Fins and flanks fan out across the ring, so the koi becomes the whirl.
-                let fan = 1.0 + 0.62 * (s.noise - 0.5) * ramp(ahead, 0.0, 60.0);
-                let swim = turn_xy(
-                    V::new((along + gap) * fan - gap, (path.y + CURL * WHIRL_TILT) * fan - CURL * WHIRL_TILT, 0.0),
-                    pitch,
-                );
-                // The view follows the koi until the whirl sits at the centre of the icon.
-                let follow = ramp(x, 0.06, 1.0);
-                let home = snout.scale(1.0 - follow).add(
-                    turn_xy(V::new(gap, CURL * WHIRL_TILT, 0.0), pitch).scale(follow),
-                );
-                let off = turn_xy(V::new(0.0, q.y * slim, 0.0), pitch);
-                p = swim.add(home).add(off).add(s.v.scale(carry * 0.6));
-                p.z = mix(s.from.z * 48.0, path.z + CURL * 0.5, ramp(ahead, 0.0, 30.0));
-            }
+            let p = V::new(r * a.cos(), k * r * a.sin() + height, r * a.sin());
             // Packed grains share the light, so the whirl keeps its arms and never burns to a blob.
-            let pack = if s.swim { ramp(x, 0.35, 1.0) } else { draw };
             let front = 0.80 + 0.34 * (p.z / 20.0).clamp(-1.0, 1.0);
             let dust = (0.07 + 0.56 * s.noise.powi(4)) * front;
             let mut row = s.from;
-            row.d = mix(s.from.d, mix(s.from.d * 0.42, dust, 0.72), pack);
+            row.d = mix(s.from.d, mix(s.from.d * 0.42, dust, 0.72), draw);
             row.z = mix(s.from.z, (p.z / 60.0).clamp(-0.6, 0.6), ramp(x, 0.0, 0.7));
             row.stone_or_crest *= (1.0 - x * 2.0).max(0.0) as f32;
-            row.rad_scale = mix(f64::from(s.from.rad_scale.max(0.01)), 0.92, pack) as f32;
+            row.rad_scale = mix(f64::from(s.from.rad_scale.max(0.01)), 0.92, draw) as f32;
             Self::place(&mut self.last[i], &mut row, p.x, p.y, 0.42);
             *dst = row;
         }

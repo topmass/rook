@@ -215,7 +215,7 @@ impl Pack {
             shipped
         };
         let shipped = if koi {
-            vec!["lattice", "astrolabe"]
+            vec!["lattice"]
         } else if neo {
             vec!["rook", "lattice", "astrolabe"]
         } else {
@@ -318,9 +318,9 @@ impl Pack {
         let turn = (ticks / period) as usize;
         let other = self.thinking[(turn / 2) % self.thinking.len()];
         if self.koi {
-            // Every thinking turn starts with Dual Koi Current ("rook") and interleaves it
-            // between the lanterns, N3 Pagoda Lantern ("lattice") and N1 Paper Orb ("astrolabe")
-            // as shipped, so two lanterns never transition directly into each other.
+            // Every thinking turn starts with Dual Koi Current ("rook") and takes turns with one lantern:
+            // N3 Pagoda Lantern ("lattice") as shipped, or N1 Paper Orb ("astrolabe") when picked.
+            // Picking both puts the koi between them, so two lanterns never transition into each other.
             return if turn % 2 == 0 { "rook" } else { other };
         }
         if self.neo {

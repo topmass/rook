@@ -9,6 +9,9 @@ pub const DROP_BODY: usize = 1520;
 const DROP_SURFACE: usize = 1320;
 const DROP_GA: f64 = 2.399_963_229_728_653;
 const DROP_WATER: f64 = 38.0;
+/// Radius of the drop's shadow on the water, and the slope of the water on screen.
+const SHADOW: f64 = 27.0;
+const SHADOW_TILT: f64 = 0.27;
 const DROP_HEIGHT: f64 = 66.0;
 const DROP_FALL_END: f64 = 0.38;
 const DROP_SPLASH_SPAN: f64 = 0.40;
@@ -278,6 +281,7 @@ fn apply_splash(state: &mut [KoiState; COUNT], t: f64, rate: f64) {
             d * if sparkle(i as u32) { 0.43 } else { 1.0 },
             w,
         );
+        p.rad_scale = mix(f64::from(p.rad_scale), 1.0, w) as f32;
         if w > 0.5 {
             p.tone = if j > 0.48 || i % 6 == 0 { 2 } else { 1 };
         }
@@ -441,7 +445,6 @@ impl ListenState {
     fn render_drop(&self, clock: f64, exit_time: f64, state: &mut [KoiState; COUNT]) -> f64 {
         let seeds = drop_seeds();
         let f = clock * TAU / 6.0;
-        let v = self.voice_at(0.0);
         let rise = ramp(exit_time, 0.0, 0.12);
         let fall = sat((exit_time - 0.12) / 0.26);
         let lev = 1.2 * (f + 0.38).sin();
@@ -536,40 +539,37 @@ impl ListenState {
             p.d *= 1.0 - 0.16 * fall;
         }
 
-        let gap = (DROP_WATER - lower) + 2.3 * rise - travel * fall * fall - (lower - avg) * stretch;
+        // The shadow is one round pool of light on the water, with no edge and no second shape under it. Soft
+        // ripples run outward from the middle. Silence keeps them faint, and each word sends brighter ones.
         for i in DROP_BODY..COUNT {
-            let a = i as f64 * DROP_GA + 0.19 * drop_rand01(i, 1) + 0.06 * (f + i as f64).sin();
             let j = drop_rand01(i, 2);
             let m = drop_rand01(i, 6);
-            let ripple = sq(self.voice_at(0.27 * j));
-            let r = 13.0 + 29.0 * j + 2.2 * (3.0 * a + f).sin() + 1.6 * ripple;
-            let mut x = r * a.cos();
-            let mut z = r * a.sin();
-            let mut y = DROP_WATER + 0.165 * z + 1.14 * (5.0 * a + f).sin() + 0.9 * (m - 0.5);
-            let mut d = (0.042 + 0.20 * sq((2.0 * a + 2.0 * f + 4.0 * j).cos()) + 0.32 * ripple)
-                * (0.75 + 0.42 * a.sin())
-                * (0.45 + 0.85 * m);
-            if i < DROP_BODY + 118 {
-                let ref_idx = (((0.59 + 0.40 * j) * DROP_SURFACE as f64) as usize)
-                    .min(DROP_SURFACE - 1);
-                let ref_p = state[ref_idx];
-                x = ref_p.x * (0.42 + 0.36 * m) + 1.7 * (3.0 * f + i as f64).sin();
-                y = DROP_WATER + 0.23 * gap + 0.26 * (DROP_WATER - gap - ref_p.y) + 3.1 * (m - 0.5);
-                d = (0.079 + 0.32 * j)
-                    * (0.56 + 0.42 * (i as f64 + 3.0 * f).sin())
-                    * (1.0 + 0.75 * v + 1.2 * fall);
-                z = -8.0;
-            }
-            let tone = if m > 0.58 { 2 } else { 1 };
+            let s = (i - DROP_BODY) as f64 / (COUNT - DROP_BODY) as f64;
+            let a = i as f64 * DROP_GA + 0.5 * (j - 0.5) + 0.16 * (f + 5.0 * s).sin();
+            let out = (s + 0.05 * (m - 0.5)).max(0.0).powf(0.62);
+            let word = self.voice_at(0.26 * out);
+            let wave = 9.5 * out - 2.0 * f;
+            let bank = 0.07 * (2.0 * a + f).sin() + 0.05 * (3.0 * a - 2.0 * f + 1.3).sin();
+            let r = SHADOW * out * (1.0 + bank) + (0.7 + 0.9 * word) * wave.cos();
+            let (x, z) = (r * a.cos(), r * a.sin());
+            let y = DROP_WATER + SHADOW_TILT * z - (0.35 + 0.8 * word) * wave.sin();
+            let crest = sq(0.5 + 0.5 * wave.sin());
+            let soft = (1.0 - sq(out)).max(0.0).powf(1.3);
+            let d = soft
+                * (0.030 + 0.060 * crest + 0.030 * bell(out / 0.45) + (0.03 + 0.24 * crest) * sq(word))
+                * (0.82 + 0.36 * m)
+                * (1.0 + 0.8 * fall);
             state[i] = KoiState::simple(
                 x,
                 y,
                 0.0,
                 0.0,
-                d * if sparkle(i as u32) { 0.36 } else { 1.0 },
+                d * if sparkle(i as u32) { 0.10 } else { 1.0 },
                 z / 88.0,
-                tone,
+                if out < 0.45 && m > 0.5 { 2 } else { 1 },
             );
+            // Wide, faint grains melt into one another, so no single dot stands out.
+            state[i].rad_scale = 1.9;
         }
 
         // Match the centroid speed at contact. Splash time spans 0.4 seconds.
