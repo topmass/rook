@@ -20,6 +20,7 @@ You may change only the settings in this table yourself. Everything else about y
 | `expressiveness` | How freely the voice varies. Higher is more expressive | 1 to 100. Default is 60 |
 | `font` | The font of Rook's captions and labels on screen | One of the fonts `relay.py fonts` lists |
 | `theme` | The presence theme. Use `relay.py set theme koi-pond` for golden koi on dark water, or `relay.py set theme devs` for the default gold dust | `devs` (the default), `koi-pond`, or another pack from `relay.py themes` |
+| `neo_speaking` | How the Neo theme moves while Rook speaks. It changes at once, even mid-sentence. Spoken names such as "struck plate" work too | `crown` (the default, a turning ring of peaks), `halos` (one halo lifts off a still pool per syllable) or `struck-plate` (gold sand runs to a new figure on each syllable) |
 | `light_dust` | Legacy light-mode dust setting. Light mode is disabled across all platforms, so Rook always uses the dark theme's gold dust | One of the looks `relay.py dusts` lists |
 | `presence_mode` | Where Rook sits when the Panel is closed and no Companion Screen is connected | `overlay` (the default) or `peek` |
 | `quick_key` | The shortcut that shows or hides Quick-Type | A chord or `off`. Linux defaults to `Alt+Space`. macOS defaults to `Command+Space` |

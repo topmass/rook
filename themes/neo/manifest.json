@@ -6,7 +6,8 @@
   "base": "devs",
   "choreography": "neo",
   "rest_variant": "b",
-  "description": "Neo 3D particle theme: Devs-inspired molten gold sculptures built from flowing laminar dust streams, seven-filament iris listening, braided vocal ribbons, three rotating thinking forms, and Rook's live Orbit Ring. Dark only.",
+  "speaking_form": "crown",
+  "description": "Neo 3D particle theme: Devs-inspired molten gold sculptures built from flowing laminar dust streams, seven-filament iris listening, a crown raised by the voice, three rotating thinking forms, and Rook's live Orbit Ring. Dark only.",
   "palette": {
     "gold": "#E8B04A",
     "amber": "#FF941A",

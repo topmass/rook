@@ -14,6 +14,8 @@ pub struct Pack {
     koi: bool,
     neo: bool,
     neo_rest_b: bool,
+    speaking: crate::neo::voices::Voice,
+    looseness: f64,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -145,6 +147,8 @@ impl Pack {
                 || custom["rest_variant"]
                     .text()
                     .is_some_and(|v| v.eq_ignore_ascii_case("b")));
+        let speaking = custom["speaking_form"].text().and_then(crate::neo::voices::Voice::named).unwrap_or_default();
+        let looseness = f64::from(custom["looseness"].number().unwrap_or(1.).clamp(0., 3.));
         let mut look = [[0.; 4]; 51];
         apply(&mut look, &devs()["look"]);
         apply(&mut look, &custom["look"]);
@@ -164,6 +168,8 @@ impl Pack {
             koi,
             neo,
             neo_rest_b,
+            speaking,
+            looseness,
         })
     }
     pub fn is_koi(&self) -> bool {
@@ -174,6 +180,14 @@ impl Pack {
     }
     pub fn neo_rest_b(&self) -> bool {
         self.neo_rest_b
+    }
+    /// The Neo Speaking sculpture that the theme picked. No name, or an unknown one, gives the Crown.
+    pub fn speaking(&self) -> crate::neo::voices::Voice {
+        self.speaking
+    }
+    /// Slack in the hold that Neo's grains have on their seats: 0 is rigid, 1 is the default.
+    pub fn looseness(&self) -> f64 {
+        self.looseness
     }
     /// Grains in Rook's own hero form before the orbit trails begin.
     pub fn hero_grains(&self) -> usize {

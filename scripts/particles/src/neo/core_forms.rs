@@ -1,7 +1,7 @@
 //! Neo's presence, voice, and thinking forms. Each lane keeps its grain IDs for the full loop.
 
 use super::common::{
-    Builder, COUNT, DT, EYE, LOOP_SECS, RawGrain, RawPose, TAU, V, VoiceHistory, bump, crest,
+    Builder, COUNT, EYE, LOOP_SECS, RawGrain, RawPose, TAU, V, VoiceHistory, bump, crest,
     fib_sphere_point, fract, mix, sat, smoother as ease, spark_tables,
 };
 use std::f64::consts::PI;
@@ -756,105 +756,6 @@ pub fn thinking_4(u: f64) -> RawPose {
         spark: 0.05,
     }
     .finish(&b, &SEATS, 0.30, -0.46, 0.10)
-}
-
-fn swell(x: f64) -> f64 {
-    let v = (x / 43.0).clamp(-1.0, 1.0).powi(2);
-    1.25 * (0.62 + 0.38 * v / (v + 0.10)) * (1.0 - v)
-}
-
-fn braid() -> &'static Track<1> {
-    static BRAID: OnceLock<Track<1>> = OnceLock::new();
-    BRAID.get_or_init(|| {
-        let points = (0..=1440).map(|i| [i as f64 * (TAU / 1440.0)]).collect();
-        Track::new(points, |&[th]| {
-            let x = 43.0 * th.cos();
-            let half = 1.4 * (0.8 + 8.0 * swell(x));
-            let (s, c) = (4.4 * th.cos() + th).sin_cos();
-            (V::new(x, half * s, half * c), 1.0)
-        })
-    })
-}
-
-/// Speech drives the braid outward. Only the light changes on the two horizons.
-pub fn speaking(u: f64, voice: &VoiceHistory) -> RawPose {
-    static SEATS: Seats = OnceLock::new();
-    let mut b = Builder::new();
-    let eddy = Eddy::new(u);
-    let trig = eddy.trig;
-    let track = braid();
-    // Integrate the last second of live speech in place of the preview's recorded cadence.
-    let breath = (1..60)
-        .map(|i| voice.sample_delayed(i as f64 * DT))
-        .sum::<f64>()
-        + 0.5 * (voice.current() + voice.sample_delayed(1.0));
-    let carried = u + 0.65 * breath * DT / LOOP_SECS;
-    for (lane, s) in lanes(1180, 10) {
-        let k = (lane / 5) as f64;
-        let strand = ((lane % 5) as f64 - 2.0) / 2.0;
-        let [th] = track.at(fract(s + carried));
-        let x = 43.0 * trig.pair(th).1;
-        let d = (x * x + 20.0).sqrt() / 43.3;
-        let amp = voice.sample_delayed(0.20 * d * LOOP_SECS);
-        let wave = trig.pair(TAU * (d * 1.3 - 8.0 * u)).1;
-        let pack = 0.93 + 0.07 * wave;
-        let half = 0.8 + (8.0 + 17.0 * amp * pack) * swell(x);
-        let roll = 4.4 * trig.pair(th).1 + th + PI / 2.0 * k + TAU * u + strand * (0.30 + 0.10 * d);
-        let (sr, cr) = trig.pair(roll);
-        let p = V::new(x, sr * half, cr * 0.8 * half);
-        let p = p.add(
-            eddy.at(p, 0.11, k)
-                .scale(0.3 + 1.3 * amp * (1.0 - d.powi(3))),
-        );
-        let glow = amp * (0.5 + 0.5 * wave).powi(2);
-        let silk = 1.0 - 0.28 * strand * strand;
-        b.push(
-            p,
-            V::new(0.0, sr, cr + 0.4),
-            0.10 + 0.25 * glow,
-            silk * (0.50 + 0.22 * amp + 0.62 * glow),
-            0.0,
-        );
-    }
-    static HORIZON: OnceLock<Vec<(f64, f64)>> = OnceLock::new();
-    let horizon = HORIZON.get_or_init(|| {
-        (0..252)
-            .map(|i| {
-                let up = 2.0 * (i % 2) as f64 - 1.0;
-                (up * 0.62 + 0.05 * (gold(i, 2.7) - 0.5)).sin_cos()
-            })
-            .collect()
-    });
-    for ((lane, s), &(sn, cn)) in lanes(252, 2).zip(horizon) {
-        let up = 2.0 * lane as f64 - 1.0;
-        let (sl, cl) = trig.pair(TAU * (s + up * u));
-        let n = V::new(cl, sl * cn, sl * sn);
-        let tip = 1.0 - cl.abs();
-        let echo = voice.sample_delayed((0.20 + 0.08 * tip) * LOOP_SECS);
-        b.push(
-            V::new(n.x * 48.0, n.y * 46.0, n.z * 46.0),
-            n.add(Z.scale(0.3)),
-            0.0,
-            0.28 + 0.36 * echo * (1.0 - 0.6 * tip),
-            0.0,
-        );
-    }
-    static ORB: OnceLock<[V; COUNT - 1180 - 252]> = OnceLock::new();
-    orb(
-        &mut b,
-        &ORB,
-        u,
-        5.2,
-        0.95 + 0.38 * voice.current(),
-        V::default(),
-    );
-    Light::Cast {
-        near: 30.0,
-        far: 0.36,
-        glint: 0.0,
-        wink: 0.45,
-    }
-    .finish(&b, &SEATS, 0.36, 0.24, 0.16)
 }
 
 /// The ring gathers into a pearl, then releases a shock front and two braided pulses.

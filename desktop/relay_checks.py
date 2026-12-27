@@ -956,6 +956,15 @@ def check_settings():
             assert settings.valid({"planet_colors": " OFF ", "moon_colors": "on"}) == {"planet_colors": "off"}
             assert "moon_colors" not in settings.SETTINGS and run_cli("set", "moon_colors", "on").returncode
             run_cli("set", "planet_colors", "previous")
+            # Neo's Speaking design: crown by default, a spoken name saves, and only the overlay hears of it.
+            assert "neo_speaking: crown (default)" in run_cli("get", "neo_speaking").stdout
+            asked[:] = []
+            assert run_cli("set", "neo_speaking", "Struck Plate").stdout.strip() == ("Saved neo_speaking = struck-plate. "
+                                                                                 "Neo speaks with it now.")
+            assert "Saved neo_speaking = halos." in run_cli("set", "neo_speaking", "halo").stdout
+            assert "neo_speaking must be crown, halos or struck-plate" in run_cli("set", "neo_speaking", "braid").stderr
+            assert [cmd for cmd, _ in asked] == ["overlay", "overlay"], asked
+            run_cli("set", "neo_speaking", "previous")
             refuse.append("overlay")
             assert "The running Rook did not take it (bad)" in run_cli("set", "flights_view", "previous").stdout
             old_dr = run_cli("set", "debug_replay", "off")

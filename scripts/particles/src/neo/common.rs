@@ -293,6 +293,12 @@ pub fn fit_safe_bounds(raw: &mut [RawGrain; COUNT], max_proj: f64) {
     }
 }
 
+/// Amber in the shade, gold in the middle, champagne on the crest.
+#[inline]
+pub fn tone(d: f64) -> u8 {
+    u8::from(d > 0.44) + u8::from(d > 0.90)
+}
+
 /// Project and light all 1,792 raw 3D grains using Neo's upper-left key light and warm rim chiaroscuro.
 pub fn light_pose(raw: &RawPose, out: &mut Pose) {
     const KEY: V = V::new(-0.46, 0.58, 0.672);
@@ -311,13 +317,7 @@ pub fn light_pose(raw: &RawPose, out: &mut Pose) {
         let edge = (1.0 - n.z.abs()).max(0.0).powi(2) * (n.x * BACK.x + n.y * BACK.y).max(0.0);
         let light = face * (0.36 + 0.64 * near) + 0.20 * edge * (0.35 + 0.65 * near);
         let d = (0.86 * light * src.gain.max(0.0)).max(0.0);
-        let tone = if d > 0.90 {
-            2
-        } else if d > 0.44 {
-            1
-        } else {
-            0
-        };
+        let tone = tone(d);
         let rad_scale = 0.76 + 0.34 * near + 0.14 * rim_c;
         *dst = Grain {
             x: sx,

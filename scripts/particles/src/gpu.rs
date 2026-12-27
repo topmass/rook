@@ -771,6 +771,8 @@ impl Engine {
             carry,
             tether: self.tether,
             rest_b: p.pack.neo_rest_b(),
+            speaking: p.pack.speaking(),
+            loose: p.pack.looseness(),
             goals: if matches!(p.name, "frame" | "render") {
                 &p.goals[..p.count]
             } else {
