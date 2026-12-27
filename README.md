@@ -52,7 +52,7 @@ To install without an agent:
 curl -fsSL https://raw.githubusercontent.com/topmass/rook/main/install/get.sh | sh
 ```
 
-Then run `relay.py verify` as printed at the end of the installer and fix any flagged item. The installer selects the medium voice automatically when your hardware supports it. Pass `--voice small` to keep the small voice. Every downloaded model and licence is listed in [INSTALL.md](INSTALL.md#models-and-licences).
+The installer runs Rook on Antigravity when `agy` is installed, and on Claude Code otherwise. Pass `--agent` to pick another. Then run `relay.py verify` as printed at the end of the installer and fix any flagged item. The installer selects the medium voice automatically when your hardware supports it. Pass `--voice small` to keep the small voice. Every downloaded model and licence is listed in [INSTALL.md](INSTALL.md#models-and-licences).
 
 ## First run
 

@@ -135,7 +135,8 @@ Usage: install/install.sh [options]
 Install Rook on Arch-based Linux with Hyprland, or on an Apple Silicon Mac.
 
 Options:
-  --agent NAME               Base agent: claude, codex, antigravity, or pi (default: claude).
+  --agent NAME               Base agent: claude, codex, antigravity, or pi (default: antigravity when agy
+                             is installed, else claude).
   --voice TIER               Voice tier: small or medium (default: small). Medium needs a supported
                              NVIDIA card on Linux or 16 GB on Apple Silicon; other computers keep the small voice.
   --voice-model yes|no       Whether to download the small voice model (about 65 MB).
@@ -399,6 +400,12 @@ require_abs_path "XDG_DATA_HOME" "$XDG_DATA_HOME"
 require_abs_path "XDG_CACHE_HOME" "$XDG_CACHE_HOME"
 require_abs_path "XDG_STATE_HOME" "$XDG_STATE_HOME"
 require_abs_path "--prefix" "$PREFIX"
+
+# Without --agent, a fresh install runs on Antigravity when agy is here, else Claude Code (the owner, 2026-12-27).
+# An install over existing settings keeps their agent, as relay.py update does.
+if [ "$AGENT_SET" -eq 0 ] && [ ! -e "$CONFIG_DIR/settings.json" ] && bounded_out 10 agy --version >/dev/null; then
+  AGENT="antigravity"
+fi
 
 case "$AGENT" in
   claude|codex|antigravity|pi) ;;

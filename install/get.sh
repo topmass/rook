@@ -69,7 +69,8 @@ main() {
     *) source="$1"; shift ;;
   esac
 
-  # The agent Rook runs on: the one named with --agent, else the first that runs on PATH.
+  # The agent Rook runs on: the one named with --agent, else the first that runs on PATH. Antigravity comes first,
+  # so Rook defaults to Gemini Neon when it is here, and Claude Code next (the owner, 2026-12-27).
   # Checked first, so a missing agent stops the install before any download.
   orig_path=$PATH  # The search path the person has, before this run adds ~/.local/bin.
   export PATH="$HOME/.local/bin:$PATH"
@@ -82,7 +83,7 @@ main() {
     prev="$arg"
   done
   agent="" agent_cmd="" label=""
-  for entry in "claude:claude:Claude Code" "codex:codex:Codex" "agy:antigravity:Antigravity" "pi:pi:Pi"; do
+  for entry in "agy:antigravity:Antigravity" "claude:claude:Claude Code" "codex:codex:Codex" "pi:pi:Pi"; do
     cmd="${entry%%:*}" rest="${entry#*:}"
     name="${rest%%:*}"
     [ -z "$named" ] || [ "$named" = "$name" ] || continue
