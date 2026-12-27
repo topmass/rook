@@ -328,7 +328,7 @@ CLOUD_VOICE_URL = os.environ.get("OPENAI_BASE_URL", "").strip().rstrip("/") or D
 # The two speech-to-text models a public install offers, by AirType model name. Unset keeps AirType's own choice.
 RECOGNISER_MODELS = {"en": "parakeet-unified-en-0.6b-int8", "multi": "parakeet-tdt-0.6b-v3-int8"}
 MEDIUM_VOICES = ("sound-engineer", "late-night-architect", "pocket-watch",
-                 "concert-hall", "front-page", "copper-kettle", "paper-lantern", "wild-card", "caramel",
+                 "concert-hall", "front-page", "copper-kettle", "paper-lantern", "caramel",
                  "lone-star", "soft-synth", "coffee-desk")  # The first is the default. The server's /health lists its own.
 # Each medium voice's name and a few words on how it sounds. Each turn names the voice in use with these words.
 MEDIUM_VOICE_LOOKS = {"late-night-architect": "Late Night Architect - a midnight desk friend a step ahead",
@@ -337,7 +337,6 @@ MEDIUM_VOICE_LOOKS = {"late-night-architect": "Late Night Architect - a midnight
                       "front-page": "Front Page - a sharp editor who gives you the headline first",
                       "copper-kettle": "Copper Kettle - a raspy, wisecracking friend who tells it straight",
                       "paper-lantern": "Paper Lantern - a light, hushed voice at the end of a long day",
-                      "wild-card": "Wild Card - a sly teammate with a questionable plan",
                       "caramel": "Caramel - a warm, easygoing voice, smooth as the name",
                       "lone-star": "Lone Star - a dry, laconic rancher",
                       "soft-synth": "Soft Synth - warm, with the odd systems-check aside",
@@ -346,8 +345,8 @@ MEDIUM_VOICE_LOOKS = {"late-night-architect": "Late Night Architect - a midnight
 # An old medium voice name, and the name the voice goes by now. A saved old name reads as the new one. A retired
 # voice reads as the new voice closest to it.
 MEDIUM_VOICE_RENAMES = {"southern-ember": "copper-kettle", "velvet-test": "sound-engineer",
-                        "quiet-pilot": "pocket-watch", "fireside-alto": "wild-card", "ember": "copper-kettle",
-                        "coastal-calm": "paper-lantern"}
+                        "quiet-pilot": "pocket-watch", "fireside-alto": "concert-hall", "ember": "copper-kettle",
+                        "coastal-calm": "paper-lantern", "wild-card": "concert-hall"}
 MACHINES_CONFIG = desk.LazyPath(lambda: CONFIG.with_name("machines.json"))
 DEFAULT_THEME_PACK = "devs"
 THEMES_DIR = Path(__file__).resolve().parent.parent / "themes"
