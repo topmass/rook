@@ -325,7 +325,7 @@ CLOUD_VOICE_URL = os.environ.get("OPENAI_BASE_URL", "").strip().rstrip("/") or D
 # The two speech-to-text models a public install offers, by AirType model name. Unset keeps AirType's own choice.
 RECOGNISER_MODELS = {"en": "parakeet-unified-en-0.6b-int8", "multi": "parakeet-tdt-0.6b-v3-int8"}
 MEDIUM_VOICES = ("sound-engineer", "late-night-architect", "pocket-watch",
-                 "concert-hall", "front-page", "copper-kettle", "paper-lantern", "wild-card",
+                 "concert-hall", "front-page", "copper-kettle", "paper-lantern", "wild-card", "caramel",
                  "lone-star", "soft-synth", "coffee-desk")  # The first is the default. The server's /health lists its own.
 # Each medium voice's name and a few words on how it sounds. Each turn names the voice in use with these words.
 MEDIUM_VOICE_LOOKS = {"late-night-architect": "Late Night Architect - a midnight desk friend a step ahead",
@@ -335,6 +335,7 @@ MEDIUM_VOICE_LOOKS = {"late-night-architect": "Late Night Architect - a midnight
                       "copper-kettle": "Copper Kettle - a raspy, wisecracking friend who tells it straight",
                       "paper-lantern": "Paper Lantern - a light, hushed voice at the end of a long day",
                       "wild-card": "Wild Card - a sly teammate with a questionable plan",
+                      "caramel": "Caramel - a warm, easygoing voice, smooth as the name",
                       "lone-star": "Lone Star - a dry, laconic rancher",
                       "soft-synth": "Soft Synth - warm, with the odd systems-check aside",
                       "coffee-desk": "Coffee Desk - an easy, friendly smile across the desk",

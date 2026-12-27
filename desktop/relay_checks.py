@@ -525,6 +525,7 @@ def check_settings():
         assert "Saved voice_medium = pocket-watch." in run_cli("set", "voice_medium", "Pocket Watch").stdout
         assert "Saved voice_medium = concert-hall." in run_cli("set", "voice_medium", "Concert Hall").stdout
         assert "Saved voice_medium = pocket-watch." in run_cli("set", "voice_medium", "previous").stdout
+        assert "Saved voice_medium = caramel." in run_cli("set", "voice_medium", "Caramel").stdout
         for retired, new in (("Quiet Pilot", "pocket-watch"), ("Fireside Alto", "wild-card"), ("Ember", "copper-kettle"),
                              ("Coastal Calm", "paper-lantern")):  # A retired voice picks the new voice closest to it.
             assert f"Saved voice_medium = {new}." in run_cli("set", "voice_medium", retired).stdout, retired

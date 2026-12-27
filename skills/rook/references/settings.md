@@ -10,7 +10,7 @@ You may change only the settings in this table yourself. Everything else about y
 |---|---|---|
 | `voice` | The small voice, by its catalogue name. It is also the medium voice's fallback | One of the voices `relay.py voices` lists |
 | `voice_engine` | Which voice speaks: the small one on this computer, or the medium one on its own voice server | `small` (the default) or `medium` |
-| `voice_medium` | The medium voice | `sound-engineer` (the default), `late-night-architect`, `pocket-watch`, `concert-hall`, `front-page`, `copper-kettle`, `paper-lantern`, `wild-card`, `lone-star`, `soft-synth`, or `coffee-desk` |
+| `voice_medium` | The medium voice | `sound-engineer` (the default), `late-night-architect`, `pocket-watch`, `concert-hall`, `front-page`, `copper-kettle`, `paper-lantern`, `wild-card`, `caramel`, `lone-star`, `soft-synth`, or `coffee-desk` |
 | `speed` | How fast the voice speaks. Higher is faster | 1 to 100. Default is 70 |
 | `voice_muted` | Mute desk speech and keep captions. Phone audio and the volume setting stay the same | `off` (the default) or `on` |
 | `call_hold` | Hold updates while another app uses the microphone | `on` (the default) or `off` |
