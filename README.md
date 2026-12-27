@@ -30,6 +30,7 @@ Rook runs on Claude Code, Codex, Antigravity, or Pi. It hands long work to your 
 You also need:
 
 - One coding agent CLI installed and signed in: Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), or Pi (`pi`).
+  We recommend Antigravity with Gemini 4 Neon on medium for Rook itself. Claude Code with Claude Opus 5.5 is the alternative. Do not run Rook on Opus 5.6, even though it is newer.
 - A microphone and speakers.
 - `ffmpeg` for speech (`brew install ffmpeg` on macOS, included automatically on Linux).
 - About 750 MB of disk space for the base speech models. The medium voice adds about 3.3 GB on Linux or 2.5 GB on a Mac.

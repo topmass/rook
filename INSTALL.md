@@ -78,7 +78,7 @@ On Linux and macOS, `relay.py` means `"${XDG_DATA_HOME:-$HOME/.local/share}/rook
    ```
    Tell them first that the `input` group lets any program they run read every key press. Rook uses it only for the talk key. On a Mac, the default signed helper needs the Xcode Command Line Tools. If `xcode-select -p` fails, run `xcode-select --install` or choose the [Python host](#python-host-on-macos). Install ffmpeg with `brew install ffmpeg`.
 
-3. **Install.** Tell the person what it downloads: Rook and its speech models, about 1 GB. When this computer can run the medium voice, it gets that too: 3.3 GB more, or 2.5 GB on a Mac. To skip it, add `--voice small` after the agent. The install can outlast your shell's time limit, so run it in the background with a log. Use the agent the person uses with Rook (`claude`, `codex`, `antigravity` or `pi`):
+3. **Install.** Tell the person what it downloads: Rook and its speech models, about 1 GB. When this computer can run the medium voice, it gets that too: 3.3 GB more, or 2.5 GB on a Mac. To skip it, add `--voice small` after the agent. The install can outlast your shell's time limit, so run it in the background with a log. Use the agent the person uses with Rook (`claude`, `codex`, `antigravity` or `pi`). If they have not chosen, recommend Antigravity with Gemini 4 Neon on medium first, or Claude Code with Claude Opus 5.5. Tell them not to run Rook on Opus 5.6, even though it is newer:
    ```sh
    nohup sh -c 'curl -fsSL https://raw.githubusercontent.com/topmass/rook/main/install/get.sh -o ~/rook-get.sh && sh ~/rook-get.sh --agent claude; echo "install exit=$?"' > ~/rook-install.log 2>&1 < /dev/null & echo $! > ~/rook-install.pid
    ```

@@ -925,7 +925,8 @@ def onboard_scan(as_tool=None):
         print(f"Model: already {pick[2]} at {pick[1]} effort, the one we recommend. Give no --model or --effort.")
     else:
         print(f"Model: now {saved.get('agent_model') or 'the agent default'}. Say: \"Right now, I think best on "
-              "Claude Opus on medium or Gemini Neon at medium. Would you like me to set "
+              "Gemini Neon at medium in Antigravity. Claude Opus 5.5 in Claude Code is a good second choice, but not "
+              "Opus 5.6, even though it's newer. Would you like me to set "
               f"{pick[2]} at {pick[1]} effort for your current agent?\" On yes, give --model {pick[0]} --effort {pick[1]}.")
     # Window capture needs the platform's support and Hyprland's window list. Rook's agent may have started before the
     # session's variables reached Rook, so the scan looks for the session itself.

@@ -1183,8 +1183,9 @@ def check_settings():
                                                                          **no_claude).stdout
             settings_path.write_text(json.dumps({**saved, "agent": "codex", "permission_mode": "full"}))
             codex_scan = run_cli("onboard", "--scan", "--as", "t3", HOME=str(home)).stdout
-            assert ("Right now, I think best on Claude Opus on medium or Gemini Neon at medium. Would you like me "
-                    "to set Sol 6.2 at high effort for your current agent?") in codex_scan
+            assert ("Right now, I think best on Gemini Neon at medium in Antigravity. Claude Opus 5.5 in Claude Code "
+                    "is a good second choice, but not Opus 5.6, even though it's newer. Would you like me to set Sol 6.2 "
+                    "at high effort for your current agent?") in codex_scan
             assert "Its nightly tidy runs with this agent" in codex_scan and "Right now I can take actions automatically " \
                 "when you ask me to, because I run with full permissions through your coding agent. We can change that " \
                 "now or any time, if you'd rather I ask first." in codex_scan, codex_scan
