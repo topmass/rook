@@ -112,7 +112,7 @@ grep -qx wrong "$legacy/tokens.txt"
 python3 -c 'import json, sys
 saved = json.load(open(sys.argv[1]))
 assert saved["voice_pace"] == -0.2 and saved["voice_medium"] == "sound-engineer"
-saved.update(voice_pace=0.1, voice_medium="quiet-pilot", voice_engine="medium")
+saved.update(voice_pace=0.1, voice_medium="pocket-watch", voice_engine="medium")
 json.dump(saved, open(sys.argv[1], "w"))' "$settings"
 
 printf valid >"$legacy/tokens.txt"
@@ -121,7 +121,7 @@ cmp "$legacy/tokens.txt" "$model/tokens.txt"
 [[ "$out" == *"$legacy ("[0-9]* && "$out" == *"Verified without XDG"* && "$out" != *"Download the speech recogniser"* ]]
 python3 -c 'import json, sys
 saved = json.load(open(sys.argv[1]))
-assert (saved["voice_pace"], saved["voice_medium"], saved["voice_engine"]) == (0.1, "quiet-pilot", "medium")' "$settings"
+assert (saved["voice_pace"], saved["voice_medium"], saved["voice_engine"]) == (0.1, "pocket-watch", "medium")' "$settings"
 
 rc=0
 out="$(FAIL_VERIFY=1 install_mac 2>&1)" || rc=$?

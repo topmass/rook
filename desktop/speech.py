@@ -29,7 +29,7 @@ import settings
 # 3 s since 2026-12-02: 2.5 s fell back twice while the voice server's machine was busy with tests.
 FIRST_AUDIO_SECONDS = 3.0
 # A female medium voice falls back to this female small voice. A male one falls back to the owner's own voice.
-FEMALE_MEDIUM_VOICES = {"fireside-alto", "ember", "coastal-calm"}
+FEMALE_MEDIUM_VOICES = {"concert-hall", "front-page", "copper-kettle", "paper-lantern", "wild-card"}
 FEMALE_FALLBACK_VOICE = "Lottie"
 # A medium voice stream that sends nothing for this long mid-item stops that item.
 STALL_SECONDS = 10
@@ -1302,7 +1302,7 @@ def check_words():
         assert small_voice[-1] is None, small_voice
         assert load_done.wait(2.0) and loads[0] == ({"voice": "jarvis-poe"}, "application/json"), loads
         for ready in (FEMALE_FALLBACK_VOICE, None):  # None: the female voice could not load at start.
-            female = medium(f"http://127.0.0.1:{srv.server_address[1]}", "fireside-alto", 24000, small_standin,
+            female = medium(f"http://127.0.0.1:{srv.server_address[1]}", "copper-kettle", 24000, small_standin,
                             female=ready)
             assert b"".join(female("Hello.", threading.Event())) and small_voice[-1] == ready, small_voice
     finally:

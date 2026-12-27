@@ -513,19 +513,21 @@ def check_settings():
         added = json.loads((cfg_home / "rook/pronunciations.json").read_text())["senses"]["small"]
         assert added == {"lead": {"spelling": "leed", "sense": "the metal"}}, added
         (cfg_home / "rook/pronunciations.json").write_text(before_senses)
-        assert "Saved voice_medium = ember." in run_cli("set", "voice_medium", "Southern Ember").stdout
+        assert "Saved voice_medium = copper-kettle." in run_cli("set", "voice_medium", "Southern Ember").stdout
         assert "Saved voice_medium = sound-engineer." in run_cli("set", "voice_medium", "previous").stdout
-        assert "Saved voice_medium = coastal-calm." in run_cli("set", "voice_medium", "Coastal Calm").stdout
-        assert json.loads(settings_path.read_text())["voice_medium"] == "coastal-calm"
-        assert "Saved voice_medium = ember." in run_cli("set", "voice_medium", "the southern ember").stdout
+        assert "Saved voice_medium = paper-lantern." in run_cli("set", "voice_medium", "Paper Lantern").stdout
+        assert json.loads(settings_path.read_text())["voice_medium"] == "paper-lantern"
+        assert "Saved voice_medium = copper-kettle." in run_cli("set", "voice_medium", "the southern ember").stdout
         assert "Saved voice_medium = late-night-architect." in run_cli("set", "voice_medium", "Late Night Architect").stdout
         assert "Saved voice_medium = late-night-architect." in run_cli("set", "voice_medium", "late-night architect").stdout
         assert "Saved voice_medium = late-night-architect." in run_cli("set", "voice_medium", "Architect").stdout
         assert "Saved voice_medium = lone-star." in run_cli("set", "voice_medium", "Lone Star").stdout
-        assert "Saved voice_medium = quiet-pilot." in run_cli("set", "voice_medium", "Quiet Pilot").stdout
-        assert "Saved voice_medium = fireside-alto." in run_cli("set", "voice_medium", "Fireside Alto").stdout
-        assert "Saved voice_medium = quiet-pilot." in run_cli("set", "voice_medium", "previous").stdout
-        assert "Saved voice_medium = coastal-calm." in run_cli("set", "voice_medium", "Coastal Calm").stdout
+        assert "Saved voice_medium = pocket-watch." in run_cli("set", "voice_medium", "Pocket Watch").stdout
+        assert "Saved voice_medium = concert-hall." in run_cli("set", "voice_medium", "Concert Hall").stdout
+        assert "Saved voice_medium = pocket-watch." in run_cli("set", "voice_medium", "previous").stdout
+        for retired, new in (("Quiet Pilot", "pocket-watch"), ("Fireside Alto", "wild-card"), ("Ember", "copper-kettle"),
+                             ("Coastal Calm", "paper-lantern")):  # A retired voice picks the new voice closest to it.
+            assert f"Saved voice_medium = {new}." in run_cli("set", "voice_medium", retired).stdout, retired
         assert "Saved voice_engine = small." in run_cli("set", "voice_engine", "previous").stdout
         # agent setting: claude, antigravity, and codex with model prefix validation.
         cx_set = run_cli("set", "agent", "codex")
@@ -540,8 +542,8 @@ def check_settings():
         assert run_cli("set", "agent", "claude").returncode == 0
         before_bad_voice = settings_path.read_text()
         assert "small, medium, or cloud" in run_cli("set", "voice_engine", "large").stderr
-        assert ("late-night-architect, quiet-pilot, "
-                "fireside-alto" in run_cli("set", "voice_medium", "Bob").stderr)
+        assert ("late-night-architect, pocket-watch, "
+                "concert-hall" in run_cli("set", "voice_medium", "Bob").stderr)
         assert settings_path.read_text() == before_bad_voice
 
         # Safe writes: preserve unknown keys and file mode, refuse corrupt file, survive concurrent writers.
@@ -993,8 +995,8 @@ def check_settings():
             assert files() == before, "An audition must save nothing."
             asked[:] = []
             dry = run_cli("onboard", "--name", "Test Owner", "--key", "rightalt", "--permissions", "Full",
-                          "--voice", "Fireside Alto", "--dry-run")
-            assert dry.returncode == 0 and dry.stdout.startswith("Dry run: nothing changed.") and "fireside-alto" in dry.stdout \
+                          "--voice", "Copper Kettle", "--dry-run")
+            assert dry.returncode == 0 and dry.stdout.startswith("Dry run: nothing changed.") and "copper-kettle" in dry.stdout \
                 and "talk_keys RightAlt" in dry.stdout and "permission_mode full" in dry.stdout \
                 and "owner_name Test Owner" in dry.stdout, (dry.stdout, dry.stderr)
             assert files() == before and not asked, asked
@@ -1008,7 +1010,7 @@ def check_settings():
             none = run_cli("onboard", "--voice", "none", "--dry-run")
             assert none.returncode == 0 and "the voice stays as it is" in none.stdout and files() == before, none.stdout
             refuse.append("engine")  # Rook refuses the apply: every choice stays as it was, in one write.
-            failed = run_cli("onboard", "--name", "Test Owner", "--voice", "fireside alto")
+            failed = run_cli("onboard", "--name", "Test Owner", "--voice", "copper kettle")
             refuse.clear()
             assert failed.returncode != 0 and "nothing changed" in failed.stderr, (failed.stdout, failed.stderr)
             assert files() == before, "A refused apply leaves the settings as they were."
@@ -1699,16 +1701,16 @@ esac
     import contextlib
     import io
     ob = _onboard()
-    running = {"ok": True, "settings": {"voice_engine": {"value": "medium"}, "voice_medium": {"value": "quiet-pilot"}}}
-    for names in (["quiet-pilot", "ember", "sound-engineer"], ["ember"], []):
+    running = {"ok": True, "settings": {"voice_engine": {"value": "medium"}, "voice_medium": {"value": "pocket-watch"}}}
+    for names in (["pocket-watch", "copper-kettle", "sound-engineer"], ["copper-kettle"], []):
         with patch.object(ob, "medium_voice", return_value={"loaded": True, "voices": names}), \
                 patch.object(ob, "ask_rook", side_effect=[running, {"ok": True, "lines": [{"spoke": True}] * 2}]) as ask, \
                 patch.object(ob.relay, "guide"), contextlib.redirect_stdout(io.StringIO()) as out:
             ob.audition_command([])
         lines = json.loads(ask.call_args.args[1])
         if "sound-engineer" in names:
-            assert [line["voice_medium"] for line in lines] == ["sound-engineer", "ember"]
-            assert "which one, Sound Engineer or Ember?" in out.getvalue()
+            assert [line["voice_medium"] for line in lines] == ["sound-engineer", "copper-kettle"]
+            assert "which one, Sound Engineer or Copper Kettle?" in out.getvalue()
         else:
             assert [line["voice"] for line in lines] == ["Miles", "Bryony"]
             assert "which one, Miles or Bryony?" in out.getvalue()

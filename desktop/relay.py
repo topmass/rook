@@ -1436,8 +1436,9 @@ def settings_command(argv):
         if value not in VOICE_ENGINES:
             leave(f"voice_engine must be small, medium, or cloud. {value} is not one of them.")
     elif key == "voice_medium":
-        names = [n for n in (medium_voice("/health") or {}).get("voices", ()) if isinstance(n, str)] or MEDIUM_VOICES
-        # The short names first, so "Quiet" is quiet-pilot and not also the server's folder for it.
+        names = [n for n in (medium_voice("/health") or {}).get("voices", ())  # A retired name is not offered.
+                 if isinstance(n, str) and n not in settings.MEDIUM_VOICE_RENAMES] or MEDIUM_VOICES
+        # The short names first, so "Pocket" is pocket-watch and not also the server's folder for it.
         short = [{"name": n} for n in MEDIUM_VOICES if n in names]
         renamed = settings.renamed_voice(str(value))  # An old name, such as Southern Ember, picks the voice's new one.
         fit = (short and match_voice(str(value), short)[0] or match_voice(str(value), [{"name": n} for n in names])[0]

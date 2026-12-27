@@ -629,7 +629,7 @@ TOOLS = [
     _tool("set_presence_mode", "Choose a desktop view.",
           {"mode": {"type": "string", "enum": list(PRESENCE_MODES)}}, ("mode",)),
     _tool("set_voice_setting",
-          "Change voice_medium (any Qwen voice, e.g. ember, fireside-alto, coastal-calm, late-night-architect), voice, voice_engine, cloud_voice, voice_temperature, voice_volume (0 to 1.5), voice_pace (-0.5 to 0.5), voice_muted (on or off), or realtime_reasoning_budget (512 default, 64 to 4096, 0/off, -1/unlimited). Switches immediately with no reload.",
+          "Change voice_medium (any Qwen voice, e.g. copper-kettle, paper-lantern, pocket-watch, late-night-architect), voice, voice_engine, cloud_voice, voice_temperature, voice_volume (0 to 1.5), voice_pace (-0.5 to 0.5), voice_muted (on or off), or realtime_reasoning_budget (512 default, 64 to 4096, 0/off, -1/unlimited). Switches immediately with no reload.",
           {"key": {"type": "string", "enum": list(VOICE_KEYS)}, "value": {"type": ["number", "string", "boolean"]}},
           ("key", "value")),
     _tool("set_dark_mode", "Enable or disable dark mode. Zero minutes means until disabled.",
@@ -751,7 +751,7 @@ def _preferences(key):
             and isinstance(v, (str, bool, float, int)) and "://" not in str(v)}
     safe.update(launch_resolver.lifecycle(saved))  # The values in force, defaults included.
     if not key or key in ("voice_medium", "voice", "voice_engine", "voices", "available_medium_voices"):
-        live = _live_medium_voices(saved)
+        live = [n for n in _live_medium_voices(saved) if n not in settings.MEDIUM_VOICE_RENAMES]  # Not retired names.
         merged = list(dict.fromkeys([*settings.MEDIUM_VOICES, *live]))
         safe["available_medium_voices"] = [
             {"id": name, "description": settings.MEDIUM_VOICE_LOOKS.get(name, name)} for name in merged
@@ -2608,15 +2608,15 @@ async def _check_companion():
     assert res == {"ok": True, "realtime_reasoning_budget": 1024}
     env["relay"].write_settings.assert_called_once()
     c.settings_request.assert_awaited_once_with("apply", "")
-    # Verify voice_medium switches directly (normalizing friendly names like "Ember" -> "ember").
+    # Verify voice_medium switches directly (normalizing friendly names like "Copper Kettle" -> "copper-kettle").
     env["relay"].write_settings.reset_mock()
     c.settings_request.reset_mock()
-    res_vm = await env["realtime_set_voice_setting"](c, "voice_medium", "Ember")
-    assert res_vm == {"ok": True, "voice_medium": "ember"}
+    res_vm = await env["realtime_set_voice_setting"](c, "voice_medium", "Copper Kettle")
+    assert res_vm == {"ok": True, "voice_medium": "copper-kettle"}
     env["relay"].write_settings.assert_called_once()
     c.settings_request.assert_awaited_once_with("apply", "")
     prefs_voices = _preferences("voices")
-    assert any(v["id"] == "ember" for v in prefs_voices["available_medium_voices"])
+    assert any(v["id"] == "copper-kettle" for v in prefs_voices["available_medium_voices"])
     assert {k: _preferences("")[k] for k in launch_resolver.LIFECYCLE} == launch_resolver.lifecycle()
     assert _preferences("reopen_settled") == {"reopen_settled": launch_resolver.lifecycle()["reopen_settled"]}
     bad = await env["realtime_set_voice_setting"](c, "realtime_reasoning_budget", 12)

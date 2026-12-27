@@ -31,7 +31,7 @@ SCRIPT = Path(__file__).resolve().with_name("relay.py")
 
 
 # Each audition uses the live speed, volume and expressiveness. Only the voice differs.
-OFFERED = ("sound-engineer", "ember")
+OFFERED = ("sound-engineer", "copper-kettle")
 SMALL_OFFERED = ("Miles", "Bryony")
 SAMPLES = ("Good morning! The build passed overnight, and it seemed rather proud of itself. "
            "Shall I read you the two reviews waiting?",
@@ -152,7 +152,7 @@ def audition_command(argv):
     """Play the offered voices in order through the running speech worker. Save nothing."""
     replay = fold(" ".join(argv)).replace(" ", "-")
     if argv and replay not in [fold(v) for v in (*OFFERED, *SMALL_OFFERED)]:
-        sys.exit("Usage: relay.py audition [sound-engineer|ember|Miles|Bryony]")
+        sys.exit("Usage: relay.py audition [sound-engineer|copper-kettle|Miles|Bryony]")
     running = ask_rook("get")
     if not running or not running.get("ok"):
         sys.exit("Rook is not running, so it cannot play the voices.")

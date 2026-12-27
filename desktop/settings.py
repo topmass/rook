@@ -324,22 +324,26 @@ DEFAULT_CLOUD_VOICE = "ash"
 CLOUD_VOICE_URL = os.environ.get("OPENAI_BASE_URL", "").strip().rstrip("/") or DEFAULT_CLOUD_VOICE_URL
 # The two speech-to-text models a public install offers, by AirType model name. Unset keeps AirType's own choice.
 RECOGNISER_MODELS = {"en": "parakeet-unified-en-0.6b-int8", "multi": "parakeet-tdt-0.6b-v3-int8"}
-MEDIUM_VOICES = ("sound-engineer", "late-night-architect", "quiet-pilot",
-                 "fireside-alto", "ember",
-                 "coastal-calm", "lone-star",
-                 "soft-synth", "coffee-desk")  # The first is the default. The server's /health lists its own.
+MEDIUM_VOICES = ("sound-engineer", "late-night-architect", "pocket-watch",
+                 "concert-hall", "front-page", "copper-kettle", "paper-lantern", "wild-card",
+                 "lone-star", "soft-synth", "coffee-desk")  # The first is the default. The server's /health lists its own.
 # Each medium voice's name and a few words on how it sounds. Each turn names the voice in use with these words.
 MEDIUM_VOICE_LOOKS = {"late-night-architect": "Late Night Architect - a midnight desk friend a step ahead",
-                      "quiet-pilot": "Quiet Pilot - a calm mission lead",
-                      "fireside-alto": "Fireside Alto - a warm, witty partner across the table",
-                      "ember": "Ember - calm, warm and inviting",
-                      "coastal-calm": "Coastal Calm - a breezy friend at sunset",
+                      "pocket-watch": "Pocket Watch - a kind old professor with all the time in the world",
+                      "concert-hall": "Concert Hall - a deep, stately voice that has seen it all",
+                      "front-page": "Front Page - a sharp editor who gives you the headline first",
+                      "copper-kettle": "Copper Kettle - a raspy, wisecracking friend who tells it straight",
+                      "paper-lantern": "Paper Lantern - a light, hushed voice at the end of a long day",
+                      "wild-card": "Wild Card - a sly teammate with a questionable plan",
                       "lone-star": "Lone Star - a dry, laconic rancher",
                       "soft-synth": "Soft Synth - warm, with the odd systems-check aside",
                       "coffee-desk": "Coffee Desk - an easy, friendly smile across the desk",
                       "sound-engineer": "Sound Engineer - smooth and close to the mic"}
-# An old medium voice name, and the name the voice goes by now. A saved old name reads as the new one.
-MEDIUM_VOICE_RENAMES = {"southern-ember": "ember", "velvet-test": "sound-engineer"}
+# An old medium voice name, and the name the voice goes by now. A saved old name reads as the new one. A retired
+# voice reads as the new voice closest to it.
+MEDIUM_VOICE_RENAMES = {"southern-ember": "copper-kettle", "velvet-test": "sound-engineer",
+                        "quiet-pilot": "pocket-watch", "fireside-alto": "wild-card", "ember": "copper-kettle",
+                        "coastal-calm": "paper-lantern"}
 MACHINES_CONFIG = desk.LazyPath(lambda: CONFIG.with_name("machines.json"))
 DEFAULT_THEME_PACK = "devs"
 THEMES_DIR = Path(__file__).resolve().parent.parent / "themes"
@@ -1271,7 +1275,7 @@ def fold(text):
 
 
 def renamed_voice(name):
-    """The new name of the old medium voice that name holds every word of, such as ember for "the southern ember"."""
+    """The new name of the old medium voice that name holds every word of, such as copper-kettle for "the southern ember"."""
     said = set(fold(name).replace("-", " ").split())
     return next((new for old, new in MEDIUM_VOICE_RENAMES.items() if set(old.split("-")) <= said), None)
 
