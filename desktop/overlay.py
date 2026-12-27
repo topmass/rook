@@ -524,7 +524,7 @@ ACTIVITY_LABELS.update(find="SEARCHING FILES", waypoint="SETTING A WAYPOINT", re
                        **dict.fromkeys(SHOPPING_ACTIVITIES, "SHOPPING GROCERIES"))
 RETRY_LABEL = "RETRYING (503)"
 # Each sculpted choreography and the engine capability that draws it. An engine without it shows Devs.
-SCULPTED = {"koi_pond": "koi_pond_v1"}
+SCULPTED = {"koi_pond": "koi_pond_v1", "neo": "neo_v1"}
 # Turning speed (radians per second) of the three-dimensional forms.
 SPIN = {"lattice": 0.4, "sphere": 0.25, "globe": 0.35, "ear": 0.3, "rook": 0.45}
 # Plain thinking alternates the rook with each of the theme's thinking forms.

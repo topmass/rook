@@ -153,7 +153,7 @@ fn dust(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u
     let a0 = g.a0;  // x, y, depth_bright, z_norm
     let a1 = g.a1;  // vx, vy, rad_override, base
     let a2 = g.a2.xyz;  // size, tone, blue rank
-    if (loop_style() == 8u) {
+    if (loop_style() == 8u || loop_style() == NEO && slot < icon.active_count) {
         return koi_dust(vertex, slot, spark, g);
     }
     if (loop_style() == 6u && slot < min(640u, icon.active_count) && a1.z > 0.0 && a2.z >= 0.0) {
@@ -165,7 +165,7 @@ fn dust(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u
     let share = icon.style.y;
     let grow = icon.style.z;
     let size_k = icon.style.w;
-    let err = icon.mode.w;
+    let err = select(icon.mode.w, 0.0, loop_style() == NEO);  // Neo's planets keep their colours during an error.
 
     var out: DustOut;
     out.world = vec4f(0.0);
@@ -260,8 +260,8 @@ fn grain(v: DustOut) -> @location(0) vec4f {
     return vec4f(v.color * (core * (1.0 - u2)), 0.0);
 }
 
-// Dedicated Koi Pond dark-mode grain shader matching the eight locked C++ studies.
-// Devs never enters this path (loop_style() == 8u is exclusive to choreography "koi_pond").
+// Dedicated Koi Pond / Neo dark-mode grain shader.
+// Devs never enters this path. Koi Pond (style 8) draws all its grains here, and Neo (style 9) draws its hero.
 fn koi_dust(vertex: u32, slot: u32, spark: bool, g: Particle) -> DustOut {
     var out: DustOut;
     out.world = vec4f(0.0);
@@ -401,7 +401,7 @@ fn paper(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: 
     let intensity = icon.style.x;
     let grow = icon.style.z;
     let size_k = icon.style.w;
-    let err = icon.mode.w;
+    let err = select(icon.mode.w, 0.0, loop_style() == NEO);  // Neo's planets keep their colours during an error.
 
     var out: PaperOut;
     out.world = vec4f(0.0);
@@ -509,7 +509,7 @@ fn lit_dust(vertex: u32, gid: u32, spark: bool, g: Particle) -> DustOut {
     let scale = viewport.scale;
     let now = viewport.dust_time % DUST_TIME_WRAP;
     let size_k = icon.style.w;
-    let err = icon.mode.w;
+    let err = select(icon.mode.w, 0.0, loop_style() == NEO);  // Neo's planets keep their colours during an error.
     let e = g.a0.z*icon.style.x;
     let zi = clamp(g.a0.w, -1.0, 1.0);
     let sun = clamp(g.a1.z - 1.0, 0.0, 1.0);
@@ -599,7 +599,7 @@ fn lit_grain(v: DustOut) -> vec4f {
 fn lit_paper(vertex: u32, gid: u32, shadow: bool, g: Particle) -> PaperOut {
     var out: PaperOut;
     let scale = viewport.scale;
-    let err = icon.mode.w;
+    let err = select(icon.mode.w, 0.0, loop_style() == NEO);  // Neo's planets keep their colours during an error.
     let e = g.a0.z*icon.style.x;
     let zi = clamp(g.a0.w, -1.0, 1.0);
     let sun = clamp(g.a1.z - 1.0, 0.0, 1.0);

@@ -26,6 +26,7 @@ fn loop_point(a: f32) -> vec2f {
 struct Styled { goal: vec4f, size: f32 }
 const SUN = vec3f(-0.50, -0.60, 0.62);
 
+const NEO = 9u;
 fn loop_style() -> u32 { return u32(look.effects.w + 0.5); }
 
 // Style e, classic lit: classic's path, grains, lap and twinkle, lit by the planets' sun as a thin tube of dust.
@@ -329,6 +330,8 @@ fn advance(@builtin(global_invocation_id) id: vec3u) {
     let i = id.x;
     if i >= viewport.count { return; }
     if i < icon.active_count {
+        // The CPU writes the Neo 1,792-grain hero directly.
+        if loop_style() == NEO { return; }
         // Rebase once even when the host redraws without advancing the clock.
         if i<640u && icon.shift_y!=0.0 { rows[i].a0.y += icon.shift_y; }
         if viewport.step>0u { rows[i] = spring(i,seeds[i%640u]); }

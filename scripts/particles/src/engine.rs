@@ -469,7 +469,8 @@ impl EngineHandle {
         match &selection {
             Selection::Named(key, key_name) => {
                 let (key, key_name) = (*key, key_name.as_str());
-                if key == "activity" && !g.presence.pack.maps_activity(key_name) {
+                let own = g.presence.pack.is_neo() || !g.presence.pack.maps_activity(key_name);
+                if key == "activity" && own {
                     self.mapped = None;
                     g.presence.select(&format!("activity {key_name}"), tick);
                     self.selection = Some(selection);
@@ -869,7 +870,8 @@ impl EngineHandle {
         #[cfg(not(target_os = "linux"))]
         let dma = "";
         let mut out = format!(
-            r#"{{"capabilities":["orbit_fit","orbit_fit_v2","orbit_fit2","origin","carry","scene_snapshot_v3","effects_v3","shimmer","pooled_targets_v3","gpu_labels_v3","async_ring_v3","koi_pond_v1"{dma}],"form":"{}","wide":{wide},"compact":{},"active":{},"open":{:.6},"closing":{},"hover":{hover},"offset_y":{},"orbit_x":{},"orbit_y":{},"orbit_scale":{},"orbit_flip":{},"planets":["#,
+            r#"{{"capabilities":["orbit_fit","orbit_fit_v2","orbit_fit2","origin","carry","scene_snapshot_v3","effects_v3","shimmer","pooled_targets_v3","gpu_labels_v3","async_ring_v3","koi_pond_v1","{}"{dma}],"form":"{}","wide":{wide},"compact":{},"active":{},"open":{:.6},"closing":{},"hover":{hover},"offset_y":{},"orbit_x":{},"orbit_y":{},"orbit_scale":{},"orbit_flip":{},"planets":["#,
+            crate::neo::CAPABILITY,
             p.name,
             !wide,
             p.active() || self.visible() || (p.pack.is_koi() && g.koi.has_flight()),

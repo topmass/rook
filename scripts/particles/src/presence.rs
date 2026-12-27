@@ -14,6 +14,8 @@ pub struct Presence {
     pub(crate) form_y: f32,
     pub(crate) held_y: f32,
     pub name: &'static str,
+    /// The Neo sculpture for the running activity key, when active.
+    neo_activity: Option<crate::neo::Mode>,
     since: u64,
     old: (&'static str, u64),
     thinking: Option<u64>,
@@ -59,6 +61,7 @@ impl Presence {
             form_y: 0.,
             held_y: 0.,
             name: "loop",
+            neo_activity: None,
             since: 0,
             old: ("loop", 0),
             thinking: None,
@@ -183,7 +186,9 @@ impl Presence {
         self.thinking = None;
         self.upgrades = None;
         self.quiet = command == "quiet";
+        self.neo_activity = None;
         if let Some(key) = command.strip_prefix("activity ") {
+            self.neo_activity = crate::neo::Mode::for_activity(key);
             self.upgrades = (key == "find_upgrades").then_some(tick);
             self.activity(key, tick);
             return;
@@ -194,6 +199,11 @@ impl Presence {
             }
             self.change(name, tick);
         }
+    }
+
+    pub(crate) fn neo_mode(&self) -> crate::neo::Mode {
+        self.neo_activity
+            .unwrap_or_else(|| crate::neo::Mode::for_form(self.name))
     }
 
     pub fn update(&mut self, t: &Timeline) {
@@ -276,14 +286,18 @@ impl Presence {
                 0.2,
             )
         }
-        if self.pack.is_koi() {
+        if self.pack.is_koi() || self.pack.is_neo() {
             self.strands.clear();
-            self.style = [1., 0., 1., 1.];
+            self.style = [if self.pack.is_neo() { 0.9 } else { 1. }, 0., 1., 1.];
             self.mode[0] = self.light as u8 as f32;
             self.mode[1] = (name != "loop") as u8 as f32;
             self.mode[2] = 0.;
             self.motion = [age, 0., 0., 1.];
-            self.count = crate::koi::common::COUNT;
+            self.count = if self.pack.is_neo() {
+                crate::neo::common::COUNT
+            } else {
+                crate::koi::common::COUNT
+            };
             if matches!(name, "render" | "frame") {
                 if name == "render" {
                     let n = self.diagram.targets(age, &mut self.goals);

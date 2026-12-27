@@ -522,6 +522,27 @@ impl Orbit {
         self.place();
     }
 
+    /// Changes the shape of an open orbit in place so no planet jumps between ring and crescent.
+    pub(crate) fn glide_crescent(&mut self, crescent: bool) {
+        if self.crescent == crescent {
+            return;
+        }
+        let (from, to) = (self.crescent as usize, crescent as usize);
+        let was_partial = self.targets[from].span < TAU;
+        self.fits[to] = self.fits[from];
+        self.velocities[to] = self.velocities[from];
+        self.crescent = crescent;
+        let partial = self.targets[to].span < TAU;
+        if partial && !was_partial {
+            self.slots(None);
+        } else if !partial && was_partial {
+            for p in &mut self.planets {
+                let raw = p.seat.value + self.trace_phase;
+                p.angle.target = raw - 0.22 * (2. * raw).sin();
+            }
+        }
+    }
+
     // Only new planets use the circular seat. A drag can move the seam past a seated planet.
     fn slots(&mut self, previous: Option<&Self>) {
         let arc = self.targets[self.crescent as usize].arc;
@@ -713,8 +734,10 @@ impl Orbit {
     }
 
     // Keep each system contiguous so the GPU can reduce all its grains to one trail scale.
-    pub(crate) fn grains(&mut self, templates: &[Seed]) -> Vec<Seed> {
+    // `hero` is how many rows Rook's own form holds before the first trail.
+    pub(crate) fn grains(&mut self, templates: &[Seed], hero: usize) -> Vec<Seed> {
         let mut rows = templates[..640].to_vec();
+        rows.resize(hero, [0.; 16]);
         rows.extend(templates[640..].iter().filter(|s| s[0] == 1.).copied());
         for (i, p) in self.planets.iter_mut().enumerate() {
             let start = rows.len();

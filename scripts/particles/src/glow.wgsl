@@ -58,6 +58,11 @@ fn cool(c: vec3f) -> f32 {
     return smoothstep(0.45,0.85,c.b/max(c.r,0.0001));
 }
 
+// Neo never shows a cold glare. Its blue bends over above 0.55 and stays under 0.80 (231 of 255).
+fn warm(b: f32) -> f32 {
+    return select(b, 0.55 + 0.25*(1.0-exp(-(b-0.55)/0.25)), b > 0.55);
+}
+
 @fragment fn resolve(q: Quad) -> @location(0) vec4f {
     let pixel = floor(q.uv * viewport.rect.zw);
     let bloom = sample_tap(q.uv);
@@ -69,7 +74,8 @@ fn cool(c: vec3f) -> f32 {
     let t = y/(y+look.tone.x);
     let hot = min(look.tone.y,t*t*0.88);
     let highlight = mix(look.highlight.rgb,vec3f(0.93,0.95,1),cool(rgb));
-    let lin = saturate(mix(rgb/max(y,0.00001),highlight,hot)*mapped);
+    var lin = saturate(mix(rgb/max(y,0.00001),highlight,hot)*mapped);
+    if loop_style() == NEO { lin.b = warm(lin.b); }
     let sr = select(1.055*pow(lin,vec3f(1.0/2.4))-0.055,12.92*lin,lin<=vec3f(0.0031308));
     let tri = 2.0*fract(52.9829189*fract(dot(pixel,vec2f(0.06711056,0.00583715))))-1.0;
     let c = saturate(sr + sign(tri)*(1.0-sqrt(1.0-abs(tri)))*(look.effects.z*0.5/255.0));

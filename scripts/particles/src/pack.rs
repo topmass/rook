@@ -12,6 +12,8 @@ pub struct Pack {
     pub look: Look,
     custom: Json,
     koi: bool,
+    neo: bool,
+    neo_rest_b: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -135,21 +137,51 @@ impl Pack {
             return None;
         }
         let koi = custom["choreography"].text() == Some("koi_pond");
+        let neo = custom["choreography"].text() == Some("neo");
+        let neo_rest_b = neo
+            && (std::env::var("ROOK_NEO_REST")
+                .ok()
+                .is_some_and(|v| v.eq_ignore_ascii_case("b"))
+                || custom["rest_variant"]
+                    .text()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("b")));
         let mut look = [[0.; 4]; 51];
         apply(&mut look, &devs()["look"]);
         apply(&mut look, &custom["look"]);
         look[49][3] = if koi {
             8.
+        } else if neo {
+            NEO_STYLE
         } else {
             std::env::var("ROOK_LOOP_STYLE")
                 .ok()
                 .and_then(|v| loop_style(&v))
                 .unwrap_or(6.)
         };
-        Some(Self { look, custom, koi })
+        Some(Self {
+            look,
+            custom,
+            koi,
+            neo,
+            neo_rest_b,
+        })
     }
     pub fn is_koi(&self) -> bool {
         self.koi
+    }
+    pub fn is_neo(&self) -> bool {
+        self.neo
+    }
+    pub fn neo_rest_b(&self) -> bool {
+        self.neo_rest_b
+    }
+    /// Grains in Rook's own hero form before the orbit trails begin.
+    pub fn hero_grains(&self) -> usize {
+        if self.neo {
+            crate::neo::common::COUNT
+        } else {
+            640
+        }
     }
     pub fn form(&self, name: &str) -> Form {
         let f = self.entry("forms", name);
@@ -177,7 +209,7 @@ impl Pack {
     }
     pub fn thinking(&self, ticks: u64) -> &str {
         let state = self.entry("states", "thinking");
-        let period = (state["turn"].number().unwrap_or(if self.koi { 6. } else { 4. }) * 60.)
+        let period = (state["turn"].number().unwrap_or(if self.koi || self.neo { 6. } else { 4. }) * 60.)
             .round()
             .max(1.) as u64;
         let turn = (ticks / period) as usize;
@@ -188,6 +220,12 @@ impl Pack {
             const KOI_THINK: [&str; 4] = ["rook", "lattice", "rook", "astrolabe"];
             return KOI_THINK[turn % KOI_THINK.len()];
         }
+        if self.neo {
+            // Neo rotates its three approved thinking forms: Octahedron ("rook"),
+            // Synthesis ("lattice"), and Wave-Ring Rosette ("astrolabe").
+            const NEO_THINK: [&str; 3] = ["rook", "lattice", "astrolabe"];
+            return NEO_THINK[turn % NEO_THINK.len()];
+        }
         let cycle = crate::thinking::THINK;
         let key = if turn % 2 == 0 {
             state["rook"].text().unwrap_or(cycle[0])
@@ -197,6 +235,8 @@ impl Pack {
         choice(self.entry("icons", key), turn).unwrap_or(key)
     }
 }
+/// The style number that routes Rook's hero grains through Neo's 1,792-grain path in dust.wgsl.
+pub const NEO_STYLE: f32 = 9.;
 /// Resting-loop styles. Look row 49, w. Style 6, classic lit, is the default.
 /// Style 0, classic, is the loop that shipped before it.
 pub fn loop_style(name: &str) -> Option<f32> {

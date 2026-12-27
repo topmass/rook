@@ -150,6 +150,7 @@ pub struct Engine {
     templates: Vec<Seed>,
     planets: Vec<[f32; 12]>,
     pub(crate) koi: crate::koi::KoiPond,
+    pub(crate) neo: crate::neo::NeoTheme,
     devs_loop_style: f32,
     #[cfg(feature = "player")]
     labels: Option<Pass>,
@@ -224,7 +225,7 @@ impl Engine {
             opened,
             family,
         );
-        let grains = time.orbit.grains(&templates);
+        let grains = time.orbit.grains(&templates, 640);
         let count = grains.len() as u32;
         let storage = |bytes: &[u8], usage| {
             device.create_buffer_init(&util::BufferInitDescriptor {
@@ -427,6 +428,7 @@ impl Engine {
             planets,
             devs_loop_style,
             koi: crate::koi::KoiPond::new(),
+            neo: crate::neo::NeoTheme::new(),
             #[cfg(feature = "player")]
             labels,
         }
@@ -438,32 +440,46 @@ impl Engine {
             .roster(values, &self.planets, self.time.open() > 0.)
     }
 
-    pub(crate) fn roster(&mut self, mut next: orbit::Orbit) {
+    pub(crate) fn roster(&mut self, next: orbit::Orbit) {
         let old = &self.time.orbit;
         let remap = |i: usize| next.index(old.id(i));
         self.throws.retain(|(id, _, _)| next.index(id).is_some());
         self.time.hover = self.time.hover.and_then(remap);
-        let grains = next.grains(&self.templates);
-        self.count = grains.len() as u32;
-        self.queue.write_buffer(&self.seeds, 0, cast_slice(&grains));
         self.atlas.retain(&next);
         self.time.orbit = next;
+        self.seed_orbit();
         let specs = self.time.orbit.koi_specs();
         let bounds = self.time.orbit.pond_bounds(f64::from(self.rest_y));
         self.koi.sync_roster(&specs, bounds);
     }
 
+    /// Uploads the orbit's grains right after the rows reserved for Rook's own form.
+    fn seed_orbit(&mut self) {
+        let hero = self.presence.pack.hero_grains();
+        let grains = self.time.orbit.grains(&self.templates, hero);
+        self.count = grains.len() as u32;
+        self.queue.write_buffer(&self.seeds, 0, cast_slice(&grains));
+    }
+
     pub(crate) fn pack(&mut self, mut pack: Pack) {
         let is_koi = pack.is_koi();
+        let moved = pack.is_neo() != self.presence.pack.is_neo();
         pack.look[49][3] = if is_koi {
             8.
+        } else if pack.is_neo() {
+            crate::pack::NEO_STYLE
         } else {
             self.devs_loop_style
         };
         self.queue
             .write_buffer(&self.raster.look, 0, cast_slice(&pack.look));
+        self.time.glide = pack.is_neo();
         self.presence.pack = pack;
         self.time.koi_continuous = is_koi;
+        if moved {
+            self.neo = crate::neo::NeoTheme::new();
+            self.seed_orbit();
+        }
         if is_koi {
             if self.time.orbit.crescent != self.time.want_crescent {
                 self.time.orbit.set_crescent(self.time.want_crescent);
@@ -477,7 +493,7 @@ impl Engine {
     pub(crate) fn loop_style(&mut self, name: &str) -> Option<()> {
         let style = crate::pack::loop_style(name)?;
         self.devs_loop_style = style;
-        if !self.presence.pack.is_koi() {
+        if !self.presence.pack.is_koi() && !self.presence.pack.is_neo() {
             self.presence.pack.look[49][3] = style;
             let look = self.presence.pack.look;
             self.queue.write_buffer(&self.raster.look, 0, cast_slice(&look));
@@ -742,6 +758,29 @@ impl Engine {
         EffectsUniform { slots }
     }
 
+    /// Steps the Neo 1,792-grain hero form and uploads its rows. The compute pass updates the Orbit Ring after them.
+    fn neo_rows(&mut self, carry: [f32; 4]) {
+        let p = &self.presence;
+        let rows = self.neo.step(&crate::neo::Frame {
+            mode: p.neo_mode(),
+            quiet: p.is_quiet(),
+            still: self.reduced_motion,
+            level: p.voice_level().max(self.time.live_mic_level()),
+            rest_y: self.rest_y,
+            form_y: p.form_y,
+            carry,
+            tether: self.tether,
+            rest_b: p.pack.neo_rest_b(),
+            goals: if matches!(p.name, "frame" | "render") {
+                &p.goals[..p.count]
+            } else {
+                &[]
+            },
+        });
+        self.queue.write_buffer(&self.rows, 0, cast_slice(rows));
+        self.presence.mode[3] = self.neo.ember();
+    }
+
     pub(crate) fn render(
         &mut self,
         out: Option<&TextureView>,
@@ -788,6 +827,9 @@ impl Engine {
         let elapsed = self.time.tick as f64 / 60.;
         self.throws
             .retain(|&(_, tick, _)| self.time.tick - tick < 255 && busy);
+        if self.presence.pack.is_neo() && steps > 0 {
+            self.neo_rows(carry);
+        }
         let mut label_count = 0;
         let mut count;
         let wave_age;
@@ -840,7 +882,7 @@ impl Engine {
         } else {
             let p = &self.presence;
             count = p.count as u32;
-            if p.mode[1] > 0. {
+            if p.mode[1] > 0. && !p.pack.is_neo() {
                 self.queue
                     .write_buffer(&self.goals, (MAX_GRAINS * 32) as u64, cast_slice(&p.gates));
                 self.queue

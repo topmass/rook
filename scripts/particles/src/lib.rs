@@ -1,4 +1,5 @@
 mod card;
+pub(crate) mod neo;
 mod diagram;
 #[cfg(target_os = "linux")]
 mod dmabuf;
@@ -38,6 +39,8 @@ pub struct Timeline {
     pub closing: bool,
     pub family: bool,
     pub koi_continuous: bool,
+    /// Neo: an open orbit glides smoothly between its full ring and its crescent.
+    pub glide: bool,
     pub hover: Option<usize>,
     pub envelope: f32,
     progress: f32,
@@ -60,6 +63,7 @@ impl Timeline {
             want_crescent: false,
             family,
             koi_continuous: false,
+            glide: false,
             closing: false,
             hover: None,
             envelope: 0.,
@@ -147,6 +151,8 @@ impl Timeline {
             }
         } else if self.progress == 0. && self.orbit.crescent != self.want_crescent {
             self.orbit.set_crescent(self.want_crescent);
+        } else if self.glide && self.opened && !self.closing {
+            self.orbit.glide_crescent(self.want_crescent);
         }
         let want_open = if self.koi_continuous {
             self.opened
