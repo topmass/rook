@@ -497,8 +497,8 @@ class _Linux:
 
     def open_video(self, path, title=None, timeout=0.5):
         """Open a video in the OS default media player. On Omarchy/Hyprland, registers a live Lua window rule via
-        hyprctl eval so the player opens tiled on the focused monitor without touching config files or reloading
-        Hyprland. Keeps playback open at the end for mpv and vlc."""
+        hyprctl eval so the player opens tiled and unfocused on the focused monitor without touching config files or
+        reloading Hyprland. Keeps playback open at the end for mpv and vlc."""
         import subprocess
         video_path = str(Path(path).resolve())
         monitor = None
@@ -4026,15 +4026,16 @@ def video_box(monitor, video_size=None):
 
 
 def video_rule(monitor, n, match_class=None, video_size=None):
-    """Lua snippet for hyprctl eval: tile the OS video player on the focused monitor. A rule added at run time comes
-    after the config's own rules, so it wins over a player's float rule for this launch only (the owner wants a
-    video Rook opens tiled, never floating over a game, while their own clicks keep the config's float)."""
+    """Lua snippet for hyprctl eval: tile the OS video player on the focused monitor without taking focus. A rule added
+    at run time comes after the config's own rules, so it wins over a player's float rule for this launch only (the
+    owner wants a video Rook opens tiled and unfocused, never over a game or taking its keys, while their own clicks
+    keep the config's float and focus)."""
     import json
     pattern = match_class or rf"^{VIDEO_CLASS}$"
     return ("if rook_video_rule then rook_video_rule:set_enabled(false) end "
             f"rook_video_rule_id = {n} "
             f"rook_video_rule = hl.window_rule({{name = \"rook-video-{n}\", match = {{class = {json.dumps(pattern)}}}, "
-            f"tile = true, monitor = {json.dumps(str(monitor.get('name') or ''))}}})")
+            f"tile = true, no_initial_focus = true, monitor = {json.dumps(str(monitor.get('name') or ''))}}})")
 
 
 def _probe_video_size(path, *, find_tool=None, timeout=0.5):
@@ -6012,7 +6013,7 @@ def _check():
                 vcalls = [json.loads(line) for line in vid_log.read_text().splitlines()]
                 assert vcalls[0] == ["hyprctl", "monitors", "-j"], vcalls
                 assert vcalls[1][0:2] == ["hyprctl", "eval"] and "hl.window_rule(" in vcalls[1][2], vcalls[1]
-                assert 'match = {class = "^rook-video$"}' in vcalls[1][2] and "tile = true" in vcalls[1][2], vcalls[1]
+                assert 'match = {class = "^rook-video$"}' in vcalls[1][2] and "tile = true, no_initial_focus = true" in vcalls[1][2], vcalls[1]
                 assert "float" not in vcalls[1][2] and "move =" not in vcalls[1][2], vcalls[1]
                 assert vcalls[2][0] == "mpv" and "--keep-open=yes" in vcalls[2] and "--wayland-app-id=rook-video" in vcalls[2], vcalls[2]
                 assert "--force-media-title=Boss fight" in vcalls[2] and vcalls[2][-1] == str(vid_file.resolve()), vcalls[2]
