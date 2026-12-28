@@ -2546,7 +2546,8 @@ def observe_item(kind, summary, source):
     return mailbox.observe(kind, f"{label}: {summary}" if kind == "decision" else summary, detail=detail or None,
                            machine=machine, thread=thread, parent_thread=source.get("parent_thread"), project=project,
                            run=source.get("run"), request={"ask": summary} if kind == "decision" else None,
-                           pending_count=source.get("pending_count"), observed_at=source.get("observed_at"))
+                           pending_count=source.get("pending_count"), observed_at=source.get("observed_at"),
+                           work_id=entry.get("id") if kind == "decision" and entry.get("state") in WISH_STATES else None)
 
 
 def thread_name(title, entry, project, thread, listed=None):
@@ -11261,7 +11262,9 @@ class Companion:
         items = [f"- {item['id']}, {item['kind']}" + (f" from thread {item['thread']}" if item["thread"] else "")
                  + f": {item['summary']}, open for {relay.span(now - item['created'])}."
                  for item in (facts or {}).get("items", ())]
-        if facts is not None and not lines and not items:
+        # No watched thread runs or waits on a question, so nothing needs a nudge: the next tick looks again.
+        if not any(not isinstance(entry, dict) or entry.get("busy") or entry.get("asked")
+                   for entry in watcher_entries.values()):
             self.log("handsoff_wake_skipped", reason="idle")
             return
         text = relay.settings.render(
