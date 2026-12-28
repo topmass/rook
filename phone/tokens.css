@@ -1,10 +1,73 @@
-/* Rook phone design tokens.
- * Frozen seed stylesheet loaded before app.css.
- * Track 3 populates the full visual, typography, surface, spacing, and motion tokens
- * from the visual design specification while keeping dark-only defaults intact.
+/* Rook phone design tokens, loaded before app.css. Dark only.
+ * Each surface is a step lighter than the one below it and keeps the same cool hue, so nothing turns muddy grey.
+ * Gold means act: Rook, the main action and the current choice. Nothing else is gold.
  */
 :root {
-  --rook-bg: #0b0c0f;
-  --rook-fold-duration: 240ms;
-  --rook-fold-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  color-scheme: dark;
+
+  /* Obsidian, from the glass itself up to a pressed control. */
+  --obsidian: oklch(12% .008 268);
+  --slab: oklch(16.5% .009 268);
+  --slab-high: oklch(20.5% .01 268);
+  --slab-press: oklch(24.5% .011 268);
+  --slab-toast: oklch(26% .011 268);
+  --hairline: oklch(94% .03 88 / .085);
+  --edge: oklch(94% .03 88 / .15);
+  --highlight: oklch(94% .03 88 / .11);
+  --shadow: oklch(0% 0 none / .8);
+
+  /* Ivory for words, molten gold for the one thing that acts. */
+  --ivory: oklch(96% .022 88);
+  --ink: oklch(87% .017 88);
+  --quiet: oklch(70% .014 84);
+  --gold: oklch(82% .13 80);
+  --gold-pale: oklch(92% .08 91);
+  --gold-deep: oklch(66% .13 64);
+  --on-gold: oklch(19% .035 68);
+
+  /* Status color goes on words, never on whole cards. */
+  --good: oklch(79% .125 160);
+  --asking: oklch(74% .135 30);
+  --info: oklch(82% .065 240);
+  --danger-fill: oklch(48% .13 28);
+
+  /* Agent colors for flights. */
+  --agent-codex: oklch(79% .125 160);
+  --agent-antigravity: oklch(78% .1 245);
+  --agent-claude: oklch(72% .13 45);
+  --agent-other: oklch(82% .13 80);
+
+  /* Literata is Rook's voice and Hanken Grotesk the interface, when installed; the system serif and sans otherwise. */
+  --serif: "Literata", "Noto Serif", "New York", ui-serif, Georgia, serif;
+  --sans: "Hanken Grotesk", "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, "Noto Sans Mono", monospace;
+
+  /* Space, shape and reach. */
+  --gutter: max(20px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  --radius-sheet: 34px;
+  --radius-group: 24px;
+  --radius-flight: 22px;
+  --target: 44px;
+
+  /* Safe areas: Capacitor SystemBars sets --system-bar-*; env() is the fallback. */
+  --safe-top: var(--system-bar-top, env(safe-area-inset-top, 0px));
+  --safe-bottom-raw: var(--system-bar-bottom, env(safe-area-inset-bottom, 0px));
+  --safe-bottom: max(var(--safe-bottom-raw), 18px);
+  --bar-block: 44px;
+  --dock-block: 68px;
+  --dock-gap: max(calc(var(--safe-bottom) - 6px), 12px);
+  --dock-top: calc(var(--dock-gap) + var(--dock-block));
+  --talk-size: 80px;
+
+  /* Motion. The spring curves come from phone/motion.js (k and c), sampled into linear(). */
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --ease-leave: cubic-bezier(.3, 0, .2, 1);
+  --spring-camera: 771ms linear(0, .0373, .1209, .2245, .3324, .4356, .5331, .6151, .6855, .7449, .7944, .8351, .8684, .8953, .917, .9344, .9488, .9597, .9684, .9753, .9806, .9849, .9882, .9908, .9929, .9944, .9957, .9967, .9974, .998, .9985, .9988, 1);
+  --spring-sheet: 447ms linear(0, .0274, .0912, .1751, .2677, .3614, .4514, .5346, .6097, .6759, .7334, .7826, .8242, .859, .8878, .9114, .9306, .9451, .9577, .9677, .9756, .9818, .9866, .9903, .9931, .9952, .9967, .9979, .9987, .9993, .9997, 1);
+  --spring-settle: 455ms linear(0, .0376, .1228, .2391, .3539, .4647, .5659, .6605, .7353, .7972, .8475, .8875, .9208, .9443, .962, .9751, .9851, .9916, .996, .9989, 1.0008, 1.0018, 1.0023, 1.0024, 1.0024, 1.0022, 1.0019, 1.0016, 1.0013, 1.0011, 1.0008, 1.0007, 1);
+
+  /* The seed's names, kept for anything that still reads them. */
+  --rook-bg: var(--obsidian);
+  --rook-fold-duration: 455ms;
+  --rook-fold-ease: var(--ease-out);
 }

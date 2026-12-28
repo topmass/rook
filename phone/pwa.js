@@ -346,7 +346,11 @@
         const wasShowing = vpnBanner && !vpnBanner.classList.contains("hidden");
         consecutiveFailures = 0;
         showVpnBanner(false);
-        if (manual || wasShowing) window.location.reload();
+        if (manual || wasShowing) {
+          // The native app keeps its page: its link reconnects, and the app reads the state again.
+          if (window.RookNative?.isNative) appHooks.refreshSnapshot?.();
+          else window.location.reload();
+        }
         return true;
       }
       consecutiveFailures += 1;
@@ -408,7 +412,12 @@
   }
 
   async function initWalkawayToggle() {
-    if ("serviceWorker" in navigator && window.isSecureContext) {
+    if (window.RookNative?.isNative && "serviceWorker" in navigator) {
+      // The native app serves its own files: a worker left from an older build is taken away.
+      try {
+        for (const old of await navigator.serviceWorker.getRegistrations()) await old.unregister();
+      } catch { /* Nothing was registered. */ }
+    } else if ("serviceWorker" in navigator && window.isSecureContext) {
       try {
         swRegistration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
       } catch {
