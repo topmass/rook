@@ -28,7 +28,7 @@ trap 'rm -r "$scratch"' EXIT
 download() {
     local url=$1 checksum=$2 archive=$3
     curl --fail --silent --show-error --location --retry 3 --proto '=https' \
-        -A 'OpenAI File Downloader, XaiImageApiFetch/1.0' -o "$archive" "$url"
+        -o "$archive" "$url"
     printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status
 }
 

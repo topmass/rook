@@ -14,6 +14,19 @@
     fetch: rawFetch,
     EventSource: window.EventSource,
     mediaUrl: (path) => String(path),
+    async loadSpeech(el, path, current = () => true) {
+      const res = await bridge.rawFetch(bridge.mediaUrl(path));
+      if (!res.ok) throw new Error("speech");
+      const blob = await res.blob();
+      if (!current()) return;
+      el.dataset.blob = URL.createObjectURL(blob);
+      el.src = el.dataset.blob;
+      el.load();
+    },
+    dropBlob(el) {
+      if (el.dataset.blob) URL.revokeObjectURL(el.dataset.blob);
+      delete el.dataset.blob;
+    },
     haptic: noop,
     keepAwake: noop,
     audio: {

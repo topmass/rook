@@ -229,6 +229,7 @@
   const controller = createWalkawayController((() => {
     try { return window.localStorage; } catch { return null; }
   })());
+  const native = window.RookNative?.isNative ? window.RookNative : null;
 
   let swRegistration = null;
   let pushSubscribed = false;
@@ -262,7 +263,7 @@
       label = pushSubscribed ? "Background updates: On" : "Background updates: On";
     }
     toggleBtn.textContent = label;
-    toggleBtn.title = on
+    toggleBtn.title = native ? "Keep Rook connected in the background." : on
       ? (pushSubscribed
         ? "Walk-away updates active: plays away-routed replies aloud and delivers Web Push when your Mac is locked or idle."
         : (pushSupported
@@ -342,14 +343,15 @@
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 6000);
     try {
-      const res = await fetch("/manifest.webmanifest", { cache: "no-store", signal: ctrl.signal });
+      const options = { cache: "no-store", signal: ctrl.signal };
+      const res = native ? await native.fetch("/health", options) : await fetch("/manifest.webmanifest", options);
       if (res.ok) {
         const wasShowing = vpnBanner && !vpnBanner.classList.contains("hidden");
         consecutiveFailures = 0;
         showVpnBanner(false);
         if (manual || wasShowing) {
           // The native app keeps its page: its link reconnects, and the app reads the state again.
-          if (window.RookNative?.isNative) appHooks.refreshSnapshot?.();
+          if (native) appHooks.refreshSnapshot?.();
           else window.location.reload();
         }
         return true;
@@ -413,7 +415,9 @@
   }
 
   async function initWalkawayToggle() {
-    if (window.RookNative?.isNative && "serviceWorker" in navigator) {
+    if (native) {
+      const enabled = await native.background.get().catch(() => false);
+      controller.setEnabled(enabled, { explicit: false });
       // The native app serves its own files: a worker left from an older build is taken away.
       try {
         for (const old of await navigator.serviceWorker.getRegistrations()) await old.unregister();
@@ -447,6 +451,18 @@
 
     btn.addEventListener("click", async () => {
       const next = !controller.isEnabled();
+      if (native) {
+        btn.disabled = true;
+        try {
+          controller.setEnabled(await native.background.set(next));
+        } catch {
+          controller.setEnabled(await native.background.get().catch(() => false), { explicit: false });
+        } finally {
+          btn.disabled = false;
+          refreshToggleButton();
+        }
+        return;
+      }
       controller.setEnabled(next, { explicit: true });
       if (next) {
         try { appHooks.unlockAudio(); } catch {}
@@ -469,6 +485,24 @@
   }
 
   // 3. Fallback Play Audio banner & notification tap handling (never replays already-played turns).
+  async function playClip(el, url) {
+    if (!native) {
+      el.src = url;
+      return el.play();
+    }
+    const release = () => native.dropBlob(el);
+    el.addEventListener("ended", release, { once: true });
+    el.addEventListener("pause", release, { once: true });
+    el.addEventListener("error", release, { once: true });
+    try {
+      await native.loadSpeech(el, url);
+      await el.play();
+    } catch (err) {
+      release();
+      throw err;
+    }
+  }
+
   function showPlayAudioBanner(turn, baseUrl) {
     let bar = document.getElementById("rook-turn-autoplay-banner");
     if (bar) bar.remove();
@@ -486,14 +520,14 @@
       playBtn.textContent = "Loading…";
       try { appHooks.unlockAudio(); } catch {}
       const sep = baseUrl.includes("?") ? "&" : "?";
-      const fresh = new Audio(`${baseUrl}${sep}t=${Date.now()}`);
+      const fresh = new Audio();
       const done = () => { bar.remove(); };
       fresh.addEventListener("playing", () => {
         controller.markTurnPlayed(turn);
         done();
       }, { once: true });
       fresh.addEventListener("ended", done, { once: true });
-      fresh.play().catch(() => {
+      playClip(fresh, `${baseUrl}${sep}t=${Date.now()}`).catch(() => {
         playBtn.disabled = false;
         playBtn.textContent = "Retry Audio";
       });
@@ -534,10 +568,10 @@
 
     if (!controller.beginTurnAudio(turn)) return;
     const baseUrl = `/speech/turn/${encodeURIComponent(turn)}${preferM4a ? "?format=m4a" : ""}`;
-    const probe = new Audio(baseUrl);
+    const probe = new Audio();
     let played = false;
     try {
-      await probe.play();
+      await playClip(probe, baseUrl);
       played = true;
     } catch {
       probe.pause();

@@ -925,11 +925,13 @@ function pumpSpeech() {
   const el = voice.els[voice.cur];
   if (!voice.playing && piece) {
     voice.playing = true;
-    loadPiece(el, piece).then(() => el.play()).then(() => {
+    loadPiece(el, piece).then(() => voice.queue === q && el.play()).then(() => {
+      if (voice.queue !== q) return;
       voice.played.push(piece.id);
       speaking(true);
       if (typeof RookPresence !== "undefined") speechLevels(el);
     }).catch((err) => {
+      if (voice.queue !== q) return;
       if (err && err.name === "NotAllowedError") {
         voice.playing = false;
         showAudioUnlockPrompt(el, piece, q.turn);
@@ -955,21 +957,15 @@ async function loadPiece(el, piece) {
     el.load();
     return;
   }
-  const res = await native.rawFetch(native.mediaUrl(speechUrl(piece)));
-  if (!res.ok) throw new Error("speech");
-  const url = URL.createObjectURL(await res.blob());
-  if (el.dataset.piece !== piece.id) return URL.revokeObjectURL(url);
-  el.dataset.blob = url;
-  el.src = url;
-  el.load();
+  await native.loadSpeech(el, speechUrl(piece), () => el.dataset.piece === piece.id);
 }
 
 function dropBlob(el) {
-  if (el.dataset.blob) URL.revokeObjectURL(el.dataset.blob);
-  delete el.dataset.blob;
+  if (native.isNative) native.dropBlob(el);
 }
 
-function pieceEnded() {
+function pieceEnded(event) {
+  dropBlob(event.target);
   const q = voice.queue;
   voice.playing = false;
   if (!q) return speaking(false);
@@ -1083,25 +1079,25 @@ function setupVoice() {
 async function startTurnAudioStream(turnId) {
   const url = `/speech/turn/${encodeURIComponent(turnId)}${PREFER_M4A ? "?format=m4a" : ""}`;
   stopSpeech(false);
-  voice.queue = { turn: turnId, next: 0, pieces: new Map() };
   const el = voice.els[voice.cur];
   if (!el) return { ok: false, url };
-  el.src = url;
+  const q = { turn: turnId, next: 0, pieces: new Map() };
+  voice.queue = q;
   el.dataset.piece = `turn:${turnId}`;
   voice.playing = true;
   try {
+    if (native.isNative) await native.loadSpeech(el, url, () => voice.queue === q);
+    else el.src = url;
+    if (voice.queue !== q) return { ok: false, url, cancelled: true };
     await el.play();
+    if (voice.queue !== q) return { ok: false, url, cancelled: true };
     speaking(true);
     if (typeof RookPresence !== "undefined") speechLevels(el);
     return { ok: true, url };
   } catch (err) {
-    voice.playing = false;
-    voice.queue = null;
-    speaking(false);
-    el.pause();
-    el.removeAttribute("src");
+    if (voice.queue !== q) return { ok: false, url, cancelled: true };
+    stopSpeech(false);
     el.load();
-    delete el.dataset.piece;
     return { ok: false, url, err };
   }
 }
@@ -1114,7 +1110,7 @@ async function toggleTurnAudio(turnId) {
   }
   unlockAudio();
   const res = await startTurnAudioStream(turnId);
-  if (!res.ok) {
+  if (!res.ok && !res.cancelled) {
     note("Rook's voice could not play for that reply.");
   }
   return res.ok;
@@ -2509,7 +2505,7 @@ function drawSettings() {
     const change = make("button", "setting", "Change Rook");
     change.type = "button";
     change.id = "change-rook";
-    change.addEventListener("click", () => { ui.sheets.settings.close(); showHosts(); });
+    change.addEventListener("click", () => { ui.sheets.settings.close(); showPairing(); });
     body.append(change);
   }
   const work = make("button", "setting");
@@ -2788,10 +2784,8 @@ async function drawHosts() {
 
 // The native app's own Rook picker sits above the pairing code: Rooks it knows, and Rooks it finds nearby.
 function showHosts() {
-  if (!native.isNative) return;
-  showPairing();
   drawHosts();
-  stopDiscovery?.();
+  if (stopDiscovery) return;
   stopDiscovery = (() => {
     try {
       return native.hosts.discover((h) => {
@@ -2816,7 +2810,7 @@ function showPairing() {
       : /Android/.test(ua) ? "Android phone" : "Phone";
   }
   if ($("pair-code").value) name.focus();  // A code from the link (see start): only the name is left.
-  if (native.isNative && $("hosts").hidden) drawHosts();
+  if (native.isNative) showHosts();
 }
 
 function showShell() {

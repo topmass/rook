@@ -337,6 +337,10 @@ def _serve_real(scratch, local_token=None):
         def mailbox(self):
             return {"open": 0, "items": []}
 
+        def speech_for_turn(self, device_id, turn_id, fmt):
+            if turn_id in self.requests:
+                return "audio/wav", standin.tone(2, 325)
+
         def set_state(self, state):
             self.state = state
             self.emit("state", {"state": state, "live": True}, live=True)
@@ -2280,13 +2284,23 @@ SIMULATED_CAPACITOR = r"""
   const second = { ...first, id: "mock-two", name: "Other Rook" };
   let profile = first, revision = 0, stream;
   const listeners = new Map(), uploads = new Map();
-  const mock = window.rookCheckNative = { cancelled: [], binary: [], opens: 0 };
+  const mock = window.rookCheckNative = { cancelled: [], binary: [], opens: 0, scans: 0, stops: 0, enabled: true };
   const state = () => ({ profile, revision });
   const emit = (event, data) => { for (const fn of listeners.get(event) ?? []) fn(data); };
   window.Capacitor = {
     getPlatform: () => "android",
     isNativePlatform: () => true,
-    Plugins: { RookLink: {
+    Plugins: {
+      RookDiscovery: {
+        async addListener(event, fn) { mock.service = fn; return { remove() {} }; },
+        async start() { mock.scans++; mock.service({ id: "nearby", name: "Nearby Rook" }); },
+        async stop() { mock.stops++; },
+      },
+      RookBackground: {
+        async get() { return { enabled: mock.enabled }; },
+        async set({ enabled }) { mock.enabled = enabled; return { enabled }; },
+      },
+      RookLink: {
       async addListener(event, fn) {
         if (!listeners.has(event)) listeners.set(event, new Set());
         listeners.get(event).add(fn);
@@ -2341,6 +2355,35 @@ SIMULATED_CAPACITOR = r"""
 
 def check_native_bridge(phone):
     assert phone.js("(async () => { await RookNative.ready(); return RookNative.profileId(); })()") == "mock-one"
+    phone.wait("rookCheckNative.stops === 1")
+    phone.wait("$('rook-background-updates')?.getAttribute('aria-pressed') === 'true'")
+    for enabled in ("false", "true"):
+        phone.js("$('rook-background-updates').click()")
+        phone.wait(f"rookCheckNative.enabled === {enabled} && $('rook-background-updates').getAttribute('aria-pressed') === '{enabled}'")
+    phone.js("""(() => {
+        const send = RookNative.fetch;
+        RookNative.fetch = (path, options) => {
+            if (path === '/health' && options.cache === 'no-store' && options.signal instanceof AbortSignal) {
+                rookCheckNative.probed = true;
+            }
+            return send(path, options);
+        };
+        dispatchEvent(new Event('offline'));
+        dispatchEvent(new Event('online'));
+    })()""")
+    phone.wait("rookCheckNative.probed && !!document.querySelector('.reconnect.hidden')")
+    phone.js("""(() => {
+        const raw = RookNative.rawFetch;
+        RookNative.rawFetch = (path) => {
+            rookCheckNative.media = path;
+            return raw(path.replace(/^\\/native-media/, ''));
+        };
+        document.querySelector('[data-turn="t-102"] .answer-play').click();
+    })()""")
+    phone.wait("voice.els.some(el => el.src.startsWith('blob:') && el.dataset.blob === el.src && el.currentTime > 0)")
+    assert phone.js("rookCheckNative.media.startsWith('/native-media/speech/turn/t-102?')")
+    phone.js("document.querySelector('[data-turn=\"t-102\"] .answer-play').click()")
+    phone.wait("!voice.playing && voice.els.every(el => !el.dataset.blob)")
     assert phone.js("""(async () => {
         const view = new Uint8Array([1, 2, 3, 4, 5]).subarray(1, 4);
         const r = await RookNative.fetch(new Request(location.origin + '/image', {
@@ -2417,6 +2460,10 @@ def matrix(scratch, out=None):
                     "[typeof Capacitor, window.Capacitor?.getPlatform?.(), typeof rookCheckNative]"))
                 assert phone.js("RookNative.platform") == ("android" if native else "web")
                 phone.wait("!document.getElementById('pair').hidden")
+                if native:
+                    phone.wait("$('host-list').textContent.includes('Nearby Rook')")
+                    phone.js("showPairing()")
+                    assert phone.js("rookCheckNative.scans === 1")
                 if out is not None:
                     phone.shot(out / f"{mode}-{width}x{height}-pair.png")
                 phone.pair("418207")
