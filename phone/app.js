@@ -2450,7 +2450,7 @@ function setupThemes() {
       const before = icons[theme]?.[category];
       (icons[theme] ??= {})[category] = choice;
       app.presence = { ...(app.presence ?? {}), icons };
-      try { window.RookTheme?.apply?.({ icons }); } catch { /* Keeps current preview. */ }
+      try { window.RookTheme?.apply?.({ icons: structuredClone(icons) }); } catch { /* Keeps current preview. */ }
       previewMood(category);
       if (!await presenceCommand({ icon: { theme, category, choice } })) {
         if (before) icons[theme][category] = before; else delete icons[theme][category];
