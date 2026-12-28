@@ -1,7 +1,7 @@
 """The phone app's check: the app in phone/, against phone/standin.py, in a headless Chromium on a scratch profile.
 
     scripts/capped python phone/check.py                 the check, one pass line
-    scripts/capped python phone/check.py --shots DIR     screenshots of each screen at 390 x 844 and 360 x 740
+    scripts/capped python phone/check.py --shots DIR     screenshots at all three phone sizes
 
 Standard library only. It drives the browser over the DevTools protocol with a small WebSocket client of its own.
 The browser is headless, muted, and has its own profile in a temporary folder that the check deletes.
@@ -12,6 +12,7 @@ import base64
 import json
 import math
 import os
+import pwd
 import shutil
 import socket
 import struct
@@ -27,7 +28,7 @@ import standin  # noqa: E402
 
 IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
 ANDROID = "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0 Mobile Safari/537.36"
-SIZES = [(390, 844, IPHONE, (47, 34)), (360, 740, ANDROID, (32, 16))]
+SIZES = [(390, 844, IPHONE, (47, 34)), (412, 915, ANDROID, (32, 24)), (360, 740, ANDROID, (32, 16))]
 
 
 class DevTools:
@@ -41,10 +42,15 @@ class DevTools:
                            f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
         self.buf = b""
         while b"\r\n\r\n" not in self.buf:
-            self.buf += self.sock.recv(4096)
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                self.sock.close()
+                raise ConnectionError("Chromium closed the DevTools handshake.")
+            self.buf += chunk
         head, self.buf = self.buf.split(b"\r\n\r\n", 1)
         assert b" 101 " in head.split(b"\r\n")[0], head
         self.last = 0
+        self.observed = None
 
     def _read(self, n):
         chunks, have = [self.buf], len(self.buf)
@@ -86,6 +92,10 @@ class DevTools:
         self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
         while True:
             reply = self._message()
+            if self.observed is not None and reply.get("method") in (
+                "Runtime.exceptionThrown", "Network.responseReceived", "Network.loadingFailed"
+            ):
+                self.observed.append(reply)
             if reply.get("id") == self.last:
                 if "error" in reply:
                     raise RuntimeError(f"{method}: {reply['error'].get('message')}")
@@ -100,10 +110,15 @@ def find_browser():
     for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
         if found := shutil.which(name):
             return found
-    # Playwright installs Chrome for Testing outside PATH on Linux.
-    for chrome in sorted((Path.home() / ".cache/ms-playwright").glob("chromium-*/chrome-linux64/chrome"), reverse=True):
-        if os.access(chrome, os.X_OK):
-            return str(chrome)
+    # The release check replaces HOME before importing this module.
+    homes = (Path.home(), Path(pwd.getpwuid(os.getuid()).pw_dir))
+    for home in dict.fromkeys(homes):
+        cache = home / ".cache/ms-playwright"
+        revisions = sorted(cache.glob("chromium-[0-9]*"), key=lambda path: int(path.name.split("-")[1]), reverse=True)
+        for revision in revisions:
+            chrome = revision / "chrome-linux64/chrome"
+            if chrome.is_file() and os.access(chrome, os.X_OK):
+                return str(chrome)
     return None
 
 
@@ -122,6 +137,8 @@ class Phone:
             profile = self._short_dir / f"p{width}"
         profile.mkdir(parents=True, exist_ok=True)
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY")}
+        env["PATH"] = os.pathsep.join((str(Path(browser_bin).parent), env.get("PATH", "")))
+        env["HOME"] = str(profile)
         if len(env.get("TMPDIR", "")) > 40:
             env["TMPDIR"] = "/tmp"
         # Never the caller's runtime folder or session bus, where the running Rook watches media players.
@@ -132,6 +149,7 @@ class Phone:
             self.proc = subprocess.Popen(
                 [browser_bin, "--headless=new", f"--user-data-dir={profile}", "--remote-debugging-port=0",
                  "--no-first-run", "--no-default-browser-check", "--mute-audio", "--disable-gpu", "--hide-scrollbars",
+                 *([] if quiet else ["--enable-unsafe-swiftshader"]),
                  "--disable-extensions", "--disable-sync", "--disable-background-networking", "--disable-component-update",
                  "--password-store=basic", "--use-mock-keychain",
                  # A fake microphone that grants itself, and sound that plays without a gesture, into a muted browser.
@@ -146,7 +164,10 @@ class Phone:
                 time.sleep(0.05)
             port, path = port_file.read_text().split()
             browser = DevTools(f"ws://127.0.0.1:{port}{path}")
-            target = browser.call("Target.createTarget", url="about:blank")["targetId"]
+            try:
+                target = browser.call("Target.createTarget", url="about:blank")["targetId"]
+            finally:
+                browser.sock.close()
             self.page = DevTools(f"ws://127.0.0.1:{port}/devtools/page/{target}")
             self.page.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=3,
                            mobile=True)
@@ -159,8 +180,8 @@ class Phone:
             # The presence's quiet switch (see phone/presence.js): checks test the page, not the dust's pixels, which
             # headless Chromium can only render in software, at several cores' cost. The screenshots keep the real look.
             self.quiet = None
+            self.page.call("Page.enable")  # Scripts for new documents need the Page domain on.
             if quiet:
-                self.page.call("Page.enable")  # Scripts for new documents need the Page domain on.
                 self.quiet = self.page.call("Page.addScriptToEvaluateOnNewDocument",
                                             source="window.rookCheckPresence = 'quiet';")["identifier"]
         except Exception:
@@ -220,12 +241,15 @@ class Phone:
         Path(path).write_bytes(base64.b64decode(data))
 
     def close(self):
+        if getattr(self, "page", None) is not None:
+            self.page.sock.close()
         if self.proc is not None:
             self.proc.terminate()
             try:
                 self.proc.wait(5)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait()
         if self._short_dir is not None:
             shutil.rmtree(self._short_dir, ignore_errors=True)
             self._short_dir = None
@@ -2246,14 +2270,201 @@ def shots(scratch, out):
     print(f"Phone app: screenshots in {out}")
 
 
+
+# The simulator exercises the real bridge against a browser-owned stand-in connection.
+# Only the Android smoke check can verify Keystore, raw sockets, and platform plugin behavior.
+SIMULATED_CAPACITOR = r"""
+(() => {
+  const first = { id: "mock-one", url: location.origin, name: "Rook" };
+  const second = { ...first, id: "mock-two", name: "Other Rook" };
+  let profile = first, revision = 0, stream;
+  const listeners = new Map(), uploads = new Map();
+  const mock = window.rookCheckNative = { cancelled: [], binary: [], opens: 0 };
+  const state = () => ({ profile, revision });
+  const emit = (event, data) => { for (const fn of listeners.get(event) ?? []) fn(data); };
+  window.Capacitor = {
+    getPlatform: () => "android",
+    isNativePlatform: () => true,
+    Plugins: { RookLink: {
+      async addListener(event, fn) {
+        if (!listeners.has(event)) listeners.set(event, new Set());
+        listeners.get(event).add(fn);
+        return { remove: () => listeners.get(event).delete(fn) };
+      },
+      async active() { return state(); },
+      async selectHost({ id }) {
+        profile = id === first.id ? first : second;
+        revision++;
+        const next = state();
+        emit("hostChange", next);
+        return next;
+      },
+      async request({ id, path, method, headers, body, bytes }) {
+        if (uploads.has(id)) {
+          const binary = uploads.get(id);
+          if (bytes !== binary.length) throw new Error("Wrong upload length.");
+          mock.binary = binary;
+          return { status: 200, body: "{}" };
+        }
+        const result = await fetch(path, { method, headers, body: method === "POST" ? body : undefined });
+        return { status: result.status, headers: Object.fromEntries(result.headers), body: await result.text() };
+      },
+      async beginUpload({ id }) { uploads.set(id, []); },
+      async appendUpload({ id, offset, data }) {
+        if (mock.hold) await new Promise((resolve) => { mock.release = resolve; });
+        const bytes = uploads.get(id);
+        if (!bytes || bytes.length !== offset) throw new Error("Upload cancelled or out of order.");
+        bytes.push(...Array.from(atob(data), (value) => value.charCodeAt(0)));
+        return { bytes: bytes.length };
+      },
+      async cancel({ id }) { mock.cancelled.push(id); uploads.delete(id); },
+      async openEvents({ id, path }) {
+        stream?.source.close();
+        const source = new EventSource(path);
+        stream = { source, id };
+        mock.opens++;
+        for (const type of ["open", "error", "snapshot", "state", "request", "speech", "card", "lists", "presence", "center"]) {
+          source.addEventListener(type, (event) => emit("stream", {
+            id, type, data: event.data, lastEventId: event.lastEventId,
+          }));
+        }
+      },
+      async closeEvents({ id }) {
+        if (stream?.id === id) { stream.source.close(); stream = null; }
+      },
+    }},
+  };
+})();
+"""
+
+
+def check_native_bridge(phone):
+    assert phone.js("(async () => { await RookNative.ready(); return RookNative.profileId(); })()") == "mock-one"
+    assert phone.js("""(async () => {
+        const view = new Uint8Array([1, 2, 3, 4, 5]).subarray(1, 4);
+        const r = await RookNative.fetch(new Request(location.origin + '/image', {
+            method: 'POST', body: view, headers: { 'Content-Type': 'image/png', 'X-Rook-Command': 'upload' },
+        }));
+        return [r.ok, ...rookCheckNative.binary];
+    })()""") == [True, 2, 3, 4]
+    assert phone.js("""(async () => {
+        const ctrl = new AbortController();
+        rookCheckNative.hold = true;
+        const count = rookCheckNative.cancelled.length;
+        const result = RookNative.fetch('/audio', {
+            method: 'POST', body: new Blob(['clip'], { type: 'audio/webm' }), signal: ctrl.signal,
+        }).catch((error) => error.name);
+        while (!rookCheckNative.release) await new Promise(requestAnimationFrame);
+        ctrl.abort();
+        const reason = await result;
+        rookCheckNative.release();
+        rookCheckNative.hold = false;
+        return [reason, rookCheckNative.cancelled.length > count];
+    })()""") == ["AbortError", True]
+    opens = phone.js("""(async () => {
+        const before = rookCheckNative.opens;
+        const a = new RookNative.EventSource('/events?after=0');
+        const b = new RookNative.EventSource('/events?after=0');
+        await new Promise((resolve, reject) => {
+            b.onopen = resolve; b.onerror = reject;
+        });
+        const open = [a.readyState, b.readyState];
+        a.close();
+        const stillOpen = b.readyState;
+        b.close();
+        return [...open, stillOpen, rookCheckNative.opens - before];
+    })()""")
+    assert opens[:3] == [1, 1, 1] and opens[3] in (0, 1), opens
+    assert phone.js("""(async () => {
+        const key = RookNative.storageKey('rook.outbox');
+        localStorage.setItem(key, 'first profile');
+        const media = RookNative.mediaUrl('/speech/turn/t-101?format=wav&x=a%2Bb');
+        await RookNative.hosts.select('mock-two');
+        const unknown = await RookNative.fetch('/not-a-rook-route').then(() => false, () => true);
+        return [
+            RookNative.profileId() === 'mock-two',
+            localStorage.getItem(key) === 'first profile',
+            localStorage.getItem(RookNative.storageKey('rook.outbox')) === null,
+            media.startsWith('/native-media/speech/turn/t-101?format=wav&x=a%2Bb&'),
+            unknown,
+            (await navigator.serviceWorker.getRegistrations()).length,
+        ];
+    })()""") == [True, True, True, True, True, 0]
+
+
+def matrix(scratch, out=None):
+    """Check the app and bridge at every supported viewport in both launch modes."""
+    if out is not None:
+        out = Path(out)
+        out.mkdir(parents=True, exist_ok=True)
+    for native in (False, True):
+        mode = "native" if native else "pwa"
+        for width, height, agent, insets in SIZES:
+            server_state = Path(scratch) / f"{mode}-{width}-server"
+            server_state.mkdir()
+            base, _, shutdown = _serve_real(server_state)
+            phone = None
+            try:
+                phone = Phone(Path(scratch) / mode, width, height, agent, insets, quiet=out is None)
+                phone.page.observed = []
+                phone.page.call("Runtime.enable")
+                phone.page.call("Network.enable")
+                if native:
+                    phone.page.call("Page.addScriptToEvaluateOnNewDocument", source=SIMULATED_CAPACITOR)
+                phone.go(base)
+                assert phone.js("RookNative.isNative") is native, (mode, width, phone.js(
+                    "[typeof Capacitor, window.Capacitor?.getPlatform?.(), typeof rookCheckNative]"))
+                assert phone.js("RookNative.platform") == ("android" if native else "web")
+                phone.wait("!document.getElementById('pair').hidden")
+                if out is not None:
+                    phone.shot(out / f"{mode}-{width}x{height}-pair.png")
+                phone.pair("418207")
+                phone.wait("app.connected && document.querySelectorAll('.turn').length >= 2")
+                assert phone.js("innerWidth") == width
+                assert phone.js("""(() => {
+                    const box = document.getElementById('ask-form').getBoundingClientRect();
+                    return box.left >= 0 && box.right <= innerWidth + 1 && box.bottom <= innerHeight + 1;
+                })()"""), f"The composer is clipped at {width}x{height} in {mode} mode."
+                if out is not None:
+                    phone.shot(out / f"{mode}-{width}x{height}-chat.png")
+                if native:
+                    check_native_bridge(phone)
+                else:
+                    assert phone.js("RookNative.storageKey('rook.outbox')") == "rook.outbox"
+                    assert phone.js("RookNative.EventSource === window.EventSource && RookNative.fetch === RookNative.rawFetch")
+                for event in phone.page.observed:
+                    if event["method"] == "Runtime.exceptionThrown":
+                        raise AssertionError(event["params"]["exceptionDetails"])
+                    if event["method"] != "Network.responseReceived":
+                        continue
+                    response = event["params"]["response"]
+                    path = urlsplit(response["url"]).path
+                    if path.endswith((".css", ".js", ".json", ".wasm", ".svg", ".webmanifest")) and path != "/sw.js":
+                        assert response["status"] < 400, f"Missing asset: {path}"
+                    if path in ("/snapshot", "/events", "/pair", "/work", "/mailbox") or path.startswith("/center/"):
+                        assert response["mimeType"] != "text/html", f"HTML response from {path}"
+            finally:
+                if phone is not None:
+                    phone.close()
+                shutdown()
+    print("Phone viewport and native bridge checks passed at 390x844, 412x915, and 360x740.")
+
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check the phone app, or take its screenshots.")
     parser.add_argument("--shots", metavar="DIR")
+    parser.add_argument("--matrix-only", action="store_true", help="Run the three-size browser and bridge check.")
     parser.add_argument("--server", action="store_true", help="Test against desktop/server.py.")
     args = parser.parse_args()
     scratch = tempfile.mkdtemp(prefix="rook-phone-check-")
     try:
-        shots(scratch, args.shots) if args.shots else check(scratch, use_server=args.server)
+        if not args.matrix_only:
+            if args.shots:
+                shots(scratch, args.shots)
+            else:
+                check(scratch, use_server=args.server)
+        matrix(scratch, args.shots)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
