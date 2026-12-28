@@ -602,6 +602,7 @@ const RookFlights = (() => {
         return;
       }
       const live = b.moons.filter((m) => m.gone === null);
+      b.hadMoons = b.moons.length > 0;  // Keep the name in place as the last moon fades.
       live.forEach((m, k) => { m.gone = now + 0.1 * k; });
       b.finishAt = now + (live.length ? 0.5 : 0);
       if (b.last) fl.ripples.push([orbitAngle(b.last[0], b.last[1]), b.finishAt + 0.3]);
@@ -894,7 +895,7 @@ const RookFlights = (() => {
       }
     }
 
-    function planet(b, now, x, y, z, size, light) {
+    function planet(b, now, x, y, z, size, light, groups = slots) {
       const lk = b.look, ph = b.phase + lk.phase, ct = cos(lk.tilt), st = sin(lk.tilt);
       const co = cos(lk.open), so = sin(lk.open), depth = 0.45 * z;
       tint(fl.planetColors ? b.hue : 0);
@@ -910,7 +911,7 @@ const RookFlights = (() => {
         put(x + gx * size, y + gy * size, PLANET_GAIN * v ** SCREEN_GAMMA * light, depth + 0.3 * gz,
             0, 0, 0, hue === 1 ? 2 : -1);
       }
-      slots?.group(b, n);
+      groups?.group(b, n);
       // Its moons, each on the one orbit, open to MOON_ASPECT, hidden only while behind the disc.
       for (const m of b.moons) {
         const from = n, k = m.place, radius = k < 4 ? 0.29 + 0.03 * sin(m.phase) : 0.18;
@@ -924,8 +925,18 @@ const RookFlights = (() => {
              m.phase, b.phase * (1.2 + 0.3 * cos(m.phase)), lk, true);
         if (grow < 1) condense(from, (j) => j / (MOON_GRAINS - 1), x + mx * size, y + my * size,
                                radius * size, grow * MOON_CONDENSE, MOON_CONDENSE);
-        slots?.group(m, n);
+        groups?.group(m, n);
       }
+    }
+
+    // The phone has already packed the live frame into stable slots. Reuse the staging rows for the portraits.
+    function portraitFrame(now) {
+      n = 0;
+      for (const b of bodies.values()) {
+        if (b.last) planet(b, now, ...b.last, 1, null);
+      }
+      tint(0);
+      return { rows, hues, count: n };
     }
 
     // The orbit spins at full radius before the leading grains and their names leave the rim. The radius eases in and
@@ -955,6 +966,7 @@ const RookFlights = (() => {
         at(b.angle + 0.01, p3, fit);
         const speed = max(1, hypot(p3[0] - x, p3[1] - y) / 0.01);
         const length = mobile ? max(reach, 52 * fit.scale / speed) : reach;
+        const label = mobile && fit.labels?.find(l => l.id === b.id);
         tint(fl.planetColors ? b.hue : 0);
         for (let j = 0; j < m; j++) {
           const f = (j + 0.5) / m;
@@ -965,7 +977,11 @@ const RookFlights = (() => {
           const dx = p3[0] - px, dy = p3[1] - py;
           const hash = mobile ? (j * 0.618034 + b.look.phase) % 1 : ((j * bodies.size + i) * 0.618034 + 0.17) % 1;
           const d = (hash - 0.5) * (mobile ? 0.6 + 1.4 * f : 2 + 5 * f) / hypot(dx, dy);
-          const fade = span < TAU ? windowFade(0.5 + signed(back - (fit?.arc ?? 0)) / span) : 1;
+          let fade = span < TAU ? windowFade(0.5 + signed(back - (fit?.arc ?? 0)) / span) : 1;
+          if (label) {
+            const x = fit.cx + px * fit.s - label.x, y = fit.cy + (py + loopY) * fit.s - label.y;
+            fade *= smooth(hypot(max(0, -x, x - label.w), max(0, -y, y - label.h)) / 6);
+          }
           put(px - dy * d, py + dx * d, (light * (1 - f) ** 1.6 * fade) ** SCREEN_GAMMA, 0.45 * z, 0, 0, 0, 1);
         }
         slots?.group(b.look, n);
@@ -1259,7 +1275,7 @@ const RookFlights = (() => {
         a *= max(1 - fl.fanK, fresh);
         if (!mobile && fl.stage === ORRERY && fl.hovered !== b.id) a *= max(smooth((z + 0.25) / 0.4), fresh * (1 - b.behind));
         if (b.finishAt !== null) a *= 1 - smooth((now - b.finishAt) / 0.6);
-        const top = mobile ? y + (b.moons.length ? SYSTEM_TALL : 1.24) * size + 9 / fit.s : (y + b.low + NAME_GAP) * s;
+        const top = mobile ? y + (b.moons.length || b.hadMoons ? SYSTEM_TALL : 1.24) * size + 9 / fit.s : (y + b.low + NAME_GAP) * s;
         if (fl.showNames && (fl.titles === "always" || fl.hovered === b.id) && b.name && a * seen > 0.004) {  // hue tints the name (see presence.css) while planet_colors is on.
           labels.push({ id: b.id, kind: "name", text: b.name, x, y: top + loopY, a: a * seen,
                         hue: fl.planetColors ? b.hue : 0 });
@@ -1314,7 +1330,7 @@ const RookFlights = (() => {
       fl.give = smooth(fl.giveP);
       // Closing, until it has closed or opened again: an orrery that opens again as it spirals in comes back out.
       fl.closing = fl.out > 0 && (!out || (fl.closing && fl.out < 1));
-      fl.fanK += ((fan || (fl.stage === ORRERY && fl.closing) ? 1 : 0) - fl.fanK) * (1 - exp(-dt / 0.25));
+      fl.fanK += ((!mobile && (fan || (fl.stage === ORRERY && fl.closing)) ? 1 : 0) - fl.fanK) * (1 - exp(-dt / 0.25));
       // The presence drops for a send's orrery on the grains' own mean spring (FlightsState._ride), and rises after.
       const w = 8.75 * 1.08;
       for (let s = 0; s < 4; s++) {
@@ -1372,7 +1388,7 @@ const RookFlights = (() => {
     }
 
     return {
-      apply, send, hold, pulse, pointer, step, boxes, room, labels, syncMetal, metalLayout,
+      apply, send, hold, pulse, pointer, step, boxes, room, labels, portraitFrame, syncMetal, metalLayout,
       canHit: id => metalOpen && !fl.fan && snapshot?.open === 1 && !snapshot.closing && (!id || bodies.has(id)),
       hitId(hit) {
         const id = typeof hit === "string" ? hit : roster[hit]?.id;

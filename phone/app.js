@@ -88,31 +88,6 @@ function make(tag, cls, text) {
   return el;
 }
 
-// The dust: Rook's gold grains, drawn as a loose ring, as the desktop's resting loop is.
-function sowDust(svg) {
-  const count = Number(svg.dataset.grains);
-  const size = svg.viewBox.baseVal.width;
-  const ns = "http://www.w3.org/2000/svg";
-  const tones = ["var(--gold)", "oklch(87% .11 85)", "var(--gold-pale)"];
-  let seed = count * 7919;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  const ring = document.createElementNS(ns, "g");
-  ring.setAttribute("class", "dust-ring");
-  for (let i = 0; i < count; i++) {
-    const angle = (i / count) * Math.PI * 2 + rnd() * 0.3;
-    const radius = size * (0.31 + (rnd() - 0.5) * 0.07);
-    const grain = document.createElementNS(ns, "circle");
-    grain.setAttribute("cx", (size / 2 + Math.cos(angle) * radius).toFixed(2));
-    grain.setAttribute("cy", (size / 2 + Math.sin(angle) * radius).toFixed(2));
-    grain.setAttribute("r", (size * (size < 100 ? 0.022 + rnd() * 0.022 : 0.009 + rnd() * 0.014)).toFixed(2));
-    grain.setAttribute("fill", tones[i % 3]);
-    grain.setAttribute("opacity", (0.4 + rnd() * 0.6).toFixed(2));
-    grain.style.animationDelay = `${(-rnd() * 3).toFixed(2)}s`;
-    ring.append(grain);
-  }
-  svg.append(ring);
-}
-
 // Answers are text with a little markdown: paragraphs, lists, fenced code, inline code, bold and headings.
 function inline(tag, text) {
   const el = make(tag);
@@ -275,7 +250,7 @@ function drawTrail(slot, x, steps, done) {
       const summary = make("summary", "trail-summary");
       const marks = make("span", "trail-marks");
       for (const name of [...new Set(steps.map(stepIcon))].slice(0, 3)) marks.append(icon(name));
-      const chevron = icon("dot", "trail-chevron");
+      const chevron = icon("dot", "icon trail-chevron");
       chevron.replaceChildren(chevronPath());
       summary.append(marks, make("span", "trail-said", summarise(steps)), chevron);
       fold.append(summary, slot.list);
@@ -531,6 +506,7 @@ function drawExchange(x) {
 // Newest first, right under the presence, so Rook's latest words hang beneath Rook. Older exchanges lie further
 // down. Growth at the top never moves what the owner scrolled to: the browser anchors the scroll to what they read.
 function render() {
+  const previous = firstTurn()?.querySelector(".answer-actions");
   app.exchanges.sort((a, b) => b.at - a.at);
   const visible = app.exchanges.filter((x) => !isSilentPass(x));
   const keep = new Set(visible.map((x) => x.key));
@@ -542,6 +518,8 @@ function render() {
     last = el;
   }
   $("empty").hidden = visible.length > 0;
+  const actions = firstTurn()?.querySelector(".answer-actions");
+  if (actions && actions !== previous) requestAnimationFrame(clearDock);
   renderPresence();
   renderCard();
   renderStop();
@@ -864,7 +842,7 @@ function meterOn(stream) {
     analyser.fftSize = 512;
     source.connect(analyser);
     const samples = new Float32Array(analyser.fftSize);
-    let floor = 0.01;
+    let floor = 0.01, helixLevel = 0;
     voice.meter = setInterval(() => {
       analyser.getFloatTimeDomainData(samples);
       let sum = 0;
@@ -872,7 +850,8 @@ function meterOn(stream) {
       const rms = Math.sqrt(sum / samples.length);
       floor = Math.min(rms, floor * 1.002 + 0.00002);
       ui.level = Math.min(1, Math.max(0, (rms - floor) * 9));
-      if (typeof RookPresence !== "undefined") RookPresence.setLevel(ui.level);
+      helixLevel = mix(helixLevel, ui.level, 1 - Math.exp(-0.033 * 16));
+      if (typeof RookPresence !== "undefined") RookPresence.setLevel(helixLevel);
       renderClock();
     }, 33);
     voice.meterSource = source;
@@ -1997,7 +1976,7 @@ function measure() {
   p.listen = { s: 1.14, cy: H * 0.395, rx: W / 2 - 42, ry: Math.min(ry + 24, H * 0.395 - top - 22) };
   p.alone = { s: 1.3, cy: H * 0.42, rx: W / 2 - 36, ry: Math.min(ry + 30, H * 0.42 - top - 22) };
   p.themes = { s: 0.84, cy: SAFE + free + 6, rx: W / 2 - 62, ry: Math.max(40, Math.min(126, free - 44)) };
-  p.command = { s: 0.4, cy: SAFE + 56, rx: 112, ry: 23 };
+  p.command = { s: 0.4, cy: SAFE + 58, rx: 112, ry: 30 };
   p.readEnd = p.read.cy + p.read.ry + 34;
   p.commandEnd = SAFE + 112;
   $("command").style.setProperty("--command-top", `${p.commandEnd}px`);
@@ -2159,6 +2138,16 @@ function firstTurn() {
   return $("talk").querySelector("article.turn");
 }
 
+function clearDock() {
+  const actions = firstTurn()?.querySelector(".answer-actions");
+  if (!actions || !ui.poses.home || $("shell").hidden) return;
+  const banner = document.querySelector(".reconnect:not(.hidden)");
+  const edge = (banner || document.querySelector(".dock")).getBoundingClientRect().top;
+  const top = $("talk").scrollTop;
+  const overlap = actions.getBoundingClientRect().bottom + 24 - edge;
+  if (overlap > 0 && top < readingScroll()) scrollTalkTo(Math.min(readingScroll(), top + Math.ceil(overlap)));
+}
+
 // Rook steps back to read: the words scroll on the camera spring. A touch stops it.
 let scrolling = 0;
 function scrollTalkTo(top) {
@@ -2289,11 +2278,15 @@ async function toast(text, undo) {
     el.append(b);
   }
   el.style.visibility = "visible";
+  document.body.style.setProperty("--toast-space", (el.offsetHeight + 8) + "px");
   RookMotion.animate(el, [{ opacity: 0, transform: "translateY(16px)" }, { opacity: 1, transform: "none" }], "sheet");
   async function hide() {
     if (run !== toasts) return;
     await el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: "linear" }).finished.catch(() => {});
-    if (run === toasts) el.style.visibility = "hidden";
+    if (run === toasts) {
+      el.style.visibility = "hidden";
+      document.body.style.removeProperty("--toast-space");
+    }
   }
   await new Promise((done) => setTimeout(done, 5000));
   hide();
@@ -2889,7 +2882,8 @@ async function start() {
   try { await native.ready(); } catch { /* A browser has nothing to wait for. */ }
   app.outbox = store.get("rook.outbox") ?? [];
   app.collapsed = store.get("rook.collapsed") === true;
-  document.querySelectorAll("svg.dust").forEach(sowDust);
+  addEventListener("pointerdown", () => { document.documentElement.dataset.input = "touch"; }, true);
+  addEventListener("keydown", () => { document.documentElement.dataset.input = "key"; }, true);
   fitViewport();
   window.visualViewport?.addEventListener("resize", fitViewport);
   window.visualViewport?.addEventListener("scroll", fitViewport);
@@ -2969,6 +2963,7 @@ async function start() {
   }
   window.addEventListener("online", reconnectOnWake);
   window.addEventListener("offline", renderLink);
+  window.addEventListener("rook-offline", clearDock);
   window.addEventListener("pageshow", (e) => {
     if (e.persisted || !app.connected) reconnectOnWake();
   });

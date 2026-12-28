@@ -354,7 +354,7 @@ const RookPresence = (() => {
       for (let i = 0; i < N; i++) {
         const u = f.u[i];
         const px = 68 * u;
-        const lv = heard[Math.floor(abs(u) * 8)];
+        const lv = helixLevel(heard, abs(u) * 8);
         const r = 22.5 * (1 - 0.28 * u ** 4) * (1 + 0.36 * lv * (0.45 + 0.55 * (1 - u * u)));
         const ph = twist * px + spin + (f.turn[i] ? PI : 0);
         const s = sin(ph);
@@ -363,6 +363,11 @@ const RookPresence = (() => {
         else put(i, px, r * s + f.oy[i], r * c + f.oz[i], 0, 28, 1.04 + 0.28 * lv);
       }
     }
+  }
+
+  function helixLevel(heard, at) {
+    const k = Math.floor(at);
+    return camera ? heard[k] + (heard[k + 1] - heard[k]) * (at - k) : heard[k];
   }
 
   // The helix's two glowing strands, as devs_pack.eval_helix_strands has them: per strand, (x, y, z, brightness,
@@ -384,7 +389,7 @@ const RookPresence = (() => {
     return [0, PI].map((turn) => Array.from({ length: 64 }, (_, k) => {
       const u = -1 + (2 * k) / 63;
       const px = 68 * u;
-      const lv = heard[Math.min(heard.length - 1, Math.floor(abs(u) * 8))];
+      const lv = helixLevel(heard, abs(u) * 8);
       const r = 22.5 * (1 - 0.28 * u ** 4) * (1 + 0.36 * lv * (0.45 + 0.55 * (1 - u * u)));
       const ph = twist * px + spin + turn;
       const py = r * sin(ph);
@@ -852,8 +857,14 @@ const RookPresence = (() => {
                                drawDevs: !h || Boolean(h.devs), devsVeil: h?.devsVeil ?? null, heroSets: h?.sets ?? null,
                                layerVeil: h?.layerVeil ?? null, cameraDpr: lens ? scale : 0,
                                tone: h?.tone ? h.tone(dust) : null });
+        if (extra.portraits) {
+          const { rows, hues, count } = extra.portraits;
+          dust.draw({ ...drawn, extra: rows, extraHues: hues, extraN: count,
+                      drawDevs: false, strands: [], heroSets: null });
+          extra.afterDraw(canvas, scale);
+        }
         dust.draw(drawn);
-        extra.afterDraw?.(canvas, scale);
+        if (!extra.portraits) extra.afterDraw?.(canvas, scale);
       }
       stats.frames += 1;
       stats.drawMs = performance.now() - frameStart;

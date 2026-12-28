@@ -305,10 +305,10 @@
   function ensureVpnBanner() {
     if (vpnBanner) return vpnBanner;
     const el = document.createElement("div");
-    el.className = "rook-pwa-banner hidden";
+    el.className = "rook-pwa-banner reconnect hidden";
     el.setAttribute("role", "status");
     const msg = document.createElement("span");
-    msg.textContent = "Can't reach Rook on your home network — enable your VPN (such as Teleport or Tailscale) to reconnect.";
+    msg.textContent = "Can't reach Rook. Check your Wi-Fi or VPN.";
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "rook-pwa-btn";
@@ -323,6 +323,7 @@
   function showVpnBanner(show) {
     ensureVpnBanner().classList.toggle("hidden", !show);
     if (show && !retryInterval) {
+      window.dispatchEvent(new Event("rook-offline"));
       retryInterval = setInterval(() => {
         if (document.visibilityState === "visible") checkReachability(false);
       }, 8000);

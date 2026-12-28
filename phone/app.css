@@ -25,6 +25,7 @@ body { margin: 0; min-block-size: 100dvh; background: var(--obsidian); overscrol
 ::selection { background: oklch(82% .13 80 / .32); color: var(--ivory); }
 
 :focus-visible { outline: 2px solid var(--gold-pale); outline-offset: 3px; }
+[data-input="touch"] :focus-visible { outline-color: transparent; }
 
 button, input, textarea { font: inherit; color: inherit; }
 button {
@@ -73,24 +74,6 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .icon-button:active { background: var(--slab-high); }
 
-/* The pairing dust: Rook's gold grains as a loose ring. */
-.dust {
-  display: block;
-  flex: none;
-  overflow: visible;
-  filter: drop-shadow(0 0 3px oklch(82% .13 80 / .45));
-}
-.dust circle { fill: var(--gold); }
-.dust circle:nth-child(3n + 1) { fill: var(--gold-pale); }
-.dust circle:nth-child(3n + 2) { fill: oklch(87% .11 85); }
-.dust-ring { transform-box: view-box; transform-origin: 50% 50%; }
-
-@media (prefers-reduced-motion: no-preference) {
-  .dust-large .dust-ring { animation: turn 90s linear infinite; }
-}
-
-@keyframes turn { to { rotate: 1turn; } }
-
 /* Pairing, and on the native app, choosing which Rook to pair with. */
 .pair {
   min-block-size: 100dvh;
@@ -103,7 +86,13 @@ time, .num { font-variant-numeric: tabular-nums; }
   padding-inline: var(--gutter);
 }
 
-.dust-large { inline-size: 132px; block-size: 132px; margin-block-end: 28px; margin-inline-start: -14px; }
+.pair-loop {
+  inline-size: 220px;
+  block-size: 160px;
+  object-fit: cover;
+  margin: 0 auto 16px;
+  mask-image: radial-gradient(ellipse, black 58%, transparent 82%);
+}
 
 .pair-title {
   font: 440 28px/34px var(--serif);
@@ -133,7 +122,6 @@ time, .num { font-variant-numeric: tabular-nums; }
 .field .pair-code { font-family: var(--mono); font-size: 22px; letter-spacing: .12em; }
 
 @media (max-height: 780px) {
-  .dust-large { inline-size: 92px; block-size: 92px; margin-block-end: 16px; margin-inline-start: -10px; }
   .pair-lede { margin-block-end: 22px; }
 }
 
@@ -216,8 +204,8 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .veil-bottom {
   inset-block-end: 0;
-  block-size: calc(var(--dock-top) + 24px);
-  background: linear-gradient(transparent, oklch(12% .008 268 / .9) 20px, var(--obsidian) 30px);
+  block-size: calc(var(--dock-top) + 40px);
+  background: linear-gradient(transparent, oklch(12% .008 268 / .9) 20px, var(--obsidian) 34px);
 }
 
 /* The sky: one canvas behind every view, never torn down. */
@@ -247,6 +235,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 
 .labels { position: absolute; inset: 0; pointer-events: none; }
 .labels > * { pointer-events: auto; }
+.labels .asking::after { content: "Needs you"; display: block; font: 450 12px/15px var(--sans); color: var(--asking); }
 
 /* A tap on Rook talks; a pull down on Rook leaves Rook alone. The circle follows the camera. */
 .presence {
@@ -478,6 +467,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 
 /* What Rook does during a turn: one line at a time while it runs, then one quiet line that opens again. */
 .turn-trail:not(:empty) { margin-block-end: 12px; }
+.turn-trail .trail { margin-block: -8px; }
 .trail-list { display: grid; padding: 0; list-style: none; }
 .step { position: relative; display: grid; grid-template-columns: 20px 1fr; column-gap: 10px; padding-block: 5px; }
 .step .icon { inline-size: 20px; block-size: 20px; margin-block-start: 2px; color: var(--quiet); }
@@ -510,7 +500,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .trail summary:active { color: var(--ivory); }
 .trail-marks { display: flex; gap: 3px; }
 .trail-marks .icon { inline-size: 18px; block-size: 18px; color: var(--gold); }
-.trail-chevron { inline-size: 16px; block-size: 16px; transition: rotate 240ms var(--ease-out); }
+.icon.trail-chevron { inline-size: 16px; block-size: 16px; transition: rotate 240ms var(--ease-out); }
 .trail[open] .trail-chevron { rotate: 90deg; }
 .trail[open] .trail-list { margin-block: 2px 6px; }
 
@@ -813,7 +803,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   padding-inline: 20px 8px;
   border-radius: 26px;
   background: var(--slab-toast);
-  box-shadow: inset 0 0 0 1px var(--edge), 0 14px 34px -8px oklch(0% 0 none / .7);
+  box-shadow: inset 0 0 0 1px var(--edge), 0 5px 12px -6px oklch(0% 0 none / .5);
   font: 500 15px/20px var(--sans);
   color: var(--ivory);
   visibility: hidden;
@@ -974,6 +964,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 :is([data-focus-on="flights"] .flight, .flight:only-child) {
   inline-size: 100%;
   grid-template-columns: 54px 1fr;
+  grid-template-rows: 20px auto;
   column-gap: 8px;
   padding: 14px;
 }
@@ -986,11 +977,19 @@ time, .num { font-variant-numeric: tabular-nums; }
 .planet-art { display: block; flex: none; overflow: visible; }
 
 .group {
+  position: relative;
   margin-inline: 12px;
   border-radius: var(--radius-group);
   background: linear-gradient(var(--slab-high), var(--slab) 120px);
-  box-shadow: inset 0 1px 0 var(--highlight), inset 0 0 0 1px var(--hairline);
   overflow: clip;
+}
+.group::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow: inset 0 1px 0 var(--highlight), inset 0 0 0 1px var(--hairline);
 }
 .row { position: relative; }
 .row + .row::before { content: ""; position: absolute; z-index: 1; inset-block-start: 0; inset-inline: 52px 0; block-size: 1px; background: var(--hairline); }
@@ -998,6 +997,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .row.skeleton + .row.skeleton { border-block-start: 1px solid var(--hairline); }
 .face { display: grid; grid-template-columns: 24px 1fr auto; column-gap: 12px; inline-size: 100%; padding: 14px 16px; }
 .face:active { background: oklch(94% .03 88 / .045); }
+.face:focus-visible { outline-offset: -3px; border-radius: 20px; }
 .face > svg { inline-size: 22px; block-size: 22px; color: var(--quiet); }
 .face strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: clip; font: 550 15.5px/21px var(--sans); color: var(--ivory); text-wrap: pretty; }
 .face .meta { display: flex; flex-wrap: wrap; column-gap: 10px; margin-block-start: 2px; font: 400 13px/18px var(--sans); color: var(--quiet); }
@@ -1035,6 +1035,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 :is(.face, .kind, .meta, .about, .flight) .good, svg.good { color: var(--good); }
 :is(.face, .kind, .meta, .about, .flight) .asking, svg.asking { color: var(--asking); }
 :is(.face, .kind, .meta, .about) .working, svg.working { color: var(--gold); }
+[data-type="work"] .face .working { color: var(--quiet); }
 :is(.face, .kind, .meta, .about, .flight) .info, svg.info { color: var(--info); }
 
 /* The detail sheet. The touched title flies up and becomes its title. */
@@ -1053,11 +1054,12 @@ time, .num { font-variant-numeric: tabular-nums; }
 .about div { display: flex; justify-content: space-between; gap: 20px; padding-block: 12px; border-block-start: 1px solid var(--hairline); }
 .about dt { color: var(--quiet); flex: none; }
 .about dd { color: var(--ivory); text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.trail { display: grid; gap: 14px; margin-block-start: 4px; padding: 0; }
+#detail .trail { display: grid; gap: 14px; margin-block-start: 4px; padding: 0; }
 #detail .trail li { display: grid; grid-template-columns: 24px 1fr; gap: 12px; list-style: none; font: 400 16px/24px var(--sans); color: var(--quiet); }
 #detail .trail svg { inline-size: 21px; block-size: 21px; margin-block-start: 1px; }
 #detail .trail li:last-child { color: var(--ivory); }
 #detail .trail li:last-child svg { color: var(--gold); }
+#detail .trail li svg.asking { color: var(--asking); }
 
 /* The work list kept from earlier releases, reached from Settings. */
 .work {
@@ -1110,7 +1112,6 @@ time, .num { font-variant-numeric: tabular-nums; }
 .work-try { margin-block-start: 6px; font: 450 13px/18px var(--mono); color: var(--gold-pale); overflow-wrap: anywhere; }
 .work-body .empty { font: 400 15px/22px var(--sans); color: var(--quiet); }
 
-/* pwa.js: the reconnect banner and audio prompts, as quiet toasts under the top bar. */
 .rook-pwa-banner {
   position: fixed;
   inset-block-start: calc(var(--safe-top) + var(--bar-block) + 6px);
@@ -1130,6 +1131,11 @@ time, .num { font-variant-numeric: tabular-nums; }
   color: var(--ivory);
 }
 .rook-pwa-banner.hidden { display: none; }
+.rook-pwa-banner.reconnect {
+  inset-block-start: auto;
+  inset-block-end: calc(var(--dock-top) + 22px + var(--toast-space, 0px));
+}
+body:has(.reconnect:not(.hidden)) .shell:not([data-link="up"]) .presence-note { clip-path: inset(50%); }
 .rook-pwa-btn {
   flex: none;
   block-size: 38px;

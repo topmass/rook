@@ -140,7 +140,7 @@ window.RookTheme = (() => {
       reading: { s: 0.56, cy: top + 62, rx: width / 2 - 46, ry: 45 },
       listening: { s: 1.14, cy: listenCy, rx: width / 2 - 42, ry: Math.min(ry + 24, listenCy - top - 22) },
       themes: { s: 0.84, cy: safe + free + 6, rx: width / 2 - 62, ry: Math.min(126, free - 44) },
-      command: { s: 0.4, cy: safe + 56, rx: 112, ry: 23 },
+      command: { s: 0.4, cy: safe + 58, rx: 112, ry: 30 },
     };
   }
 

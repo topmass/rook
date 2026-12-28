@@ -58,7 +58,10 @@
   function age(item, ago = false) {
     const at = item.since || item.updated || item.updated_at || item.changed || item.at || item.created || item.created_at;
     const minutes = Math.floor((now() - (Number(at) || Date.parse(at) / 1000)) / 60);
-    if (!Number.isFinite(minutes)) return el("time", "", String(item.age ?? "").replace(/(\d)([a-z])/gi, "$1 $2"));
+    if (!Number.isFinite(minutes)) {
+      const text = String(item.age ?? "").replace(/(\d)([a-z])/gi, "$1 $2");
+      return el("time", "", ago && /^\d/.test(text) && !text.endsWith(" ago") ? text + " ago" : text);
+    }
     if (minutes < 1) return el("time", "", "Now");
     if (minutes >= 1440 && minutes < 2880) return el("time", "", "Yesterday");
     const text = minutes < 60 ? minutes + " min" : minutes < 1440 ? Math.floor(minutes / 60) + " h"
@@ -396,11 +399,12 @@
     const project = ["Project", item.project], thread = ["Thread", item.thread];
     if (type === "flight") {
       const children = item.children || [];
-      const steps = children.map((child) => el("li", "", icon(child.state === "asking" ? "ask" : "running"),
+      const stepIcon = (state) => state === "asking" ? icon("ask", "asking") : icon("running");
+      const steps = children.map((child) => el("li", "", stepIcon(child.state),
         [child.title, child.doing].filter(Boolean).join(": ")));
-      if (item.doing) steps.push(el("li", "", icon(item.state === "asking" ? "ask" : "running"), item.doing));
+      if (item.doing) steps.push(el("li", "", stepIcon(item.state), item.doing));
       body.append(el("ul", "trail", ...steps), about("flights", item, [
-        ["Agent", [item.agent, item.model].filter(Boolean).join(" · ")], ["Helpers", children.length],
+        ["Agent", [words(item.agent), item.model].filter(Boolean).join(" · ")], ["Helpers", children.length],
         project, ["App", item.orchestrator === "t3" ? "T3" : item.orchestrator],
       ]));
       foot.append(action("answer", item.state === "asking" ? "Answer" : "Message this flight", true, true));
