@@ -411,6 +411,7 @@ enum Lantern {
 
 /// Work out both lanterns away from the render thread. The first lantern would otherwise hold a frame for 0.1 seconds.
 pub fn warm_lanterns() {
+    #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(|| [Lantern::Pagoda, Lantern::Orb].map(|lantern| lantern.settled().len()));
 }
 
