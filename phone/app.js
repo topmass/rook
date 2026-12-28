@@ -1668,7 +1668,7 @@ function takePhotos(id) {
 async function uploadPhotos(id) {
   for (const image of photos.held.get(id) ?? []) {
     if (image.at && Date.now() / 1000 - image.at < IMAGE_HOLD_SECONDS) continue;
-    const res = await fetch("/image", { method: "POST", body: image.blob, headers: {
+    const res = await net("/image", { method: "POST", body: image.blob, headers: {
       "Content-Type": image.blob.type || "image/jpeg", "X-Rook-Command": id, "X-Rook-Image-Label": image.label } });
     if (res.status === 401) {
       showPairing();

@@ -2095,7 +2095,8 @@ const RookDust = (() => {
   }
 
   async function manifestOf(name) {
-    const response = await fetch(`/themes/${encodeURIComponent(name)}/manifest.json`, { cache: "no-cache" });
+    const load = window.RookNative?.fetch ?? fetch;
+    const response = await load(`/themes/${encodeURIComponent(name)}/manifest.json`, { cache: "no-cache" });
     if (!response.ok) throw new Error(`${name}: manifest HTTP ${response.status}`);
     return response.json();
   }

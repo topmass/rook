@@ -48,7 +48,8 @@ window.RookTheme = (() => {
 
   async function manifestOf(name) {
     if (!manifests.has(name)) {
-      const response = await fetch(`/themes/${encodeURIComponent(name)}/manifest.json`, { credentials: "same-origin" });
+      const load = window.RookNative?.fetch ?? fetch;
+      const response = await load(`/themes/${encodeURIComponent(name)}/manifest.json`, { credentials: "same-origin" });
       if (!response.ok) throw new Error(`${name}: manifest HTTP ${response.status}`);
       const raw = await response.json();
       // As the desktop sends it: a points manifest without its private keys.
