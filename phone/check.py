@@ -311,6 +311,11 @@ def _serve_real(scratch, local_token=None):
                         "work": standin.WORK, "mailbox": {"open": 0, "items": []}, "dark": False, "focus": None,
                         "restart": None, "presence": self.presence}
 
+        def center(self, section, params):
+            if section == "flights":
+                return {"flights": [{"id": "build", "title": "Phone build", "state": "working"}]}
+            return None  # The other sections are unavailable on this server.
+
         def high_water(self):
             with self.lock:
                 if self.refuse_streams:
@@ -2528,6 +2533,31 @@ def check_theme_sync(phone, base, hook):
     assert hook({"do": "record"})["command_bodies"][-1]["planet_colors"] is False
 
 
+def check_command_return(phone):
+    sections = "[...$('command').querySelectorAll('[data-section]')].map(s => s.dataset.section)"
+    all_sections = f"$('command').dataset.focusOn === '' && {sections}.join() === 'flights,mailbox,prs,work'"
+    flights = "document.querySelector('.command-face [data-focus=flights]')"
+    mailbox = "document.querySelector('.command-face [data-focus=mailbox]')"
+    back = "document.querySelector('#command header [data-focus-all]')"
+    phone.js("$('command-open').click()")
+    phone.wait("ui.landed && document.querySelectorAll('#command .flight').length === 1")
+    assert phone.js(all_sections)
+    phone.js(f"{flights}.click()")
+    assert phone.js(f"$('command').dataset.focusOn === 'flights' && {sections}.join() === 'flights'")
+    assert phone.js(f"{flights}.ariaPressed === 'true'")
+    assert phone.js(f"{back}.textContent === 'All' && {back}.offsetHeight >= 44")
+    phone.js(f"{back}.click()")
+    assert phone.js(all_sections)
+    phone.js(f"{mailbox}.click()")
+    assert phone.js(f"{sections}.join() === 'mailbox' && {back}.textContent === 'All'")
+    phone.js(f"{mailbox}.click()")
+    assert phone.js(all_sections)
+    assert phone.js("""(() => {
+        const back = $('back'), box = back.getBoundingClientRect();
+        return back.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    })()""")
+
+
 def matrix(scratch, out=None):
     """Check the app and bridge at every supported viewport in both launch modes."""
     if out is not None:
@@ -2582,6 +2612,7 @@ def matrix(scratch, out=None):
                 if native:
                     check_native_bridge(phone)
                 else:
+                    check_command_return(phone)
                     assert phone.js("RookNative.storageKey('rook.outbox')") == "rook.outbox"
                     assert phone.js("RookNative.EventSource === window.EventSource && RookNative.fetch === RookNative.rawFetch")
                 for event in phone.page.observed:

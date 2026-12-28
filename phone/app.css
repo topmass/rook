@@ -610,6 +610,16 @@ time, .num { font-variant-numeric: tabular-nums; }
 .slot .icon { color: var(--ink); }
 .slot:active { color: var(--ivory); }
 .slot[aria-pressed="true"], .slot[aria-pressed="true"] .icon { color: var(--gold-pale); }
+.command-face [data-focus][aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 6px 0;
+  z-index: -1;
+  border-radius: 20px;
+  background: color-mix(in oklch, var(--gold) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--gold) 32%, transparent);
+}
+.command-face [data-focus][aria-pressed="true"]:active::before { background: color-mix(in oklch, var(--gold) 24%, transparent); }
 .badge {
   position: absolute;
   inset-block-start: 8px;
@@ -924,6 +934,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 #settings .rook-pwa-alerts-btn { position: static; inline-size: 100%; }
 
 /* Command Center. The ring is its header; four sections sit below it. */
+[data-view="center"] #link { pointer-events: none; }
 .summary { padding: 0 var(--gutter) 4px; }
 .summary h1 { font: 440 25px/31px var(--serif); letter-spacing: -.012em; color: var(--ivory); text-wrap: balance; }
 .summary p { margin-block-start: 4px; font: 400 15px/21px var(--sans); color: var(--quiet); }
@@ -934,6 +945,19 @@ time, .num { font-variant-numeric: tabular-nums; }
 .section h2 span { margin-inline-start: 7px; font-weight: 450; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .all { margin-inline-start: auto; block-size: 44px; padding-inline: 12px; font: 550 14px/20px var(--sans); color: var(--quiet); }
 .all:active { color: var(--ivory); }
+.section > header:has(.is-back) { margin-block-end: 8px; }
+.all.is-back {
+  display: flex;
+  align-items: center;
+  margin-inline: 0 12px;
+  padding-inline: 8px 16px;
+  border-radius: var(--target);
+  background: var(--slab-high);
+  box-shadow: inset 0 0 0 1px var(--edge), 0 2px 6px var(--shadow);
+  color: var(--gold-pale);
+}
+#command .is-back svg { inline-size: 1.4em; block-size: 1.4em; }
+.all.is-back:active { background: var(--slab-press); color: var(--ivory); }
 .flights {
   display: flex;
   gap: 10px;

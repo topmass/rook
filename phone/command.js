@@ -219,8 +219,14 @@
     const n = name === "work" && query ? `${rows.length} of ${s.rows.length}` : rows.length;
     const loading = s.fresh === "loading" && !s.rows.length;
     header.replaceChildren(el("h2", "", s.title, el("span", "", loading || s.missing ? "" : n)));
-    if (!s.missing && (focused || name === "work" || (name !== "flights" && n > 2))) {
-      const all = el("button", "all", focused ? "Show less" : "See all");
+    if (focused) {
+      const back = el("button", "all is-back", icon("back"), "All");
+      back.setAttribute("aria-label", "Back to all sections");
+      back.dataset.focusAll = "true";
+      back.onclick = () => focus(null);
+      header.prepend(back);
+    } else if (!s.missing && (name === "work" || (name !== "flights" && n > 2))) {
+      const all = el("button", "all", "See all");
       all.dataset.focus = name;
       all.onclick = () => focus(name);
       header.append(all);
@@ -251,6 +257,7 @@
       drawSummary();
       if (!name) {
         root.dataset.focusOn = focused || "";
+        summary.hidden = !!focused;
         root.replaceChildren(summary);
         root.scrollTop = 0;
         (focused ? [focused] : names).forEach(drawSection);
