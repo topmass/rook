@@ -131,7 +131,7 @@ window.RookTheme = (() => {
   // top of the theme sheet. Blend their four numbers, never two pictures.
   function positions(width, height, safe = 0, sheetTop = height * 0.45) {
     const top = safe + 44;
-    const ry = Math.min(190, Math.max(120, (0.592 * height - top - 96) / 2));
+    const ry = Math.min(183, Math.max(113, (0.592 * height - top - 110) / 2));
     const home = { s: 1, cy: top + 30 + ry, rx: width / 2 - 58, ry };
     const listenCy = 0.395 * height;
     const free = (sheetTop - safe) / 2;

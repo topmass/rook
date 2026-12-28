@@ -1131,10 +1131,11 @@ time, .num { font-variant-numeric: tabular-nums; }
   color: var(--ivory);
 }
 .rook-pwa-banner.hidden { display: none; }
-.rook-pwa-banner.reconnect {
+.rook-pwa-banner:is(.reconnect, .dock-banner) {
   inset-block-start: auto;
   inset-block-end: calc(var(--dock-top) + 22px + var(--toast-space, 0px));
 }
+body:has(.reconnect:not(.hidden)) .dock-banner { display: none; }
 body:has(.reconnect:not(.hidden)) .shell:not([data-link="up"]) .presence-note { clip-path: inset(50%); }
 .rook-pwa-btn {
   flex: none;

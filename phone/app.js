@@ -1965,13 +1965,13 @@ function measure() {
   ui.SAFE = parseFloat(getComputedStyle(document.querySelector(".topbar")).top) || 0;
   const { W, H, SAFE } = ui;
   const top = SAFE + 44;
-  const ry = clamp((H * 0.592 - top - 96) / 2, 120, 190);
+  const ry = clamp((H * 0.592 - top - 110) / 2, 113, 183);
   const room = Math.max(300, ($("themes").offsetHeight || 444) - 40);
   const free = (H - SAFE - room) / 2;
   const p = ui.poses;
   p.home = { s: 1, cy: top + 30 + ry, rx: W / 2 - 58, ry };
   // No flights: Rook alone, with no empty ring, so the words come up close under Rook.
-  p.bare = { s: 1, cy: top + 30 + 92, rx: W / 2 - 58, ry: 92 };
+  p.bare = { s: 1, cy: top + 30 + 92, rx: W / 2 - 58, ry: 78 };
   p.read = { s: 0.56, cy: top + 62, rx: W / 2 - 46, ry: 45 };
   p.listen = { s: 1.14, cy: H * 0.395, rx: W / 2 - 42, ry: Math.min(ry + 24, H * 0.395 - top - 22) };
   p.alone = { s: 1.3, cy: H * 0.42, rx: W / 2 - 36, ry: Math.min(ry + 30, H * 0.42 - top - 22) };
@@ -1985,7 +1985,7 @@ function measure() {
 
 const blend = (a, b, t) => (t <= 0 ? a : { s: mix(a.s, b.s, t), cy: mix(a.cy, b.cy, t), rx: mix(a.rx, b.rx, t), ry: mix(a.ry, b.ry, t) });
 const homePose = () => blend(ui.poses.bare, ui.poses.home, clamp(ui.view.ring.value));
-const homeEnd = () => { const h = homePose(); return h.cy + h.ry + 74; };
+const homeEnd = () => { const h = homePose(); return h.cy + h.ry + 88; };
 const readingScroll = () => Math.max(0, homeEnd() - ui.poses.readEnd);
 
 function move(el, x, y, opacity, hide) {
@@ -2025,7 +2025,7 @@ function frame(dt) {
   const talk = $("talk"), command = $("command");
   const c = clamp(v.command.value), l = v.listen.value, t = v.themes.value, k = clamp(v.type.value), a = v.alone.value;
   const p = ui.poses;
-  const home = homePose(), end = home.cy + home.ry + 74;
+  const home = homePose(), end = home.cy + home.ry + 88;
   if (Math.abs(end - ui.airAt) > 0.5) {  // Changes only when the ring arrives or leaves.
     ui.airAt = end;
     talk.style.setProperty("--air", `${end}px`);
@@ -2081,7 +2081,7 @@ function frame(dt) {
   const dock = document.querySelector(".dock");
   dock.style.opacity = (1 - smooth(0, 0.6, k)).toFixed(3);
   dock.style.pointerEvents = k > 0.5 ? "none" : "";
-  const named = (1 - smooth(0.05, 0.5, read)) * (1 - smooth(0, 0.35, c)) * (1 - smooth(0, 0.5, l)) * (1 - smooth(0.2, 0.8, t));
+  const named = (1 - smooth(0.35, 0.7, read)) * (1 - smooth(0, 0.35, c)) * (1 - smooth(0, 0.5, l)) * (1 - smooth(0.2, 0.8, t));
   $("labels").style.opacity = named.toFixed(3);
   $("labels").style.visibility = named > 0.02 ? "visible" : "hidden";
   return true;

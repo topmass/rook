@@ -474,7 +474,7 @@
     if (bar) bar.remove();
     bar = document.createElement("div");
     bar.id = "rook-turn-autoplay-banner";
-    bar.className = "rook-pwa-banner";
+    bar.className = "rook-pwa-banner dock-banner";
     const label = document.createElement("span");
     label.textContent = "Rook update ready";
     const playBtn = document.createElement("button");
@@ -584,7 +584,7 @@
     const pairView = document.querySelector("#pair, [data-view='pair'], .pair");
     if (!pairView || pairView.hidden) return;
     const tip = document.createElement("div");
-    tip.className = "rook-pwa-banner";
+    tip.className = "rook-pwa-banner dock-banner";
     const msg = document.createElement("span");
     msg.textContent = "iPhone/iPad tip: tap Share → Add to Home Screen first, then open Rook from your Home Screen so you only pair once.";
     const close = document.createElement("button");
