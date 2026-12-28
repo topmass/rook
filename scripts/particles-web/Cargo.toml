@@ -1,0 +1,37 @@
+# Koi Pond and Neo choreography for the phone, built to phone/dust-themes.wasm.
+# The theme code is the desktop engine's own (scripts/particles/src), included by path. See build.py.
+[package]
+name = "rook-dust-themes"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[features]
+# Particle-First Law measurements for check.mjs. Never in the shipped wasm.
+parity = []
+
+[[example]]
+name = "parity"
+required-features = ["parity"]
+
+[dependencies]
+miniz_oxide = "=0.8.9"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+# Not a member of any parent workspace.
+[workspace]

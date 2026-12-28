@@ -44,7 +44,12 @@ const RookFlights = (() => {
   const DISPATCH_FORM = 0.30, DISPATCH_STAGGER = 0.09, DISPATCH_TRAVEL = 0.56, DISPATCH_LAND = 0.22;
   const DISPATCH_HOLD = 2.2, DISPATCH_MIN_SHOW = 1.75, DISPATCH_MAX_WAIT = 8.0, DISPATCH_OUT = 0.7;
   const REST_IN = 2.0, REST_OUT = 0.6, VIEW_HOVER_GRACE = 0.8;
-  const ORRERY = { name: "orrery", rx: 250, ry: RookPeek.ring_ry(1, 0), size: 15, span: TAU };
+  // The phone omits the desktop's private peek.js.
+  const ringY = typeof RookPeek !== "undefined" ? RookPeek.ring_ry : (s, fy) => {
+    const side = (78 + 66 * s + 8) / (250 * s);
+    return (40 + 66 * s + abs(fy) + 8) / sqrt(1 - side * side);
+  };
+  const ORRERY = { name: "orrery", rx: 250, ry: ringY(1, 0), size: 15, span: TAU };
   const CRESCENT = { ...ORRERY, name: "crescent", span: PI };
   // The Mac's own numbers. The presence drops this far for a send's orrery, so its far side clears the window's top.
   // Planet grains draw at PLANET_GAIN of the desktop's light, as the Mac's dust renders a row's light a little hotter.
@@ -58,8 +63,8 @@ const RookFlights = (() => {
 
   function at(th, out, fit) {
     out[2] = cos(th);
-    out[0] = ORRERY.rx * (fit?.scale ?? 1) * sin(th);
-    out[1] = (fit ? RookPeek.ring_ry(fit.scale, fit.fy) : ORRERY.ry) * out[2];
+    out[0] = (fit?.rx ?? ORRERY.rx * (fit?.scale ?? 1)) * sin(th);
+    out[1] = (fit?.ry ?? (fit ? ringY(fit.scale, fit.fy) : ORRERY.ry)) * out[2];
     return out;
   }
 
@@ -126,7 +131,45 @@ const RookFlights = (() => {
     }
     return 0;
   }
-  function create() {
+  // Desktop packs rows in draw order. Keep each phone grain in its own slot when
+  // another planet lands or a comet changes length. Reuse slots after one dark frame.
+  function mobileSlots() {
+    const frame = { rows: new Float32Array(POOL * 6), hues: new Float32Array(POOL), count: 0, offsetY: 0 };
+    const free = Array.from({ length: POOL }, (_, i) => POOL - 1 - i);
+    const groups = new Map(), slots = new Int32Array(POOL);
+    let start = 0;
+    function group(key, end) {
+      let ids = groups.get(key);
+      if (!ids) groups.set(key, ids = []);
+      ids.used = end - start;
+      for (let i = 0; start < end; i++, start++) slots[start] = (ids[i] ??= free.pop()) ?? -1;
+    }
+    function finish({ rows, hues }) {
+      frame.rows.fill(0, 0, frame.count * 6);
+      frame.count = 0;
+      for (let i = 0; i < start; i++) {
+        const slot = slots[i];
+        if (slot < 0) continue;
+        for (let j = 0; j < 6; j++) frame.rows[6 * slot + j] = rows[6 * i + j];
+        frame.hues[slot] = hues[i];
+        frame.count = max(frame.count, slot + 1);
+      }
+      start = 0;
+      for (const [key, ids] of groups) {
+        while (ids.length > ids.used) {
+          const slot = ids.pop();
+          if (slot !== undefined) free.push(slot);
+        }
+        if (!ids.used) groups.delete(key);
+        ids.used = 0;
+      }
+      return frame;
+    }
+    return { group, finish };
+  }
+
+  function create({ mobile = false } = {}) {
+    const slots = mobile ? mobileSlots() : null;
     let fit = null, loopY = -6;
     const rows = new Float32Array(POOL * 6);
     const hues = new Float32Array(POOL);  // Each grain's tint (see hueOf), drawn by RookPresence's DustGL.
@@ -135,13 +178,13 @@ const RookFlights = (() => {
     const bodies = new Map();  // id: body, in arrival order.
     const labels = [];  // This frame's names and the pointed planet's detail line (see names).
     const fl = {
-      view: "hover", titles: "always", stage: CRESCENT, known: new Map(), last: null,
+      view: "hover", titles: "always", stage: mobile ? ORRERY : CRESCENT, known: new Map(), last: null,
       planetColors: false,  // Gold until the owner enables agent colours.
       hoverOn: false, hoverUntil: -Infinity, hovered: null, hoverK: 0, hoverA: 0,
       outP: 0, giveP: 0, out: 0, give: 0, fanK: 0, drop: 0, dropVel: 0,
       closing: false, spin: 0, spinV: 0,  // The view closes; the orrery's pace and its rate (see stepBodies).
       sway: 0, quiet: 0,
-      ripples: [], shocks: [], throws: [], beams: [], fan: null, drawable: false, visible: false,
+      ripples: [], shocks: [], throws: [], beams: [], fan: null, drawable: mobile, visible: false,
       heldIds: [],  // The sends held for their planet (see send): ids are per call, so the last 64 cover a turn.
       heldLaunches: [],  // Subset of heldIds that launched a new thread (only launches get the Big Bang).
       woken: [],  // Flights a send went to: threads that exist, whose planets never bang.
@@ -149,7 +192,7 @@ const RookFlights = (() => {
     };
 
     const visible = () => fl.give * fl.out > 0.001;
-    const native = () => typeof RookPresence !== "undefined" && RookPresence.stats.metalV2;
+    const native = () => !mobile && typeof RookPresence !== "undefined" && RookPresence.stats.metalV2;
     const v3 = () => RookPresence.stats.sceneV3;
     const metalBoxes = [];
     let roster = [], metalOpen = false, metalCrescent = false, metalShowNames = false, metalHover = null, metalHoverId = null, metalColors = null;
@@ -469,7 +512,7 @@ const RookFlights = (() => {
     }
 
     function orbitAngle(x, y) {
-      return atan2(y / fl.stage.ry, x / fl.stage.rx);
+      return atan2(y / (fit?.ry ?? fl.stage.ry), x / (fit?.rx ?? fl.stage.rx));
     }
 
     // A new body takes the middle of the widest gap between the seats in use, or the front of the orbit. When that
@@ -484,13 +527,17 @@ const RookFlights = (() => {
           const gap = (k + 1 < seats.length ? seats[k + 1] : seats[0] + TAU) - s;
           if (gap > best) [best, seat] = [gap, s + gap / 2];
         });
-        if (best / 2 < 0.45) {
+        if (mobile || best / 2 < 0.45) {
           const wrap = (a) => ((a % TAU) + TAU) % TAU;
           live.sort((a, b) => wrap(a.seat - seat) - wrap(b.seat - seat)).forEach((b, k) => {
             const goal = seat + TAU * (k + 1) / (live.length + 1);
             b.seatFrom = b.theta;
             b.seat = b.theta + wrap(goal - b.theta + PI) - PI;  // The short way round.
             b.seatAt = now;
+            if (mobile && !visible()) {
+              b.theta = b.seat;
+              b.seatAt = -Infinity;
+            }
           });
         }
       }
@@ -862,6 +909,7 @@ const RookFlights = (() => {
         put(x + gx * size, y + gy * size, PLANET_GAIN * v ** SCREEN_GAMMA * light, depth + 0.3 * gz,
             0, 0, 0, hue === 1 ? 2 : -1);
       }
+      slots?.group(b, n);
       // Its moons, each on the one orbit, open to MOON_ASPECT, hidden only while behind the disc.
       for (const m of b.moons) {
         const from = n, k = m.place, radius = k < 4 ? 0.29 + 0.03 * sin(m.phase) : 0.18;
@@ -875,6 +923,7 @@ const RookFlights = (() => {
              m.phase, b.phase * (1.2 + 0.3 * cos(m.phase)), lk, true);
         if (grow < 1) condense(from, (j) => j / (MOON_GRAINS - 1), x + mx * size, y + my * size,
                                radius * size, grow * MOON_CONDENSE, MOON_CONDENSE);
+        slots?.group(m, n);
       }
     }
 
@@ -891,7 +940,8 @@ const RookFlights = (() => {
 
     function trace(now) {
       const span = fit?.span ?? fl.stage.span;
-      const m = Math.floor(TRACE / bodies.size);
+      // Keep the phone's trail spacing stable as other planets leave.
+      const m = Math.floor(TRACE / (mobile ? 6 : bodies.size));
       let i = 0;
       for (const b of bodies.values()) {
         if (!b.last) continue;  // A thread can wake after this frame's placement pass.
@@ -906,16 +956,17 @@ const RookFlights = (() => {
         tint(fl.planetColors ? b.hue : 0);
         for (let j = 0; j < m; j++) {
           const f = (j + 0.5) / m;
-          const back = b.angle - Math.sign(reach) * 2.2 * radius / speed - reach * f;
+          const back = b.angle - (mobile ? 1 : Math.sign(reach)) * 2.2 * radius / speed - reach * f;
           at(back, p3, fit);
           const [px, py, z] = p3;
           at(back + 0.01, p3, fit);
           const dx = p3[0] - px, dy = p3[1] - py;
-          const hash = ((j * bodies.size + i) * 0.618034 + 0.17) % 1;
+          const hash = mobile ? (j * 0.618034 + b.look.phase) % 1 : ((j * bodies.size + i) * 0.618034 + 0.17) % 1;
           const d = (hash - 0.5) * (2 + 5 * f) / hypot(dx, dy);
           const fade = span < TAU ? windowFade(0.5 + signed(back - (fit?.arc ?? 0)) / span) : 1;
           put(px - dy * d, py + dx * d, (light * (1 - f) ** 1.6 * fade) ** SCREEN_GAMMA, 0.45 * z, 0, 0, 0, 1);
         }
+        slots?.group(b.look, n);
         i++;
       }
       tint(0);
@@ -927,7 +978,7 @@ const RookFlights = (() => {
       for (const s0 of fl.shocks) {
         const age = now - s0;
         if (age < 0 || age >= WAVE_TRAVEL + 0.02) continue;
-        const progress = min(1, age / WAVE_TRAVEL), s = WAVE_FROM + (1 - WAVE_FROM) * (1 - (1 - progress) ** 1.6);
+        const progress = min(1, age / WAVE_TRAVEL), s = WAVE_FROM + (1 - WAVE_FROM) * (1 - (1 - progress) ** (mobile ? 1.1 : 1.6));
         const light = WAVE_LIGHT * (1 - 0.35 * progress) * smooth(age / 0.05) * (1 - smooth((age - WAVE_TRAVEL * 0.7) / (WAVE_TRAVEL * 0.35)));
         for (let i = 0; i < WAVE_GRAINS; i++) {
           const u = i / WAVE_GRAINS, span = fit?.span ?? st.span;
@@ -939,6 +990,7 @@ const RookFlights = (() => {
           const k = s * (1 - 0.02 * b);
           put(k * ox, k * oy, light * (span < TAU ? windowFade(u) : 1) * (0.55 + 0.225 * (1 + z)) * (1 - 0.4 * b), 0.45 * z, ox * q, oy * q);
         }
+        slots?.group(s0, n);
       }
     }
 
@@ -979,7 +1031,10 @@ const RookFlights = (() => {
       for (let j = 0; j < BEAM_GRAINS; j++) {
         const lag = BEAM_LAG * (j < BEAM_KNOT ? 0.25 * j : 0.25 * BEAM_KNOT + 0.65 * (j - BEAM_KNOT));
         const p = (t - lag) / flight;
-        if (p <= 0 || p >= 1) continue;
+        if (p <= 0 || p >= 1) {
+          if (mobile) put(p <= 0 ? x0 : x1, p <= 0 ? y0 : y1, 0, 0, 0, 0);
+          continue;
+        }
         const h = p * p * (2.2 - 1.2 * p), m = 1 - h, tail = max(0, j - BEAM_KNOT);
         let gx = m * m * x0 + 2 * m * h * mx + h * h * x1, gy = m * m * y0 + 2 * m * h * my + h * h * y1;
         const sway = (((j * 0.754878 + 0.31) % 1) - 0.5) * (tail ? 0.35 * tail : 1.4);
@@ -1000,12 +1055,12 @@ const RookFlights = (() => {
     function fold(b, from, x, y, size, now) {
       let k = fl.out;
       if (k >= 1) return;
-      if (fl.stage === ORRERY && fl.closing) {
+      if (!mobile && fl.stage === ORRERY && fl.closing) {
         // Turn the seat in the orbit's own proportions. Its moons and rings narrow into the same stream.
         const p = peel(1 - k);
         k = 1 - p;
         const release = smooth((1 - fl.out - 0.15) / 0.5), light = smooth(k / 0.59);
-        const aspect = fit ? ORRERY.rx * fit.scale / RookPeek.ring_ry(fit.scale, fit.fy) : ORRERY.rx / ORRERY.ry;
+        const aspect = fit ? ORRERY.rx * fit.scale / ringY(fit.scale, fit.fy) : ORRERY.rx / ORRERY.ry;
         const cx = 0, cy = 0;
         const dx = x - cx, dy = y - cy, width = k * (1 - 0.60 * release);
         // The way the seat turns: grains at the back trail and the front leads, so the planet stretches into its trail.
@@ -1035,7 +1090,7 @@ const RookFlights = (() => {
       }
       const kb = fl.stage === CRESCENT ? smooth((k - 1.1 * abs(signed(b.angle - (fit?.arc ?? 0))) / (fit?.span ?? PI)) / 0.45)
         : smooth((k - 0.4 - 0.4 * (0.5 + 0.5 * x / fl.stage.rx)) / 0.2);
-      const t = kb * CONDENSE;
+      const t = (mobile ? fl.outP : kb) * CONDENSE;
       if (t <= 0) for (let j = from; j < n; j++) rows[j * 6 + 2] = 0;
       else condense(from, (j) => (j < b.look.n ? b.look.order[j] : 1), x, y, size, t, CONDENSE);
     }
@@ -1053,7 +1108,7 @@ const RookFlights = (() => {
           fl.spinV += (w * w * (want - fl.spin) - 2 * w * fl.spinV) * dt / 2;
           fl.spin += fl.spinV * dt / 2;
         }
-        const closing = fl.closing ? 1 - fl.out : 0;
+        const closing = !mobile && fl.closing ? 1 - fl.out : 0;
         orbit = ORRERY_SPIN * fl.spin * pace * (1 + 9 * smooth(closing / 0.14));
       }
       const span = fit?.span ?? fl.stage.span, arc = fit?.arc ?? 0;
@@ -1143,26 +1198,33 @@ const RookFlights = (() => {
         fold(b, from, x, y, size, now);
         tint(0);
       }
-      for (const [id, t0] of fl.throws) {  // Thrown from the loop's lobe on the planet's side, swinging round into it.
+      for (const shot of fl.throws) {  // Thrown from the loop's lobe on the planet's side, swinging round into it.
+        const [id, t0] = shot;
         const b = bodies.get(id), t = now - t0;
         if (!b || !b.last || t < 0 || t > THROW_TIME + THROW_TAIL + 0.1) continue;
-        const [x, y, , size] = b.last, side = x >= 0 ? 1 : -1, sx = side * THROW_PORT, sy = 0;
+        const [x, y, , size] = b.last, side = mobile ? (shot.side ??= Math.sign(x) || 1) : x >= 0 ? 1 : -1;
+        const sx = side * THROW_PORT, sy = 0;
         const dx = x - sx, dy = y - sy, d = hypot(dx, dy) || 1;
-        const mx = sx + side * max(THROW_SWING, 0.5 * d) + 0.25 * dx, my = sy + 0.25 * dy;
+        const swing = mobile ? max(THROW_SWING * fit.scale, 0.32 * d) : max(THROW_SWING, 0.5 * d);
+        const mx = sx + side * swing + 0.25 * dx, my = sy + 0.25 * dy;
         const md = hypot(x - mx, y - my) || 1;
         tint(fl.planetColors ? b.hue : 0);
         throwRows(sx, sy, mx, my, x - (x - mx) / md * size, y - (y - my) / md * size, t);
+        slots?.group(shot, n);
         tint(0);
       }
-      for (const [id, t0, a, flight] of fl.beams) {
+      for (const beam of fl.beams) {
+        const [id, t0, a, flight] = beam;
         const b = bodies.get(id), t = now - t0;
         if (!b || !b.last || t < 0 || t > flight + BEAM_GRAINS * BEAM_LAG + 0.1) continue;
         const [x, y, , size] = b.last, lx = 60 * sin(a), ly = 52 * sin(a) * cos(a);
         const d = hypot(lx - x, ly - y) || 1, ux = (lx - x) / d, uy = (ly - y) / d;
-        const bow = BEAM_BOW * (d - size) * (x * uy - y * ux > 0 ? 1 : -1);
+        const side = x * uy - y * ux > 0 ? 1 : -1;
+        const bow = BEAM_BOW * (d - size) * (mobile ? (beam.side ??= side) : side);
         const x0 = x + ux * size, y0 = y + uy * size;
         tint(fl.planetColors ? b.hue : 0);  // A thread's news comes in its planet's colour.
         comet(x0, y0, (x0 + lx) / 2 - uy * bow, (y0 + ly) / 2 + ux * bow, lx, ly, t, flight);
+        slots?.group(beam, n);
         tint(0);
       }
       waves(now);
@@ -1183,7 +1245,7 @@ const RookFlights = (() => {
       labels.length = 0;
       const seen = fl.give * smooth((fl.out - 0.7) / 0.3);
       if (seen <= 0.004) return;
-      const s = infoldScale();  // A newborn's name draws in with the orrery as it fades.
+      const s = mobile ? 1 : infoldScale();  // A newborn's name draws in with the orrery as it fades.
       for (const b of bodies.values()) {
         if (!b.last) continue;
         const [x0, y, z] = b.last, x = x0 * s;
@@ -1192,9 +1254,9 @@ const RookFlights = (() => {
         a *= (fl.hovered !== b.id ? 1 - HOVER_DIM * fl.hoverK : 1);
         const fresh = b.bangAt === null ? 0 : 1 - smooth((now - b.bangAt - BANG - NEWBORN_NAME) / 0.5);
         a *= max(1 - fl.fanK, fresh);
-        if (fl.stage === ORRERY && fl.hovered !== b.id) a *= max(smooth((z + 0.25) / 0.4), fresh * (1 - b.behind));
+        if (!mobile && fl.stage === ORRERY && fl.hovered !== b.id) a *= max(smooth((z + 0.25) / 0.4), fresh * (1 - b.behind));
         if (b.finishAt !== null) a *= 1 - smooth((now - b.finishAt) / 0.6);
-        const top = (y + b.low + NAME_GAP) * s;
+        const top = mobile ? y + (b.moons.length ? 17 : 9) / fit.s : (y + b.low + NAME_GAP) * s;
         if (fl.showNames && (fl.titles === "always" || fl.hovered === b.id) && b.name && a * seen > 0.004) {  // hue tints the name (see presence.css) while planet_colors is on.
           labels.push({ id: b.id, kind: "name", text: b.name, x, y: top + loopY, a: a * seen,
                         hue: fl.planetColors ? b.hue : 0 });
@@ -1210,8 +1272,8 @@ const RookFlights = (() => {
     // The frame: the view's open and give-way, the presence's drop round a send, then the flock and its rows.
     // ctx: { resting, thinking, drawable } from the host page.
     function step(now, ctx) {
-      fit = ctx.peek && typeof RookPeek !== "undefined" ? ctx.peek : null;
-      loopY = fit ? 0 : -6;
+      fit = mobile ? ctx.mobile : ctx.peek && typeof RookPeek !== "undefined" ? ctx.peek : null;
+      loopY = fit && !mobile ? 0 : -6;
       const dt = fl.last === null ? 0 : max(0, min(0.1, now - fl.last));
       fl.last = now;
       if (ctx.mode === "panel") {
@@ -1232,9 +1294,9 @@ const RookFlights = (() => {
       const companion = ctx.mode === "companion";
       const peekAlways = fl.view === "peek" && Boolean(fit?.open);
       const always = fl.view === "always" || peekAlways;
-      const want = fan && !always || companion ? ORRERY : CRESCENT;
+      const want = mobile || fan && !always || companion ? ORRERY : CRESCENT;
       let out = (companion || hovered || fan || fl.view === "always" || peekAlways) && want === fl.stage;
-      fl.showNames = out && (companion || hovered || fan || peekAlways);
+      fl.showNames = out && (mobile || companion || hovered || fan || peekAlways);
       let give = fl.drawable && (companion || always || (ctx.resting && !fanActive(now)) || fan || infold);
       if (!bodies.size) out = give = false;  // Nothing in flight: nothing opens.
       if (!give || fan) {  // A send's orbit takes no pointer.
@@ -1257,13 +1319,13 @@ const RookFlights = (() => {
         fl.dropVel += (w * w * ((fan || infold ? DROP : 0) - fl.drop) - 1.18 * w * fl.dropVel) * h;
         fl.drop += fl.dropVel * h;
       }
-      if (ctx.peek || companion || abs(fl.drop) < 0.01 && abs(fl.dropVel) < 0.01 && !fan && !infold) fl.drop = fl.dropVel = 0;
+      if (mobile || ctx.peek || companion || abs(fl.drop) < 0.01 && abs(fl.dropVel) < 0.01 && !fan && !infold) fl.drop = fl.dropVel = 0;
       wave(now);
       throwSends(now);
       if (want !== fl.stage && !visible()) rebuild(want, now);
       fl.visible = visible();
       frame.offsetY = fl.drop;
-      if (!fl.visible) {
+      if (!fl.visible || mobile && !fit?.open) {
         let gone = false;
         for (const b of [...bodies.values()]) {
           if (b.finishAt !== null) { bodies.delete(b.id); gone = true; }  // Arrives at once.
@@ -1273,13 +1335,14 @@ const RookFlights = (() => {
         }
         labels.length = 0;
         frame.count = 0;
+        if (mobile) n = 0;
         return frame;
       }
       stepBodies(now, dt);
       draw(now);
       names(now);
       frame.count = n;
-      return frame;
+      return slots ? slots.finish(frame) : frame;
     }
 
     // Each planet's box the pointer may rest on, about the loop's centre, while its names show: [id, x, y, w, h].
@@ -1289,7 +1352,7 @@ const RookFlights = (() => {
       const out = [];
       for (const b of bodies.values()) {
         if (!b.last || b.finishAt !== null) continue;
-        const [x, y, , size] = b.last, r = BARE * size;
+        const [x, y, , size] = b.last, r = mobile ? max(22 / fit.s, BARE * size) : BARE * size;
         out.push([b.id, x - r, y - r + loopY, 2 * r, 2 * r]);
       }
       return out;
