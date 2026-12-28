@@ -3853,10 +3853,6 @@ class Companion:
         self.flights_current = []
         self.roam_snapshot = None
         self.roam_snapshot_cursor = 1
-        self.roam_prs = []
-        self.roam_prs_at = -math.inf
-        self.roam_prs_freshness = "ok"
-        self.roam_prs_task = None
         self.phone = session.PhoneSession(self)  # Clients that attach, such as the owner's phone. Its server starts in run.
         self.phone_turns = set()  # Turns a device sent, whose answers go to that device and are not spoken here.
         self.backend_silent_turns = set()
@@ -4572,6 +4568,10 @@ class Companion:
             for key in ("activity", "retrying", "paused"):
                 if key in fields:
                     self.overlay_last[key] = fields[key]
+        if Companion.paired_flights(self):
+            presence = {key: fields[key] for key in ("send", "activity") if key in fields}
+            if presence:
+                self.phone.presence_event(presence)
         if self.overlay and self.overlay.returncode is None:
             payload = {"state": state, **fields} if state else fields
             if entering_speaking and "level" not in payload:
@@ -9410,7 +9410,8 @@ class Companion:
         when it is. With no fonts.json it keeps its usual font."""
         saved = relay.read_settings()[0]
         font, dust = relay.font_in_force(saved)[0], relay.light_dust_in_force(saved)[0]
-        theme_pack = relay.theme_pack_in_force(saved)[0]
+        presence = session.presence_settings(saved, settings.theme_packs())
+        theme_pack = presence["theme"]
         stage = relay.stage_in_force(saved)[0]
         was_pinned = getattr(self, "companion_screen_on", False)
         companion_screen = relay.companion_screen_in_force(saved)[0]
@@ -9440,11 +9441,12 @@ class Companion:
                 self.show("result", details=self.last_reply.get("details"))
         if (was or self.debug_replay_on) and self.overlay and self.overlay.returncode is None:
             send(self.overlay, {"debug_replay": self.debug_replay_on})  # Shift+left-click on the loop goes to Rook.
-        self.flights_view, self.flights_sent = relay.settings.flights_view_in_force(saved)[0], None
-        self.flight_titles = relay.settings.flight_titles_in_force(saved)[0]
+        self.flights_view, self.flights_sent = presence["flights_view"], None
+        self.flight_titles = presence["flight_titles"]
         self._last_in_pulse = {}
-        colors = {"planet_colors": relay.settings.planet_colors_in_force(saved)[0] == "on",
-                  "icons": relay.settings.icons_in_force(saved)[0]}
+        colors = {key: presence[key] for key in ("planet_colors", "icons")}
+        if set_presence := getattr(getattr(self, "phone", None), "set_presence", None):
+            set_presence(presence)
         if wake := getattr(self, "flights_wake", None):  # The flights task reads now, or stops reading.
             wake.set()
         if self.overlay and self.overlay.returncode is None and (font or dust or theme_pack or self.gone_dark() or self.held_waiting):
@@ -9810,30 +9812,9 @@ class Companion:
         if self.roam_bridge_active():
             self.roam_changed()
 
-    async def _refresh_roam_prs(self):
-        """Refresh Rook-tracked active PRs off the loop (60 s TTL cache) without blocking roam_sync."""
-        try:
-            work_entries = await asyncio.to_thread(lambda: work.load()["entries"])
-        except (OSError, work.Unreadable):
-            work_entries = []
-        roster_rows = [dict(row) for row in self.roster.rows.values()]
-        flights = list(self.flights_current)
-        try:
-            prs, err = await asyncio.to_thread(mailbox.tracked_pull_requests, work_entries, roster_rows, flights)
-        except Exception:
-            prs, err = None, "error"
-        self.roam_prs_at = time.monotonic()
-        if err:
-            self.roam_prs_freshness = "stale"
-        else:
-            self.roam_prs_freshness = "ok"
-            if prs != self.roam_prs:
-                self.roam_prs = prs
-                self.roam_changed()
-
     def roam_lists(self):
         """Read both lists off the loop. Keep the previous list if its store is temporarily unavailable."""
-        data, freshness = {}, {"flights": "ok", "roster": "ok", "prs": getattr(self, "roam_prs_freshness", "ok")}
+        data, freshness = {}, {"flights": "ok", "roster": "ok"}
         for name, read in (("work", lambda: session.read_work(strict=True)), ("mailbox", lambda: [
                 dict(item, item_id=item["id"], title=item["summary"])
                 for item in mailbox.items(("open", "snoozed"))])):
@@ -9852,10 +9833,8 @@ class Companion:
                 if wake:
                     wake.set()
         self._roam_bridge_last_seen = time.monotonic()
-        if (time.monotonic() - getattr(self, "roam_prs_at", -math.inf) >= 60.0
-                and getattr(self, "roam_prs_task", None) is None):
-            task = self.roam_prs_task = self.loop.create_task(self._refresh_roam_prs())
-            task.add_done_callback(lambda done: setattr(self, "roam_prs_task", None) if self.roam_prs_task is done else None)
+        pr_cache = self.phone.pr_cache
+        pr_cache.refresh()
         cursor, since = message.get("cursor", 0), message.get("turn_cursor", 0)
         timeout = min(20.0, max(0.0, float(message.get("timeout", 15))))
         self.roam_wake.clear()
@@ -9868,8 +9847,9 @@ class Companion:
         for turn in turns:
             if isinstance(turn.get("reply"), str):
                 turn["reply"] = speech.shown(turn["reply"])
+        data["freshness"]["prs"] = "stale" if pr_cache.fresh == "stale" else "ok"
         data.update(flights=self.flights_current, roster=[dict(row) for row in self.roster.rows.values()],
-                    prs=list(getattr(self, "roam_prs", ())),
+                    prs=pr_cache.roam(),
                     focused_target=self.roam_focused_target)
         if data != self.roam_snapshot:
             self.roam_snapshot = data
@@ -10135,7 +10115,7 @@ class Companion:
                     if launch:
                         family = self.roster.rows[("herdr", where or machine, agent)].get("agent")
                         self._spawn_launched(thread, {**row, "agent": family or "herdr"})
-                    if self.flights_surface() is not None:
+                    if self.paired_flights() or self.flights_surface() is not None:
                         with contextlib.suppress(OSError, RuntimeError):
                             self.show(None, send=[row])
                 self.flight_pulse(thread, "out")
@@ -12865,7 +12845,8 @@ class Companion:
         self.watcher.add(thread_id, machine, title, since=watch.ordinal(run_id), delivery=delivery, mark_work=False)
 
         _fid = globals().get("flight_id")
-        if callable(_fid) and callable(getattr(self, "flights_surface", None)) and self.flights_surface() is not None:
+        if callable(_fid) and (Companion.paired_flights(self) or
+                               (callable(getattr(self, "flights_surface", None)) and self.flights_surface() is not None)):
             fid = _fid(machine, thread_id)
             if fid:
                 waking = fid not in self._active_flights()
@@ -13045,7 +13026,8 @@ class Companion:
         self.watcher.add(tid, target, res_title, since=watch.ordinal(run_id), delivery="started", mark_work=False)
 
         _fid = globals().get("flight_id")
-        if callable(_fid) and callable(getattr(self, "flights_surface", None)) and self.flights_surface() is not None:
+        if callable(_fid) and (Companion.paired_flights(self) or
+                               (callable(getattr(self, "flights_surface", None)) and self.flights_surface() is not None)):
             fid = _fid(target, tid)
             if fid:
                 msel = audit.get("modelSelection") if isinstance(audit.get("modelSelection"), dict) else {}
@@ -16307,10 +16289,32 @@ class Companion:
 
     def _active_flights(self):
         """Flight ids currently live in the Orrery (working, asking, or freshly launched/woken)."""
-        live = {f.get("id") for f in (getattr(self, "flights_sent", None) or ())
+        live = {f.get("id") for f in self.flights_current
                 if f.get("state") in ("working", "asking")}
         live.update(getattr(self, "launched", None) or ())
         return live
+
+    def center_flights(self):
+        """Join the live flight list to the in-memory roster for the Command Center."""
+        fields = ("id", "agent", "model", "state", "since", "doing")
+        rows = []
+        for flight in self.flights_current:
+            fid, machine = flight["id"], flight["machine"]
+            if fid.startswith(watch.HERDR):
+                orchestrator, thread = "herdr", watch.herdr_target(fid)[1]
+            else:
+                orchestrator, thread = "t3", fid.partition("/")[2]
+            roster = self.roster.rows.get((orchestrator, machine, thread), {})
+            rows.append({**{key: flight.get(key) for key in fields}, "orchestrator": orchestrator, "machine": machine,
+                         "project": roster.get("project") or flight.get("project") or "",
+                         "title": flight.get("name") or roster.get("title") or "",
+                         "finished": flight.get("finished"), "children": [
+                             {**{key: child.get(key) for key in fields}, "title": child.get("name") or ""}
+                             for child in flight.get("children", ())]})
+        return rows
+
+    def paired_flights(self):
+        return bool(getattr(getattr(self, "phone", None), "paired_subscribers", ()))
 
     def _spawn_launched(self, flight, row):
         """Place a newly launched or newly woken planet into flights now, while the Big Bang gather can give it birth."""
@@ -16319,7 +16323,7 @@ class Companion:
                    if flight.startswith(watch.HERDR) else flight.split("/", 1)[0])
         self.launched = {**(getattr(self, "launched", None) or {}), flight: (time.monotonic(), {
             "id": flight, "name": planet_name, "agent": row.get("agent"), "model": row.get("model"),
-            "machine": machine, "state": "working", "since": int(time.time()), "finished": None,
+            "machine": machine, "project": row.get("project"), "state": "working", "since": int(time.time()), "finished": None,
             "doing": planet_name, "children": []})}
         if wake := getattr(self, "flights_wake", None):  # Its planet now, while the burst can still give it birth.
             wake.set()
@@ -16333,7 +16337,8 @@ class Companion:
         thread's title from what Rook holds: the launch's title, a build thread's name, the roster, or the watch list. Never a
         lookup on this path."""
         turn = self.replay_cancel_event or self.latest_turn
-        if self.flights_surface() is None or self.warming or (not self.replay_cancel_event and turn not in self.pending_turns):
+        if ((not self.paired_flights() and self.flights_surface() is None) or self.warming
+                or (not self.replay_cancel_event and turn not in self.pending_turns)):
             return
         if not self.fan or self.fan["turn"] != turn:
             self.fan = {"turn": turn, "rows": [], "new": False}
@@ -16365,7 +16370,7 @@ class Companion:
         if tool == "t3_thread_launch" and isinstance(args.get("modelSelection"), dict):  # Its planet's kind (fan_flight).
             row["agent"], row["model"] = args["modelSelection"].get("instanceId"), args["modelSelection"].get("model")
         elif waking:
-            prior = next((f for f in (getattr(self, "flights_sent", None) or ()) if f.get("id") == fid), None)
+            prior = next((f for f in self.flights_current if f.get("id") == fid), None)
             if prior:
                 row["agent"], row["model"] = prior.get("agent"), prior.get("model")
         if fid:
@@ -16418,10 +16423,15 @@ class Companion:
             pulses[flight] = now_m
             if len(pulses) > 64:
                 self._last_in_pulse = {k: v for k, v in pulses.items() if now_m - v < 60.0}
+        if not flight:
+            return
+        payload = {"flight_pulse": {"id": flight, "way": way}}
+        if self.paired_flights():
+            self.phone.presence_event(payload)
         overlay = self.flights_surface()
-        if flight and self.flights_view != "off" and overlay is not None:
+        if self.flights_view != "off" and overlay is not None:
             try:
-                self.flights_out(overlay, {"flight_pulse": {"id": flight, "way": way}})
+                self.flights_out(overlay, payload)
             except Exception:  # A pulse is only a picture, such as to an overlay that just closed: it never stops news.
                 pass
 
@@ -16458,8 +16468,9 @@ class Companion:
         """Poll remote T3 state separately so SSH never delays this machine's planets."""
         self.remote_flights_wake = asyncio.Event()
         while True:
-            if not self.roam_bridge_active() and (self.flights_view == "off" or self.flights_surface() is None):
-                self.remote_flights_wake.clear()
+            self.remote_flights_wake.clear()
+            if (not self.paired_flights() and not self.roam_bridge_active()
+                    and (self.flights_view == "off" or self.flights_surface() is None)):
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self.remote_flights_wake.wait(), FLIGHT_SECONDS)
                 continue
@@ -16476,19 +16487,20 @@ class Companion:
                 for _, f in (self.launched or {}).values()
             )
             wait_s = 3.0 if unnamed_remote else max(1.0, due - time.monotonic())
-            self.remote_flights_wake.clear()
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self.remote_flights_wake.wait(), wait_s)
 
     async def keep_flights(self):
-        """Read flights while the desktop or the bridge needs them. Only the desktop tracks what it drew."""
+        """Read flights while a desktop surface, paired phone, or bridge needs them."""
         self.roster.flights_wake = self.flights_wake = asyncio.Event()
         flights, names, problem = {}, (None, {}), None
         last_good_t3, pending_land = {}, {}
         while True:
+            self.flights_wake.clear()
             overlay = self.flights_surface()
-            if not self.roam_bridge_active() and (self.flights_view == "off" or overlay is None):
+            if not self.paired_flights() and not self.roam_bridge_active() and (self.flights_view == "off" or overlay is None):
                 flights = {}  # What ends while nothing shows never lands late as fresh news.
+                self.flights_current = []
                 pending_land.clear()
                 await self.flights_wake.wait()
             else:
@@ -16559,6 +16571,8 @@ class Companion:
                 if shown != self.flights_current:
                     self.flights_current = shown
                     self.roam_changed()
+                    if self.paired_flights():
+                        self.phone.presence_event({"flights": shown})
                 if (self.flights_view != "off" and overlay is not None and overlay.returncode is None
                         and shown != self.flights_sent):
                     self.flights_out(overlay, {"flights": shown})
@@ -16567,7 +16581,6 @@ class Companion:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self.flights_wake.wait(),
                                            min(FLIGHT_SECONDS, 0.25) if local_pending else FLIGHT_SECONDS)
-            self.flights_wake.clear()
 
     def fan_flight(self, key, flight):
         """A launch's flight id, once its result names the thread: its strand on the live fan can then give that
@@ -16576,7 +16589,7 @@ class Companion:
         if row and not row.get("flight"):
             row["flight"] = flight
             self._spawn_launched(flight, row)
-            if self.flights_surface() is not None:
+            if self.paired_flights() or self.flights_surface() is not None:
                 self.show(None, send=[{"id": key, "outcome": row["outcome"], "flight": flight}])
 
     def settle_fan(self, key, outcome):
@@ -16588,7 +16601,7 @@ class Companion:
             if (outcome == "landed" and row.get("launch") and (fid := row.get("flight"))
                     and fid not in self._active_flights()):
                 self._spawn_launched(fid, row)
-            if self.flights_surface() is not None:
+            if self.paired_flights() or self.flights_surface() is not None:
                 self.show(None, send=[{"id": key, "outcome": outcome}])
 
     async def reconcile_sends(self):

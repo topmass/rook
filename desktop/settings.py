@@ -3,6 +3,7 @@
 Shared by desktop/rook.py and desktop/relay.py so the daemon does not depend on CLI code for
 settings logic.
 """
+from contextlib import contextmanager
 import difflib
 import ipaddress
 import json
@@ -16,7 +17,6 @@ import unicodedata
 from urllib.parse import urlparse
 
 import desk
-import pack_player
 
 # The settings Rook may change itself, with the range each number must stay in. Everything else is a
 # change to Rook, and goes to the build thread. Pace works from about -0.5 to 0.5: negative is faster.
@@ -724,13 +724,40 @@ def atomic_write_text(path, text, mode=0o600):
         raise
 
 
+@contextmanager
+def _settings_lock():
+    target = CONFIG.resolve()
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = desk.open_file(target.with_name(f"{target.name}.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "r+b") as lock:
+        desk.lock_file(lock)
+        try:
+            yield
+        finally:
+            desk.unlock_file(lock)
+
+
+def update_settings(change, *, updated):
+    """Apply a settings edit to the latest values under the same lock as other writers."""
+    with _settings_lock():
+        existing, mode = _read_settings_raw()
+        saved, previous = change(valid(existing), valid(existing.get("previous")))
+        return _write_settings(saved, previous, existing, mode, updated=updated)
+
+
 def write_settings(settings, previous, *, updated=None, removed=(), updated_build_threads=None):
     """Replace the settings file atomically, keeping symlink, file mode, unknown keys, and any
     pre-existing invalid values for keys not being updated.
     Refuses to overwrite when the existing file cannot be read/parsed, when the target is not writable,
     or when any key being written carries an invalid value.
     Return a sorted list of pre-existing invalid key names that were left alone."""
-    existing, existing_mode = _read_settings_raw()
+    with _settings_lock():
+        existing, mode = _read_settings_raw()
+        return _write_settings(settings, previous, existing, mode, updated=updated, removed=removed,
+                               updated_build_threads=updated_build_threads)
+
+
+def _write_settings(settings, previous, existing, existing_mode, *, updated=None, removed=(), updated_build_threads=None):
     bad_out = invalid_keys({**settings, "previous": previous})
     if bad_out:
         raise ValueError(f"Invalid value for {', '.join(bad_out)}.")
@@ -741,6 +768,10 @@ def write_settings(settings, previous, *, updated=None, removed=(), updated_buil
         updated_set = {k for k, v in settings.items() if k not in prev_valid or prev_valid[k] != v}
     else:
         updated_set = set(updated)
+        changed = updated_set | removed_set
+        settings = {**{k: v for k, v in valid(existing).items() if k not in changed},
+                    **{k: v for k, v in settings.items() if k in updated_set}}
+        previous = {**valid(existing.get("previous")), **{k: v for k, v in previous.items() if k in changed}}
     mode = existing_mode if existing_mode is not None else 0o600
     unknown = {k: v for k, v in existing.items() if k not in KNOWN_SETTINGS_KEYS}
     payload = {**unknown, **settings}
@@ -881,12 +912,17 @@ def theme_packs():
             except (OSError, ValueError):
                 continue
             if isinstance(data, dict) and data.get("kind", "points") == "points":
+                choices = data.get("choices")
+                valid_choices = isinstance(choices, dict) and all(
+                    isinstance(names, list) and len(names) > 1
+                    and all(isinstance(name, str) and name and name not in ("default", *ICON_MODES) for name in names)
+                    and len(set(names)) == len(names) for names in choices.values())
                 seen[entry.name] = {
                     "name": entry.name,
                     "title": str(data.get("title") or entry.name),
                     "description": str(data.get("description") or f"{data.get('kind', 'points')} theme pack"),
                     "kind": str(data.get("kind") or "points"),
-                    "choices": data["choices"] if pack_player.valid_choices(data.get("choices")) else {},
+                    "choices": choices if valid_choices else {},
                 }
     return [seen[k] for k in sorted(seen)]
 
@@ -918,12 +954,86 @@ def icons_in_force(saved):
     return merged, ("settings file" if merged else "default")
 
 
-def theme_pack_in_force(saved):
+def theme_pack_in_force(saved, packs=None):
     """Return (pack name, source): the saved theme pack while installed, else DEFAULT_THEME_PACK."""
-    names = [pack["name"] for pack in theme_packs()]
+    names = [pack["name"] for pack in (theme_packs() if packs is None else packs)]
     if saved.get("theme") in names:
         return saved["theme"], "settings file"
     return (DEFAULT_THEME_PACK if DEFAULT_THEME_PACK in names else (names[0] if names else DEFAULT_THEME_PACK)), "default"
+
+
+def save_theme(theme, packs=None):
+    def change(saved, previous):
+        old = theme_pack_in_force(saved, packs)[0]
+        if old != theme:
+            previous["theme"] = old
+        return {**saved, "theme": theme}, previous
+
+    return update_settings(change, updated={"theme"})
+
+
+def save_planet_colors(enabled):
+    mode = "on" if enabled else "off"
+
+    def change(saved, previous):
+        old = planet_colors_in_force(saved)[0]
+        if old != mode:
+            previous["planet_colors"] = old
+        return {**saved, "planet_colors": mode}, previous
+
+    return update_settings(change, updated={"planet_colors"})
+
+
+def restore_setting(key, value, old_text, old_mode):
+    """Undo a refused change if the file still holds that value, preserving other edits."""
+    with _settings_lock():
+        current, mode = _read_settings_raw()
+        if current.get(key) != value:
+            return
+        old = json.loads(old_text) if old_text is not None else {}
+        if key in old:
+            current[key] = old[key]
+        else:
+            current.pop(key, None)
+        if isinstance(current.get("previous"), dict):
+            prior = old.get("previous")
+            if isinstance(prior, dict) and key in prior:
+                current["previous"][key] = prior[key]
+            else:
+                current["previous"].pop(key, None)
+            if not current["previous"] and "previous" not in old:
+                current.pop("previous")
+        if current == old and old_text is None:
+            CONFIG.unlink(missing_ok=True)
+        else:
+            atomic_write_text(CONFIG, old_text if current == old else json.dumps(current, indent=2) + "\n",
+                              mode=old_mode if current == old else mode)
+
+
+def save_icon(theme, category, choice, *, remember_shortcut=False):
+    """Save one choice and remove its legacy shortcut. Default restores the theme's own icon."""
+    shortcut = next((key for key, pair in ICON_SHORTCUTS.items() if pair == (theme, category)), None)
+
+    def change(saved, previous):
+        icons = {name: dict(picks) for name, picks in (saved.get("icons") or {}).items()}
+        current = icons_in_force(saved)[0].get(theme, {}).get(category, "default")
+        if current == choice and shortcut not in saved and not remember_shortcut:
+            return saved, previous
+        previous["icons"] = saved.get("icons") or {}
+        if shortcut and (remember_shortcut or shortcut in saved):
+            reader = neo_speaking_in_force if shortcut == "neo_speaking" else koi_speaking_in_force
+            previous[shortcut] = reader(saved)[0]
+        if choice == "default":
+            icons.get(theme, {}).pop(category, None)
+        else:
+            icons.setdefault(theme, {})[category] = choice
+        saved.pop(shortcut, None)
+        saved.pop("icons", None)
+        if icons := {name: picks for name, picks in icons.items() if picks}:
+            saved["icons"] = icons
+        return saved, previous
+
+    return update_settings(change, updated={"icons", shortcut} - {None})
 
 
 def stage_in_force(saved):

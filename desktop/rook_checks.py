@@ -74,7 +74,7 @@ def check_steps():
     assert [bash_activity(c, True) for c in ("sleep 9", "timeout 15 ssh oak", "")] == ["background", "remote", "background"]
     # A file tool names a skill or a memory note by its path, and itself for any other file.
     for path, read, write in (
-            ("/home/x/.claude/skills/tea/SKILL.md", "Skill", "Skill"), ("/x/skills/tea/notes.md", "Skill", "Skill"),
+            ("/srv/x/.claude/skills/tea/SKILL.md", "Skill", "Skill"), ("/x/skills/tea/notes.md", "Skill", "Skill"),
             ("C:\\x\\skills\\tea\\a.md", "Skill", "Skill"), ("SKILL.md", "Skill", "Skill"),
             ("/x/.agent-memory/tea.md", "recall", "note"), ("/x/memory/tea.md", "recall", "note"),
             ("/x/MEMORY.md", "recall", "note"), ("/x/desktop/memory.py", None, None), ("/x/skills.md", None, None),
@@ -4337,7 +4337,7 @@ def check_agent():
                         ("claude", "claude", None, True, True), ("codex", "codex", "host-b", False, False),
                         ("agy", "antigravity", "host-b", False, True), ("pi", "pi", None, False, False)):
                     fid = watch.herdr_thread(where, kind)
-                    c.flights_sent = [{"id": fid, "state": "working" if active else "landed"}]
+                    c.flights_current = [{"id": fid, "state": "working" if active else "landed"}]
                     place = {"key": f"k-{kind}", "kind": kind, "outcome": "sent", "pane": f"p-{kind}", "start": start}
                     request = json.dumps({"thread": fid, "place": place})
                     assert (await c.request("watch", request))["ok"] and (await c.request("watch", request))["ok"]
@@ -4550,7 +4550,7 @@ def check_agent():
                     # planet stub + remote wake), while steering a working thread keeps launch=False (comet path).
                     c.warming, c.latest_turn, c.pending_turns = False, 2, {2}
                     c.remote_flights_wake = asyncio.Event()
-                    c.flights_sent = [
+                    c.flights_current = [
                         {"id": f"{local_m}/t-live", "name": "Live work", "agent": "claudeAgent",
                          "model": "claude-opus-5-5", "machine": local_m, "state": "working", "children": []},
                         {"id": "host-b/t-idle", "name": "Idle remote", "agent": "codex",
@@ -8895,7 +8895,7 @@ def check_speech():
         assert clean_thought('{"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}') == ""
         assert clean_thought("Running `rg -n foo desktop/rook.py` to inspect `self.stream_text` and `mcp__t3__t3_thread_send`.") == ""
         cleaned_mix = clean_thought(
-            "**Checking the configuration**\n\nI am checking `/home/sam/.config/rook/settings.json` and `scripts/capped` for resource caps."
+            "**Checking the configuration**\n\nI am checking `/srv/sam/.config/rook/settings.json` and `scripts/capped` for resource caps."
         )
         assert cleaned_mix == "Checking the configuration. I am checking for resource caps.", cleaned_mix
         cleaned_slashes = clean_thought(
@@ -12909,7 +12909,7 @@ async def _item_walk(c, call, answered, t3_shows, t3_down, flush, depth):
 
         async def thread_start(model):  # A new thread names a project, and starting it closes nothing.
             owner_turn()
-            await _walk_agent(c, call("Bash", {"command": "t3 thread start /home/alice/dashboards - --json --title "
+            await _walk_agent(c, call("Bash", {"command": "t3 thread start /srv/alice/dashboards - --json --title "
                                                           f"\"Walk start\" <<'BRIEF'\n{ANSWER}\nCloses: "
                                                           f"{model['asks']['1']['id']}\nBRIEF"}, "start-1"))
             await settle_all()
@@ -16624,14 +16624,15 @@ def check_phone():
             assert time.monotonic() < deadline, why or "Timed out."
             await asyncio.sleep(0.02)
 
-    async def http(c, method, path, body=None, cookie=None, read=True):
+    async def http(c, method, path, body=None, cookie=None, read=True, origin=None):
         """One request on its own connection, as the app sends it. read=False drops the answer unread."""
         port = c.phone.server.port
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         data = b"" if body is None else json.dumps(body).encode()
         head = [f"{method} {path} HTTP/1.1", f"Host: 127.0.0.1:{port}"]
         if body is not None:
-            head += ["Content-Type: application/json", f"Content-Length: {len(data)}", f"Origin: http://127.0.0.1:{port}"]
+            head += ["Content-Type: application/json", f"Content-Length: {len(data)}",
+                     f"Origin: {origin or f'http://127.0.0.1:{port}'}"]
         if cookie:
             head.append(f"Cookie: rook_device={cookie}")
         writer.write(("\r\n".join(head) + "\r\n\r\n").encode() + data)
@@ -16712,6 +16713,134 @@ def check_phone():
         relay.CONFIG.parent.mkdir(parents=True, exist_ok=True)
         relay.CONFIG.write_text(json.dumps(values))
 
+    async def check_center(c, cookie):
+        from unittest.mock import patch
+        from threading import Event
+
+        work_path = work.worklist()
+        brief = "Check the phone build.\nKeep this second line."
+        with work.changing(work_path) as data:
+            entry = work.add(data, {"state": "waiting", "project": "rook", "wish": "Check the build", "brief": brief,
+                                    "pr": "test/demo#1 test/demo#2"}, "rook", time.time())
+        item = mailbox.add("wish", "Check the build", detail=brief, work_id=entry["id"])
+        action = {"id": "center-action", "item": item["id"], "action": "keep"}
+        path = "/center/mailbox/action"
+        assert (await http(c, "POST", path, action, cookie, origin="https://other.example"))[0] == 403
+        for bad in ({}, {"revision": None}, {"revision": True}, {"revision": 1.0}, {"revision": 0}):
+            assert (await http(c, "POST", path, {**action, **bad}, cookie))[0] == 400
+        listed = (await http(c, "GET", "/center/mailbox?states=open,snoozed", cookie=cookie))[1]
+        assert listed["counts"]["wish"] == 1 and listed["items"][0]["detail"] == brief, listed
+        action["revision"] = listed["items"][0]["revision"]
+        receipts = await asyncio.gather(*(http(c, "POST", path, action, cookie) for _ in range(2)))
+        assert sorted(status for status, _, _ in receipts) == [200, 409], receipts
+        assert next(data for status, data, _ in receipts if status == 409)["error"] == "stale", receipts
+        kept = next(data["item"] for status, data, _ in receipts if status == 200)
+        assert kept["kept"] and kept["revision"] == action["revision"] + 1
+        assert (await http(c, "POST", path, dict(action, action="done"), cookie))[0] == 409
+        assert (await http(c, "POST", path, dict(action, revision=10**30), cookie))[0] == 409
+        assert (await http(c, "POST", path, dict(action, item="missing"), cookie))[0] == 404
+        assert (await http(c, "POST", path, dict(action, action="done", revision=kept["revision"]), cookie))[0] == 200
+        assert work.find(work.load(), entry["id"])["closed"]
+        listed = (await http(c, "GET", "/center/work?scope=recent&project=rook&q=second+line", cookie=cookie))[1]
+        assert listed["entries"][0]["has_brief"] and "brief" not in listed["entries"][0], listed
+        exact = (await http(c, "GET", f"/center/work?id={entry['id']}&scope=open&state=running", cookie=cookie))[1]
+        assert exact["entries"][0]["brief"] == brief, exact
+
+        started, release = Event(), Event()
+
+        def fake_prs(*_):
+            started.set()
+            assert release.wait(5), "The response waited for GitHub."
+            common = dict(repo="test/demo", title="Test PR", url="https://github.com/test/demo/pull/1",
+                          state="ready", draft=False, ci="passing", mergeable="MERGEABLE")
+            return [dict(common, number=1, waiting_on_upstream=False, can_merge=True),
+                    dict(common, number=2, waiting_on_upstream=True, can_merge=False)], None
+
+        flight_path = "/center/flights"
+        c.read_flights = lambda names: (
+            [dict(thread="build", title="Phone build", provider="codex", model="test", questions=0, approvals=0,
+                  started="", children=[])], None, names, "desk")
+        c.roster.rows[("t3", "desk", "build")] = {"project": "rook"}
+        flights = asyncio.create_task(c.keep_flights())
+        stream = None
+        try:
+            with patch.object(mailbox.agent_inbox, "_fetch_prs", fake_prs):
+                began = time.perf_counter()
+                status, prs, _ = await http(c, "GET", "/center/prs", cookie=cookie)
+                elapsed = time.perf_counter() - began
+                assert status == 200 and prs["fresh"] == "loading" and elapsed < 0.1, (prs, elapsed)
+                print(f"Command Center PR cold response: {elapsed * 1000:.1f} ms.")
+                assert await asyncio.to_thread(started.wait, 1)
+                assert (await http(c, "GET", flight_path, cookie=cookie))[1]["flights"] == []
+                stream = await attach(c, cookie, c.journal.high)
+                release.set()
+                await read_events(stream, lambda got: any(kind == "presence" and d["overlay"].get("flights") for _, kind, d in got)
+                                  and any(kind == "center" and d["section"] == "prs" for _, kind, d in got))
+            rows = (await http(c, "GET", flight_path, cookie=cookie))[1]["flights"]
+            assert len(rows) == 1 and rows[0]["title"] == "Phone build" and rows[0]["project"] == "rook", rows
+            assert c.flights_sent is None and c._active_flights() == {"desk/build"}
+            c.flight_pulse("desk/build", "in")
+            await read_events(stream, lambda got: any(kind == "presence" and
+                              d["overlay"].get("flight_pulse") == {"id": "desk/build", "way": "in"} for _, kind, d in got))
+            turn = c.latest_turn
+            c.pending_turns.add(turn)
+            try:
+                c.fan_send("center-launch", "t3_thread_launch", {"title": "Additional check"})
+                c.flush_fan()
+                c.fan_flight("center-launch", "desk/new")
+                c.settle_fan("center-launch", "landed")
+                await read_events(stream, lambda got: any(kind == "presence" and any(
+                    row.get("flight") == "desk/new" for row in data["overlay"].get("send", ())) for _, kind, data in got)
+                    and any(kind == "presence" and any(row.get("id") == "center-launch" and row.get("outcome") == "landed"
+                            for row in data["overlay"].get("send", ())) for _, kind, data in got))
+            finally:
+                c.pending_turns.remove(turn)
+                c.launched, c.fan = None, None
+            filtered = (await http(c, "GET", "/center/prs", cookie=cookie))[1]
+            all_prs = (await http(c, "GET", "/center/prs?upstream=1", cookie=cookie))[1]
+            assert filtered["hidden_upstream"] == all_prs["hidden_upstream"] == 1
+            assert len(filtered["prs"]) == 1 and len(all_prs["prs"]) == 2
+            assert set(c.phone.pr_cache.roam()[0]) == {
+                "repo", "number", "title", "url", "branch", "state", "draft", "ci", "review_decision", "has_conflict",
+                "created_at", "updated_at", "age", "thread", "thread_id", "project", "machine", "orchestrator", "work_id",
+            }
+            cache = c.phone.pr_cache
+            cache.last_attempt_at -= 60
+            with patch.object(mailbox.agent_inbox, "_fetch_prs", return_value=([], "offline")):
+                cache.refresh()
+                await cache.task
+            assert cache.fresh == "stale" and len(cache.rows) == 2 and cache.last_success_at < cache.last_attempt_at
+
+            desk_icon = asyncio.to_thread(subprocess.run, [_desk.python_exe(), str(ROOT / "desktop/relay.py"),
+                                                          "icon", "neo", "speaking", "halos"],
+                                          capture_output=True, text=True, timeout=5)
+            theme = dict(id="center-theme", kind="presence", theme="koi-pond")
+            icon = dict(id="center-icon", kind="presence", icon=dict(theme="koi-pond", category="speaking", choice="rotate"))
+            cli, changed, picked = await asyncio.gather(desk_icon, http(c, "POST", "/command", theme, cookie),
+                                                      http(c, "POST", "/command", icon, cookie))
+            assert cli.returncode == 0 and changed[0] == picked[0] == 200, (cli.stderr, changed, picked)
+            assert (await c.request("overlay", ""))["ok"]
+            await read_events(stream, lambda got: any(kind == "presence" and
+                              d["overlay"].get("icons", {}).get("neo", {}).get("speaking") == "halos" for _, kind, d in got))
+            settings_now = (await http(c, "GET", "/snapshot", cookie=cookie))[1]["presence"]
+            assert settings_now["theme"] == "koi-pond" and settings_now["icons"]["koi-pond"]["speaking"] == "rotate"
+            relay.settings.save_theme("devs")
+            await c.request("overlay", "")
+            duplicate = await http(c, "POST", "/command", theme, cookie)
+            assert duplicate[0] == 200 and duplicate[1]["presence"]["theme"] == "devs", duplicate
+        finally:
+            release.set()
+            if stream:
+                stream.writer.close()
+                await stream.writer.wait_closed()
+                await until(lambda: not c.phone.paired_subscribers)
+            flights.cancel()
+            await asyncio.gather(flights, return_exceptions=True)
+            del c.read_flights
+            c.flights_current = []
+            del c.roster.rows[("t3", "desk", "build")]
+            work_path.unlink(missing_ok=True)
+
     async def run():
         from unittest.mock import patch
 
@@ -16759,6 +16888,8 @@ def check_phone():
             assert st_w == 200 and work_bad == [], (st_w, work_bad)
         finally:
             bad_work.unlink(missing_ok=True)
+
+        await check_center(c, cookie)
 
         # A typed request from the phone: queued in the record, then answered there. Its answer is not spoken at the
         # desk, and it is no presence at the desk.
@@ -17272,8 +17403,8 @@ def check_phone():
         command = "pytest tests/test_halo.py -k steady --maxfail=1 " + "--verbose " * 12 + "TAIL-BEYOND-80"
         agent.play("Let me check the halo first.",
                    ("Bash", {"command": command, "description": "Run the halo tests"}),
-                   ("Read", {"file_path": "/home/x/private/notes/hosts.md"}),
-                   ("Edit", {"file_path": "/home/x/private/notes/plan.md", "old_string": "OLD-SECRET",
+                   ("Read", {"file_path": "/srv/x/private/notes/hosts.md"}),
+                   ("Edit", {"file_path": "/srv/x/private/notes/plan.md", "old_string": "OLD-SECRET",
                              "new_string": "NEW-SECRET"}),
                    ("Grep", {"pattern": "HIDDEN-PATTERN"}),
                    ("WebSearch", {"query": "SECRET-QUERY"}),
@@ -17314,8 +17445,10 @@ def check_phone():
         assert all(seq is None and d["turn"] == live_turn for seq, kind, d in got if kind == "draft")
         shown = json.dumps(got)
         for secret in ("TAIL-BEYOND-80", "OLD-SECRET", "NEW-SECRET", "HIDDEN-PATTERN", "SECRET-QUERY", "BRIEF-SECRET",
-                       "SCENE-SECRET", "/home/x/private", "thread-halo", relay.BUILD_THREAD):
+                       "SCENE-SECRET", "/srv/x/private"):
             assert secret not in shown, secret
+        activity_and_drafts = json.dumps([row for row in got if row[1] in ("activity", "draft")])
+        assert "thread-halo" not in activity_and_drafts and relay.BUILD_THREAD not in activity_and_drafts
         flush(c)
         assert not c.journal.read("SELECT * FROM events WHERE kind IN ('activity', 'draft')")
         assert not [row for row in logged if "Sending a message to a thread." in json.dumps(row, default=str)
@@ -18216,7 +18349,7 @@ def check_phone():
                 began = time.perf_counter()
                 await c.submit(f"Measure {n}.", source="typed")
                 agent.play("Let me look at it.", ("Bash", {"command": "ls -la ~/Code/rook"}),
-                           ("Read", {"file_path": "/home/x/notes.md"}), ("Grep", {"pattern": "halo"}),
+                           ("Read", {"file_path": "/srv/x/notes.md"}), ("Grep", {"pattern": "halo"}),
                            ("mcp__t3__t3_thread_send", {"threadId": relay.BUILD_THREAD, "message": "brief"}),
                            *("Here is a part of the answer. " * 4 for _ in range(10)))
                 agent.answer()

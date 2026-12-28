@@ -27,9 +27,12 @@ it, and answers ok. The stand-in only stores it.
 """
 
 import argparse
+from collections import Counter
 import hashlib
 import http.server
 import json
+import math
+import re
 import secrets
 import threading
 import time
@@ -37,16 +40,32 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
-FILES = {"/": "index.html", "/app.css": "app.css", "/app.js": "app.js", "/presence.js": "presence.js",
+FILES = {"/": "index.html", "/tokens.css": "tokens.css", "/app.css": "app.css",
+         "/native-bridge.js": "native-bridge.js", "/motion.js": "motion.js",
+         "/app.js": "app.js", "/presence.js": "presence.js", "/pwa.js": "pwa.js",
          "/forms.json": "forms.json", "/icon.svg": "icon.svg", "/manifest.webmanifest": "manifest.webmanifest"}
+for asset in ("fonts/hanken-grotesk-latin-wght-normal.woff2", "fonts/literata-latin-opsz-normal.woff2",
+              "fonts/HANKEN-GROTESK-LICENSE.txt", "fonts/LITERATA-LICENSE.txt", "assets/theme-devs.png",
+              "assets/theme-koi-pond.png", "assets/theme-neo.png"):
+    FILES[f"/{asset}"] = asset
+for asset in ("flights.js", "command.js", "theme.js", "orrery.js", "dust-themes.js", "dust-worker.js",
+              "dust-themes.wasm", "dust-themes.json"):
+    if (HERE / asset).is_file():
+        FILES[f"/{asset}"] = asset
 # The stage's own files, served from the repo's stage folder as the real server serves them.
 FILES.update({"/stage/stage.js": "../stage/stage.js", "/stage/stage.css": "../stage/stage.css",
               "/stage/art/rook-dust.js": "../stage/art/rook-dust.js"})
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
          ".js": "text/javascript; charset=utf-8", ".webmanifest": "application/manifest+json",
-         ".json": "application/json", ".png": "image/png", ".webp": "image/webp"}
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
-       "media-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+         ".json": "application/json", ".wasm": "application/wasm", ".png": "image/png", ".webp": "image/webp",
+         ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8"}
+CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; "
+       "connect-src 'self'; media-src 'self' data: blob:; worker-src 'self'; manifest-src 'self'; "
+       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+CENTER_METHODS = {"/center/flights": "GET", "/center/mailbox": "GET", "/center/mailbox/action": "POST",
+                  "/center/prs": "GET", "/center/work": "GET"}
+THEMES_DIR = HERE.parent / "themes"
+THEMES = ("devs", "koi-pond", "neo")
 AUDIO_TYPES = ("audio/webm", "audio/ogg", "audio/mp4")
 AUDIO_MAX = 4 * 1024 * 1024
 PROTOCOL = 4
@@ -99,8 +118,8 @@ WORK = [
      "state": "done", "news": "The fix is merged and the staging total matches.", "try": "Open estimate 4113 on staging."},
     {"id": 11, "project": "rook", "wish": "Make restarts wait for a quiet moment.", "state": "live",
      "news": "It is live since 9:40 AM.", "try": "relay.py restart"},
-    {"id": 15, "project": "gw2-tp", "wish": "Find three crafting margins above 15 percent after fees.",
-     "state": "running", "news": "It is reading the order books.", "try": None},
+    {"id": 15, "project": "trailhead", "wish": "Compare ways to cache maps for offline use.",
+     "state": "running", "news": "The agent is measuring how much space the maps take.", "try": None},
 ]
 
 
@@ -157,6 +176,57 @@ class Fake:
         self.drop_next_image = False
         self.lose_next_images = False  # The next request that names images finds none held, as after a restart.
         self.surfaces = {}  # token hash -> {port, token, abilities, peer}
+        self.flight_rows = []
+        self.mail = {}
+        self.prs = []
+        self.center_entries = []
+        if scene == "full":
+            started = int(now)
+            self.flight_rows = [
+                dict(id="desk/build", orchestrator="t3", machine="desk", project="rook", title="Phone build",
+                     doing="Waiting for permission to publish the preview", agent="claude", model="Opus",
+                     state="asking", since=started - 42 * 60, finished=None, children=[
+                         dict(id="phone-layout", title="Phone layout", doing="Checking the small-screen layout",
+                              agent="claude", model="Sonnet", state="working", since=started - 6 * 60),
+                         dict(id="theme-previews", title="Theme previews", doing="Rendering the theme cards",
+                              agent="codex", model="GPT-6", state="working", since=started - 4 * 60),
+                     ]),
+                dict(id="desk/installer", orchestrator="t3", machine="desk", project="rook", title="Installer retry",
+                     doing="Running the offline install check", agent="codex", model="GPT-6", state="working",
+                     since=started - 18 * 60, finished=None, children=[]),
+                dict(id="server/tiles", orchestrator="t3", machine="server", project="trailhead", title="Map tiles",
+                     doing="Comparing three ways to cache tiles", agent="antigravity", model="Gemini", state="working",
+                     since=started - 66 * 60, finished=None, children=[
+                         dict(id="tile-storage", title="Tile storage", doing="Measuring the size of downloaded maps",
+                              agent="antigravity", model="Gemini", state="working", since=started - 7 * 60),
+                     ]),
+                dict(id="desk/notes", orchestrator="t3", machine="desk", project="trailhead", title="Notes export",
+                     doing="Checking the Markdown export", agent="pi", model="Qwen3", state="working",
+                     since=started - 9 * 60, finished=None, children=[]),
+            ]
+            self.mail = {"mb-check": dict(id="mb-check", kind="needs", state="open", summary="Publish the phone preview?",
+                         detail="The build passed its checks and needs permission to publish the preview.",
+                         machine="desk", project="rook", thread="build",
+                         pr=None, work_id=14, created=now - 30, updated=now, snoozed_until=None, kept=False,
+                         revision=1, permission=True)}
+            pr = dict(repo="owner/demo", number=48, title="Phone build", url="https://github.com/owner/demo/pull/48",
+                      branch="feat/phone", state="ready", draft=False, ci="passing", review_decision="APPROVED",
+                      mergeable="MERGEABLE", has_conflict=False, can_merge=True, waiting_on_upstream=False,
+                      created_at="", updated_at="", age="2h", thread="Phone build", thread_id="build",
+                      project="rook", machine="desk", orchestrator="t3", work_id=14)
+            self.prs = [pr, dict(pr, number=52, title="Upstream review", url="https://github.com/owner/demo/pull/52",
+                                 can_merge=False, waiting_on_upstream=True)]
+            self.center_entries = [dict(row, machine="desk", title=row["wish"], changed=now, closed=None,
+                                        brief=row["wish"] + "\n\nCheck the result before marking the work done.") for row in WORK]
+        catalog = []
+        for theme in THEMES:
+            manifest = json.loads((THEMES_DIR / theme / "manifest.json").read_text())
+            catalog.append(dict(name=theme, title=manifest.get("title", theme), description=manifest.get("description", ""),
+                                web=True, choices=manifest.get("choices", {})))
+        self.presence = dict(theme="devs", themes=catalog, icons={}, flights_view="hover", flight_titles="always",
+                             planet_colors=True, flights=[dict(row, name=row["title"], children=[
+                                 dict(child, name=child["title"]) for child in row["children"]
+                             ]) for row in self.flight_rows])
 
     def emit(self, kind, data, seq=None, live=False):
         """Log an event. A live one has no id, as Rook's state has none: it is never stored or replayed."""
@@ -176,7 +246,132 @@ class Fake:
             activity = [step for steps in self.activity.values() for step in steps[-8:]]
             return {"cursor": self.seq, "protocol": self.protocol, "state": self.state, "requests": requests,
                     "card": self.card, "notices": [], "activity": activity,
-                    "work": WORK, "mailbox": {"open": 0, "items": []}, "dark": False, "focus": None, "restart": None}
+                    "work": WORK, "mailbox": {"open": 0, "items": []}, "dark": False, "focus": None, "restart": None,
+                    "presence": self.presence, "machine": "Studio"}
+
+    def center(self, section, params):
+        with self.lock:
+            if section == "flights":
+                return 200, {"flights": self.flight_rows}
+            if section == "prs":
+                upstream = params.get("upstream") == "1"
+                prs = [row for row in self.prs if upstream or not row["waiting_on_upstream"]]
+                return 200, {"prs": prs, "age_s": 0,
+                             "hidden_upstream": sum(row["waiting_on_upstream"] for row in self.prs)}
+            if section == "mailbox":
+                states = (params.get("states") or "open,snoozed").split(",")
+                if any(state not in ("open", "snoozed", "answered", "dismissed", "done") for state in states):
+                    return 400, {"ok": False, "error": "Unknown mailbox state."}
+                now = time.time()
+                for row in self.mail.values():
+                    if row["state"] == "snoozed" and row["snoozed_until"] is not None and row["snoozed_until"] <= now:
+                        row.update(state="open", snoozed_until=None, revision=row["revision"] + 1, updated=now)
+                        self.emit("lists", {"list": "mailbox"})
+                items = [dict(row) for row in self.mail.values() if row["state"] in states]
+                mark = f"{len(items)}:{max((row['updated'] for row in items), default=0.0)}"
+                return 200, {"items": items, "mark": mark, "counts": dict(Counter(row["kind"] for row in items))}
+
+            if "id" in params:
+                row = next((row for row in self.center_entries if str(row["id"]) == params["id"]), None)
+                if row is None:
+                    return 404, {"ok": False, "error": "There is nothing at that address."}
+                return 200, {"projects": [], "machines": [], "entries": [dict(row, has_brief=bool(row["brief"]))]}
+            scope = params.get("scope") or "open"
+            if scope not in ("open", "recent", "all"):
+                return 400, {"ok": False, "error": "Work scope must be open, recent, or all."}
+            entries = [row for row in self.center_entries if scope == "all" or
+                       (scope == "recent" and time.time() - row["changed"] <= 7 * 86400) or
+                       (scope == "open" and not row["closed"] and row["state"] != "dropped")]
+            facets = {f"{key}s": sorted({row[key] for row in entries}) for key in ("project", "machine")}
+            result = []
+            for row in sorted(entries, key=lambda entry: (-entry["changed"], entry["id"])):
+                if any(params.get(key) and row[key] != params[key] for key in ("state", "project", "machine")):
+                    continue
+                query = params.get("q", "").strip().casefold()
+                if query and not any(query in str(row.get(key) or "").casefold()
+                                     for key in ("id", "title", "wish", "news", "brief", "project", "machine")):
+                    continue
+                result.append({**{key: value for key, value in row.items() if key != "brief"}, "has_brief": bool(row["brief"])})
+            return 200, {**facets, "entries": result}
+
+    def center_action(self, body):
+        item, action, until = body.get("item"), body.get("action"), body.get("until")
+        if not isinstance(item, str) or not item.strip():
+            return 400, {"ok": False, "error": "A mailbox action must name an item."}
+        if action not in ("done", "dismiss", "snooze", "keep"):
+            return 400, {"ok": False, "error": "Unknown mailbox action."}
+        if action == "snooze" and until is not None and (type(until) not in (int, float) or not -math.inf < until < math.inf):
+            return 400, {"ok": False, "error": "A snooze needs a Unix timestamp or null."}
+        with self.lock:
+            row = self.mail.get(item.strip())
+            if row is None:
+                return 404, {"ok": False, "error": "No mailbox item matches that id."}
+            states = ("open",) if action == "keep" else ("open", "snoozed")
+            if row["revision"] != body["revision"] or row["state"] not in states:
+                return 409, {"ok": False, "error": "stale"}
+            now = time.time()
+            if action == "keep":
+                row["kept"] = True
+            else:
+                row["state"] = {"done": "done", "dismiss": "dismissed", "snooze": "snoozed"}[action]
+                row["snoozed_until"] = until if action == "snooze" else None
+            row.update(updated=now, revision=row["revision"] + 1)
+            self.emit("lists", {"list": "mailbox"})
+            if action == "done" and row["work_id"]:
+                for entry in self.center_entries:
+                    if entry["id"] == row["work_id"] and entry["state"] == "waiting" and not entry["closed"]:
+                        entry.update(state="done", closed=now, changed=now)
+                        self.emit("lists", {"list": "work"})
+            return 200, {"ok": True, "item": dict(row)}
+
+    def presence_command(self, token, body):
+        fields = [key for key in ("theme", "icon", "planet_colors") if key in body]
+        if len(fields) != 1:
+            return 400, {"ok": False, "error": "Choose a theme, an icon, or planet_colors."}
+        field = fields[0]
+        theme = category = choice = planet_colors = None
+        if field == "planet_colors":
+            if not isinstance(body["planet_colors"], bool):
+                return 400, {"ok": False, "error": "planet_colors must be true or false."}
+            planet_colors = body["planet_colors"]
+        else:
+            if field == "icon":
+                icon = body["icon"]
+                if not isinstance(icon, dict):
+                    return 400, {"ok": False, "error": "Choose a theme, an icon, or planet_colors."}
+                theme, category, choice = (icon.get(key) for key in ("theme", "category", "choice"))
+            else:
+                theme = body["theme"]
+            pack = next((p for p in self.presence["themes"] if p["name"] == theme), None)
+            if pack is None:
+                return 400, {"ok": False, "error": "Choose an installed theme."}
+            if field == "icon":
+                variants = pack["choices"].get(category) if isinstance(category, str) else None
+                if not variants or choice not in ("default", "rotate", "random", *variants):
+                    return 400, {"ok": False, "error": "Choose an icon from the theme's choices."}
+        key = (hashlib.sha256(token.encode()).hexdigest(), body["id"])
+        fingerprint = json.dumps(["presence", field, theme, category, choice, planet_colors])
+        with self.lock:
+            if stored := self.commands.get(key):
+                if stored[0] != fingerprint:
+                    return 409, {"ok": False, "error": "That command id was already used for another request."}
+            else:
+                if field == "planet_colors":
+                    self.presence = dict(self.presence, planet_colors=planet_colors)
+                elif field == "theme":
+                    self.presence = dict(self.presence, theme=theme)
+                else:
+                    icons = {name: dict(picks) for name, picks in self.presence["icons"].items()}
+                    picks = icons.setdefault(theme, {})
+                    if choice == "default":
+                        picks.pop(category, None)
+                    else:
+                        picks[category] = choice
+                    self.presence = dict(self.presence, icons={name: picks for name, picks in icons.items() if picks})
+                self.commands[key] = (fingerprint, {"ok": True})
+                overlay = {key: value for key, value in self.presence.items() if key != "flights"}
+                self.emit("presence", {"live": True, "overlay": dict(overlay, pack=overlay["theme"])}, live=True)
+            return 200, {"ok": True, "presence": self.presence}
 
     def set_state(self, state):
         self.state = state
@@ -272,11 +467,14 @@ class Fake:
             self.lock.wait_for(lambda: turn in self.stopped, timeout=gap)
         if turn in self.stopped:
             return self.end(turn, "interrupted", None)
+        if aloud:
+            for index, words in enumerate(SPOKEN):
+                self.speech[f"{turn}-{index}"] = tone(self.tone_seconds, 440 + 110 * index)
+            self.speech[f"turn/{turn}"] = self.speech[f"{turn}-0"]
         self.end(turn, "answered", answer)
         if aloud:
             for index, words in enumerate(SPOKEN):
                 piece = f"{turn}-{index}"
-                self.speech[piece] = tone(self.tone_seconds, 440 + 110 * index)
                 self.emit("speech", {"live": True, "turn": turn, "index": index, "id": piece, "text": words,
                                      "device": "dev-phone"}, live=True)
 
@@ -362,10 +560,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for name, value in headers:
             self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
     def error(self, status, sentence):
-        self.reply(status, {"ok": False, "error": sentence})
+        data = {"ok": False, "error": sentence}
+        if urlsplit(self.path).path in CENTER_METHODS:
+            return self.center_reply(status, data)
+        self.reply(status, data)
+
+    def center_reply(self, status, data, headers=()):
+        self.reply(status, {"at": time.time(), "fresh": "stale" if status >= 500 else "ok", **data}, headers)
 
     def token(self):
         for part in self.headers.get("Cookie", "").split(";"):
@@ -375,18 +580,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return None
 
     def do_GET(self):
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
+        if path in CENTER_METHODS:
+            return self.center_route(path, url.query)
         if path in FILES:
             name = FILES[path]
             body = (HERE / name).read_bytes()
             return self.reply(200, body, [("Content-Type", TYPES[Path(name).suffix])])
         token = self.token()
-        if path in ("/snapshot", "/events", "/work") and not token:
+        if (path in ("/snapshot", "/events", "/work", "/mailbox") or path.startswith("/themes/")) and not token:
             return self.error(401, "This device is not paired.")
         if path == "/snapshot":
             return self.reply(200, self.fake.snapshot())
         if path == "/work":
             return self.reply(200, WORK)
+        if path == "/mailbox":
+            rows = self.fake.center("mailbox", {"states": "open"})[1]["items"]
+            return self.reply(200, {"open": len(rows), "items": [
+                {key: row[key] for key in ("id", "kind", "summary", "detail")} for row in rows]})
+        if match := re.fullmatch(r"/themes/([a-z0-9_-]+)/manifest\.json", path):
+            if match[1] in THEMES:
+                return self.reply(200, (THEMES_DIR / match[1] / "manifest.json").read_bytes(),
+                                  [("Content-Type", "application/json")])
         if path == "/events":
             return self.events()
         if path.startswith("/speech/") and token:
@@ -395,9 +611,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.error(401, "This device is not paired.")
         self.error(404, "There is nothing at that address.")
 
+    def center_route(self, path, query=""):
+        if self.command == "POST":
+            self.close_connection = True
+        if not self.token():
+            return self.error(401, "This device is not paired.")
+        method = CENTER_METHODS[path]
+        if self.command != method:
+            return self.center_reply(405, {"ok": False, "error": "That method is not allowed here."}, [("Allow", method)])
+        if method == "POST":
+            data = self.body()
+            if data is None:
+                return
+            revision = data.get("revision")
+            if type(revision) is not int or revision <= 0:
+                return self.error(400, "A mailbox action requires a positive integer revision.")
+            if not isinstance(data.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", data["id"]):
+                return self.error(400, "A command needs a valid id.")
+            return self.center_reply(*self.fake.center_action(data))
+        params = {key: values[0] for key, values in parse_qs(query, keep_blank_values=True).items()}
+        return self.center_reply(*self.fake.center(path.removeprefix("/center/"), params))
+
+    def do_HEAD(self):
+        path = urlsplit(self.path).path
+        if path in CENTER_METHODS:
+            self.center_route(path)
+        else:
+            self.error(404, "There is nothing at that address.")
+
+    do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_HEAD
+
     def speech(self, piece):
         """One piece of spoken answer, with a single byte range when the audio element asks for one."""
         audio = self.fake.speech.get(piece)
+        if audio is None and piece.startswith("turn/"):
+            audio = self.fake.speech.get(f"{piece.removeprefix('turn/')}-0")
         if audio is None:
             return self.error(404, "That speech is gone.")
         wanted = self.headers.get("Range", "")
@@ -463,6 +711,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         fake, path = self.fake, urlsplit(self.path).path
+        if path in CENTER_METHODS:
+            return self.center_route(path)
         if path == "/__test":
             length = int(self.headers.get("Content-Length") or 0)
             return self.reply(200, fake.test(json.loads(self.rfile.read(length))))
@@ -496,6 +746,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True}) if ok else self.reply(409, {"ok": False, "error": "stale"})
         if data.get("kind") == "surface":
             return self.surface(token, data)
+        if data.get("kind") == "presence":
+            if not isinstance(data.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", data["id"]):
+                return self.error(400, "A command needs a valid id.")
+            return self.reply(*fake.presence_command(token, data))
         if data.get("kind") != "ask" or not str(data.get("text", "")).strip() or not data.get("id"):
             return self.error(400, "That command is not one Rook knows.")
         fake.command_ids.append(data["id"])

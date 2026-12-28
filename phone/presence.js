@@ -46,6 +46,10 @@ const RookPresence = (() => {
   let surfaceTop = 0;
   let anchorTop = null;  // Where the form's centre sits, in CSS px from the canvas top; null for the middle.
   let layer = null;  // Extra grains drawn with the form's own (see setLayer), and how far the presence drops.
+  // The page's camera (setCamera): s, Rook's scale; cy, Rook's centre from the canvas top; rx, ry, the ring. CSS px.
+  let camera = null;
+  // Koi Pond and Neo (RookDust below): their rows, look and veil each frame, or null while only Devs draws.
+  let hero = null;
   const forms = {};
   let g = null;  // Each grain's constants.
   let x, y, vx, vy, depth, loose, tx, ty, tb, ox, oy, ob, zn, tz, oz;  // z: each grain's depth, -1 far to 1 near.
@@ -89,7 +93,8 @@ const RookPresence = (() => {
     }
     canvas.addEventListener("webglcontextlost", (e) => e.preventDefault());  // A phone may take the chip back for a while.
     canvas.addEventListener("webglcontextrestored", () => {
-      dust = DustGL(canvas, data.look);
+      dust = DustGL(canvas, data.look);  // A new context: its targets and the half-float check again.
+      stats.gl = Boolean(dust);
       draw();
     });
   }
@@ -153,7 +158,9 @@ const RookPresence = (() => {
     const box = canvas.getBoundingClientRect();
     // WebGL draws at most four pixels to a form unit: enough for the soft grains, and a bound on the cost.
     const backingScale = (metal && metalScale) || window.devicePixelRatio || 1;
-    const dpr = QUIET ? 1 : Math.min(dust || metal ? 4 : 3 * zoom, backingScale * zoom);
+    // The phone's camera caps the canvas at 3 device pixels, lower after slow frames (RookDust.stats().dprCap).
+    const cap = camera ? dprCap : 4;
+    const dpr = QUIET ? 1 : Math.min(dust || metal ? cap : 3 * zoom, backingScale * zoom);
     // The stage transform scales the whole canvas after layout.
     const companion = document.body.classList.contains("companion");
     const staged = companion || document.body.classList.contains("docked");
@@ -347,7 +354,7 @@ const RookPresence = (() => {
       for (let i = 0; i < N; i++) {
         const u = f.u[i];
         const px = 68 * u;
-        const lv = heard[Math.floor(abs(u) * 8)];
+        const lv = helixLevel(heard, abs(u) * 8);
         const r = 22.5 * (1 - 0.28 * u ** 4) * (1 + 0.36 * lv * (0.45 + 0.55 * (1 - u * u)));
         const ph = twist * px + spin + (f.turn[i] ? PI : 0);
         const s = sin(ph);
@@ -356,6 +363,11 @@ const RookPresence = (() => {
         else put(i, px, r * s + f.oy[i], r * c + f.oz[i], 0, 28, 1.04 + 0.28 * lv);
       }
     }
+  }
+
+  function helixLevel(heard, at) {
+    const k = Math.floor(at);
+    return camera ? heard[k] + (heard[k + 1] - heard[k]) * (at - k) : heard[k];
   }
 
   // The helix's two glowing strands, as devs_pack.eval_helix_strands has them: per strand, (x, y, z, brightness,
@@ -377,7 +389,7 @@ const RookPresence = (() => {
     return [0, PI].map((turn) => Array.from({ length: 64 }, (_, k) => {
       const u = -1 + (2 * k) / 63;
       const px = 68 * u;
-      const lv = heard[Math.min(heard.length - 1, Math.floor(abs(u) * 8))];
+      const lv = helixLevel(heard, abs(u) * 8);
       const r = 22.5 * (1 - 0.28 * u ** 4) * (1 + 0.36 * lv * (0.45 + 0.55 * (1 - u * u)));
       const ph = twist * px + spin + turn;
       const py = r * sin(ph);
@@ -822,29 +834,61 @@ const RookPresence = (() => {
   // The layer's grains this frame: x, y, light, z, vx, vy each, and each one's tint in hues (see setLayer).
   let extra = { rows: null, hues: null, count: 0, offsetY: 0 };
   function draw(idx = view.form === "loop" && view.extra < 0.01 ? restIdx : allIdx) {
-    // The form's centre on the canvas, in CSS px from its top, dropped by the layer's offset.
+    // The form's centre on the canvas, in CSS px from its top, dropped by the layer's offset. A camera places it
+    // and scales the engine itself, so the grains stay crisp at every size.
     const left = peek?.surface.origin_x ?? width / 2;
-    const top = peek ? peek.surface.origin_y : (anchorTop ?? height / 2) - surfaceTop + extra.offsetY;
+    const lens = balanced();
+    const top = lens ? lens.cy : peek ? peek.surface.origin_y : (anchorTop ?? height / 2) - surfaceTop + extra.offsetY;
+    const s = lens ? scale * lens.s : scale;
+    const frameStart = performance.now();
     const formY = peek ? (view.form === "loop" ? -REST_Y : peek.fy) : 0;
     // ContainmentBreak affects emitted colour only. The springs and the flight layer keep their own light.
     const p = (performance.now() - shimmerStart) / 400;
     const envelope = p < 1 ? smooth(p / 0.12) * (1 - smooth((p - 0.82) / 0.18)) : 0;
     const front = envelope ? -112 + 224 * p : 0;
+    const h = hero?.frame(view.clock) ?? null;
     if (dust) {
       if (data) {
-        Object.assign(drawn, { N, x, y, vx, vy, depth, zn, g, idx, width, height, scale, t: view.clock, left, top, formY,
+        Object.assign(drawn, { N, x, y, vx, vy, depth, zn, g, idx, width, height, scale: s, t: view.clock, formY,
+                               left: lens ? left / lens.s : left, top: lens ? top / lens.s : top,  // DustGL multiplies by s.
                                intensity: view.intensity * (1 - 0.55 * view.dim), share: view.share, err: view.err,
-                               strands: helixStrands(view.clock), extra: extra.rows, extraHues: extra.hues,
-                               extraN: extra.count, light: lightMode.matches, front, envelope, reduce: view.reduce });
+                               strands: h && !h.devs ? [] : helixStrands(view.clock), extra: extra.rows, extraHues: extra.hues,
+                               extraN: extra.count, light: lightMode.matches, front, envelope, reduce: view.reduce,
+                               drawDevs: !h || Boolean(h.devs), devsVeil: h?.devsVeil ?? null, heroSets: h?.sets ?? null,
+                               layerVeil: h?.layerVeil ?? null, cameraDpr: lens ? scale : 0,
+                               tone: h?.tone ? h.tone(dust) : null });
+        if (extra.portraits) {
+          const { rows, hues, count } = extra.portraits;
+          dust.draw({ ...drawn, extra: rows, extraHues: hues, extraN: count,
+                      drawDevs: false, strands: [], heroSets: null });
+          extra.afterDraw(canvas, scale);
+        }
         dust.draw(drawn);
+        if (!extra.portraits) extra.afterDraw?.(canvas, scale);
       }
       stats.frames += 1;
+      stats.drawMs = performance.now() - frameStart;
       return;
     }
     if (!ctx) return;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.setTransform(scale, 0, 0, scale, left * scale, (top + formY) * scale);
+    if (h && !h.devs) {  // A theme drawn through the worker, as plain gold squares where WebGL 2 is missing.
+      ctx.setTransform(s, 0, 0, s, left * scale, top * scale);
+      ctx.globalCompositeOperation = "lighter";
+      for (const set of h.sets) {
+        for (let i = 0; i < set.count; i++) {
+          const k = i * 12, d = set.rows[k + 2] * (set.veil ? (set.veil[1] > 1.5 ? 1 - set.veil[0] : set.veil[0]) : 1);
+          if (d <= 0.02) continue;
+          ctx.fillStyle = `rgba(255,${190 + Math.round(40 * Math.min(1, d))},120,${Math.min(1, d * 0.8)})`;
+          ctx.fillRect(set.rows[k] - 0.9, set.rows[k + 1] - 0.9, 1.8, 1.8);
+        }
+      }
+      ctx.globalCompositeOperation = "source-over";
+      stats.frames += 1;
+      return;
+    }
+    ctx.setTransform(s, 0, 0, s, left * scale, top * scale + formY * s);
     ctx.globalCompositeOperation = "lighter";
     for (const b of buckets) b.length = 0;
     const sparks = [];
@@ -940,18 +984,35 @@ const RookPresence = (() => {
   function tick(stamp) {
     view.frame = null;
     view.timer = null;
+    view.ticking = true;
+    try {
+      tickOnce(stamp);
+    } finally {
+      view.ticking = false;
+    }
+  }
+
+  function tickOnce(stamp) {
     const now = stamp / 1000;
     const dt = view.last === null ? 1 / 60 : Math.min(0.1, Math.max(0, now - view.last));
     view.last = now;
     view.clock += dt;
     const t = view.clock;
-    const idx = step(t, dt);
+    const workStart = performance.now();
+    const idx = hero && !hero.devs ? allIdx : step(t, dt);
     if (layer) extra = layer(t, dt);
     draw(idx);
     if (document.hidden) return halt();
-    const rest = !animateAtRest && settled(t);
-    if (rest && t - view.changedAt > REST_FLOW_SECONDS) return halt();
-    const fps = QUIET ? QUIET_FPS : rest ? REST_FPS : 0;
+    stats.frameMs = dt * 1000;
+    stats.workMs = performance.now() - workStart;
+    hero?.paced?.(dt);
+    // The Orrery's layer keeps the frames coming while it shows. Koi Pond and Neo swim at the full rate at rest,
+    // and like Devs they hold still once nothing has happened for REST_FLOW_SECONDS.
+    const live = extra.count > 0 || Boolean(hero?.busy?.());
+    const rest = !animateAtRest && !live && settled(t);
+    if (!live && rest && t - view.changedAt > REST_FLOW_SECONDS) return halt();
+    if (hero && !live && !animateAtRest && view.mood === "resting" && t - view.changedAt > REST_FLOW_SECONDS) return halt();
+    const fps = QUIET ? QUIET_FPS : rest && (!hero || hero.devs) ? REST_FPS : 0;
     if (fps) view.timer = setTimeout(() => { view.frame = requestAnimationFrame(tick); }, 1000 / fps);
     else view.frame = requestAnimationFrame(tick);
   }
@@ -974,7 +1035,8 @@ const RookPresence = (() => {
       return;
     }
     view.changedAt = view.clock;
-    if (view.reduce) {
+    if (view.ticking) return;  // A layer or RookDust woke it mid-frame: this frame schedules the next one itself.
+    if (view.reduce && !hero) {
       // No flight: the grains take their places at once, drawn once.
       const form = chooseForm(view.clock);
       if (form !== view.form) enterForm(form);
@@ -1016,11 +1078,13 @@ const RookPresence = (() => {
     view.mood = mood;
     view.kind = kind;
     if (metal) sendState();
+    hero?.mood(heroCommand());
     wake();
   }
 
   function setLevel(value) {
     view.level = Math.max(0, Math.min(1, value));
+    if (view.mood === "listening") hero?.level(view.level);
     if (metal && view.mood === "listening") {
       const send = stats.sceneV3 && !scheduled ? postCommand : sendCommand;
       send({ cmd: "mic_rms", value: view.level });
@@ -1031,6 +1095,7 @@ const RookPresence = (() => {
   function setSpeech(value) {
     view.said = Math.max(0, Math.min(1, value));
     view.saidAt = view.clock;
+    if (view.mood === "speaking") hero?.level(view.said);
     if (metal && view.mood === "speaking") {
       const send = stats.sceneV3 && !scheduled ? postCommand : sendCommand;
       send({ cmd: "speech_level", value: view.said });
@@ -1046,6 +1111,60 @@ const RookPresence = (() => {
     onLayout = layout;
     if (!fn) extra = { rows: null, hues: null, count: 0, offsetY: 0 };
     wake();
+  }
+
+  // The page's camera, every frame if it likes: {s, cy, rx, ry} in CSS px (s a scale), or null for the classic
+  // centring. No remount: the next frame draws at the new place and size.
+  function setCamera(value) {
+    const next = value && [value.s, value.cy].every(Number.isFinite) && value.s > 0
+      ? { s: value.s, cy: value.cy, rx: value.rx, ry: value.ry } : null;
+    const capChange = Boolean(next) !== Boolean(camera);
+    camera = next;
+    if (capChange && canvas) fit();
+    if (!view.frame && !view.timer) wake();
+  }
+
+  let dprCap = 3;
+  function setDprCap(value) {
+    if (value === dprCap) return;
+    dprCap = value;
+    if (canvas && camera) fit();
+  }
+
+  // A source of theme rows each frame (RookDust): {devs, balance(), frame(t), mood(command), level(v), busy(),
+  // paced(dt)}, or null for Devs alone.
+  function setHeroSource(provider) {
+    hero = provider;
+    if (provider) provider.mood(heroCommand());
+    wake();
+  }
+
+  // The contract's direct form: count rows of 12 floats and their theme's 51-row look, drawn through hero12 in place
+  // of Devs until replaced. null hands the canvas back to Devs. RookDust drives the live themes with setHeroSource.
+  function setHero(rows, count = 0, look = null) {
+    if (!rows || !look) return setHeroSource(null);
+    const sets = [{ rows, count, look, active: 1792, ember: 0, veil: null }];
+    const frame = { devs: false, devsVeil: null, layerVeil: null, sets, tone: (gl) => gl.toneOf(look) };
+    setHeroSource({ devs: false, balance: () => 1, frame: () => frame, mood() {}, level() {}, busy: () => false });
+  }
+
+  // The mood as the words Koi Pond and Neo take (scripts/particles-web Theme::form), as sendState tells Metal.
+  function heroCommand() {
+    const { mood, kind } = view;
+    if (mood === "resting") return "rest";
+    if (mood === "dark" || mood === "away") return "quiet";
+    if (mood !== "thinking" || !kind || kind === "thinking") return mood;
+    if (kind === "speaking") return "speaking";
+    if (KIND_FORMS[kind]) return KIND_FORMS[kind];
+    return `activity ${activities[kind] ?? kind}`;
+  }
+
+  // Each theme draws Rook at its own size under the page's camera: Devs 1.1, Koi Pond 1.28, Neo 1.16 (the design's
+  // balance), blended through a change. The ring keeps its place in CSS px, so it holds fewer form units.
+  function balanced() {
+    if (!camera) return null;
+    const b = hero?.balance?.() ?? 1.1;
+    return b === 1 ? camera : { ...camera, s: camera.s * b };
   }
 
   function setZoom(value) {
@@ -1065,6 +1184,8 @@ const RookPresence = (() => {
   }
 
   return { load, set, setLevel, linux, setSpeech, setZoom, setLayer, setPeek, setSpatialMotion, form, stats, wake, halt,
+           setCamera, camera: balanced, setHero, setHeroSource, setDprCap, dprCap: () => dprCap, gl: () => dust,
+           size: () => ({ width, height, scale }), mood: () => [view.mood, view.kind], reduced: () => view.reduce,
            sendCommand, setManifest, setLabels, labelScale: () => labelScale, _onMetalLayout: onMetalLayout, _metalFailed: metalFailed,
            _onMetalScale: value => { if (metal) { metalScale = value; fit(); } },
            waves: () => view.waves.length, forms: () => Object.keys(data?.forms ?? forms), restY: REST_Y };
@@ -1076,10 +1197,15 @@ window.RookPresence = RookPresence;
 // twinkle, each with a wider faint halo; a glint where a grain faces the light; a streak on fast grains. A small glow
 // (a two-level Kawase blur of the brightest parts only) goes on top, and a warm tone curve brings it to the screen,
 // bold and gold, never clipped to white. Returns null where WebGL 2 or a half-float buffer is missing.
+// Koi Pond and Neo draw their rows (phone/dust-worker.js) through hero12, a port of koi_dust in
+// scripts/particles/src/dust.wgsl. A theme change veils each grain in at its own moment (see VEIL_GLSL).
 function DustGL(canvas, look) {
   const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false,
                                            stencil: false, powerPreference: "low-power" });
-  if (!gl || !gl.getExtension("EXT_color_buffer_float")) return null;
+  // Phones with Adreno and Mali GPUs often offer only the half-float extension. Either makes RGBA16F renderable.
+  const half = gl && (gl.getExtension("EXT_color_buffer_float") ? "EXT_color_buffer_float"
+    : gl.getExtension("EXT_color_buffer_half_float") ? "EXT_color_buffer_half_float" : null);
+  if (!gl || !half) return null;
   const f = (v) => Number(v).toFixed(4);
   const v3 = (v) => `vec3(${f(v[0])}, ${f(v[1])}, ${f(v[2])})`;
   const dk = look.dark;
@@ -1104,6 +1230,21 @@ vec3 tint(vec3 g, vec3 h, float w, vec3 br) {
   return m * m + w * (1.0 - w) * br;
 }`;
 
+  // A theme change (RookDust.setTheme): every grain lights or goes out at its own moment, starting at Rook and
+  // reaching the edges last. veil.x is the shared progress, veil.y the side (1 arriving, 2 leaving), veil.z on.
+  // A grain grows from 45% of its size as it lights. Nothing fades as a picture.
+  const VEIL_GLSL = `uniform vec3 veil;
+uniform vec2 rook_px;
+float veil_at(vec3 w, uint id, vec2 centre) {
+  if (w.z < 0.5) return 1.0;
+  float chance = float((id * 2654435761u) >> 16u) / 65535.0;
+  float away = clamp(length(centre - rook_px) / (0.62 * size_px.y), 0.0, 1.0);
+  float turn = 0.30 * away + 0.44 * chance;
+  float lit = smoothstep(turn, turn + 0.26, w.x);
+  return w.y > 1.5 ? 1.0 - lit : lit;
+}
+float veil_lit(uint id, vec2 centre) { return veil_at(veil, id, centre); }`;
+
   const GRAIN_VERT = `#version 300 es
 layout(location = 0) in vec4 a0;  // x, y, depth brightness, z
 layout(location = 1) in vec2 a1;  // vx, vy
@@ -1114,11 +1255,14 @@ uniform bool light_mode;
 uniform float intensity, share, scale, err, u_time;
 uniform vec4 shimmer;
 uniform vec2 origin, size_px;
+uniform vec3 layer_veil;  // The flights' own side of a change: they stay through Devs and Neo, and go for Koi Pond.
+uniform float form_n;  // Grains below this are the form's, the rest the layer's.
 out vec2 v_uv;
 flat out vec3 v_col;
 flat out float v_shadow;
 flat out vec4 v_world;
 ${HUE_GLSL}
+${VEIL_GLSL}
 void main() {
   float b = a2.x;
   int hue = clamp(int(a3), 0, ${hues.length});
@@ -1212,6 +1356,14 @@ void main() {
     col = light_mode ? mix(col, ${v3(look.highlight_target)}, 0.40 * shine)
                      : mix(col, gold, 0.12 * shine) * (1.0 + 1.15 * shine);
   }
+  float lit = float(gid) < form_n ? veil_lit(gid, centre) : veil_at(layer_veil, gid, centre);
+  if (body && layer_veil.z > 0.5) {
+    // A globe is one quad. Its painted grains take their own turns in the fragment shader.
+    col.y = clamp(length(centre - rook_px) / (0.62 * size_px.y), 0.0, 1.0);
+  } else if (lit < 1.0) {
+    col *= lit;
+    v_uv /= mix(0.45, 1.0, lit);
+  }
   v_col = col;
 }`;
   const GRAIN_FRAG = `#version 300 es
@@ -1223,10 +1375,16 @@ flat in float v_shadow;
 flat in vec4 v_world;
 uniform int spark;
 uniform bool light_mode;
+uniform vec3 layer_veil;
 ${HUE_GLSL}
 ${world ? table("GOLD_LIGHT", [look.light.amber_far, look.light.amber_mid, look.light.sparkle_core]
   .map((rgb) => rgb.map((v) => v ** 2.2))) : ""}
-${world}
+${world.replace(/vec3 jitter = [^;]+;/, `$&
+    if (layer_veil.z > 0.5) {
+        float turn = 0.30 * v_col.y + 0.44 * jitter.x;
+        float lit = smoothstep(turn, turn + 0.26, layer_veil.x);
+        power *= layer_veil.y > 1.5 ? 1.0 - lit : lit;
+    }`)}
 out vec4 result;
 void main() {
   float u2 = dot(v_uv, v_uv);
@@ -1276,6 +1434,7 @@ precision highp int;
 uniform sampler2D src_tex;
 uniform vec2 half_px;
 uniform int soft_knee;
+uniform vec2 u_knee;  // bloom threshold, knee
 out vec4 result;
 void main() {
   vec2 uv = gl_FragCoord.xy / vec2(textureSize(src_tex, 0)) * 2.0;
@@ -1283,8 +1442,8 @@ void main() {
          + texture(src_tex, uv + vec2(half_px.x, -half_px.y)).rgb + texture(src_tex, uv + vec2(-half_px.x, half_px.y)).rgb;
   c *= 0.125;
   if (soft_knee == 1) {
-    float ex = max(0.0, dot(c, vec3(0.2126, 0.7152, 0.0722)) - ${f(look.bloom_threshold)});
-    c *= ex > 0.0 ? ex / (ex + ${f(look.bloom_knee)}) : 0.0;
+    float ex = max(0.0, dot(c, vec3(0.2126, 0.7152, 0.0722)) - u_knee.x);
+    c *= ex > 0.0 ? ex / (ex + u_knee.y) : 0.0;
   }
   result = vec4(c, 1.0);
 }`;
@@ -1292,10 +1451,10 @@ void main() {
 precision highp float;
 precision highp int;
 uniform sampler2D src_tex, tap_tex;
-uniform vec2 half_px;
+uniform vec2 half_px, pixel;
 out vec4 result;
 void main() {
-  vec2 uv = gl_FragCoord.xy * half_px;
+  vec2 uv = gl_FragCoord.xy * pixel;
   vec3 c = texture(src_tex, uv + vec2(-half_px.x * 2.0, 0.0)).rgb + texture(src_tex, uv + vec2(half_px.x * 2.0, 0.0)).rgb
          + texture(src_tex, uv + vec2(0.0, -half_px.y * 2.0)).rgb + texture(src_tex, uv + vec2(0.0, half_px.y * 2.0)).rgb
          + (texture(src_tex, uv - half_px).rgb + texture(src_tex, uv + half_px).rgb
@@ -1306,6 +1465,9 @@ void main() {
 precision highp float;
 precision highp int;
 uniform sampler2D hdr_tex, bloom_tex;
+uniform vec2 u_bloom;  // bloom strength, tone-map exposure
+uniform vec3 u_hot;  // highlight knee, highlight cap, dither strength
+uniform vec3 u_bloom_tint, u_htarget;
 out vec4 result;
 float srgb(float c) {
   c = clamp(c, 0.0, 1.0);
@@ -1318,21 +1480,185 @@ void main() {
   vec3 bl = texture(bloom_tex, uv).rgb;
   vec4 hdr = texelFetch(hdr_tex, ivec2(gl_FragCoord.xy), 0);
   vec3 rgb = hdr.rgb
-           + ${f(look.bloom_strength)} * mix(${v3(look.bloom_tint)}, vec3(0.86), smoothstep(0.45, 0.85, bl.b / max(bl.r, 1e-4))) * bl;
+           + u_bloom.x * mix(u_bloom_tint, vec3(0.86), smoothstep(0.45, 0.85, bl.b / max(bl.r, 1e-4))) * bl;
   float y = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
   if (y <= 1e-5 && hdr.a <= 0.0) { result = vec4(0.0); return; }
-  float y_tm = 1.0 - exp(-${f(look.tonemap_exposure)} * y);
-  float t_hot = y / (y + ${f(look.highlight_knee)});
-  float hot = min(${f(look.highlight_cap)}, t_hot * t_hot * 0.88);
-  vec3 htarg = mix(${v3(look.highlight_target)}, vec3(0.93, 0.95, 1.0), smoothstep(0.45, 0.85, rgb.b / max(rgb.r, 1e-4)));
+  float y_tm = 1.0 - exp(-u_bloom.y * y);
+  float t_hot = y / (y + u_hot.x);
+  float hot = min(u_hot.y, t_hot * t_hot * 0.88);
+  vec3 htarg = mix(u_htarget, vec3(0.93, 0.95, 1.0), smoothstep(0.45, 0.85, rgb.b / max(rgb.r, 1e-4)));
   vec3 lin = rgb * (y_tm / max(y, 1e-5)) * (1.0 - hot) + htarg * (y_tm * hot);
   vec3 sr = vec3(srgb(lin.r), srgb(lin.g), srgb(lin.b));
   float tri = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))) * 2.0 - 1.0;
-  sr = clamp(sr + vec3(sign(tri) * (1.0 - sqrt(1.0 - abs(tri))) * (0.5 / 255.0) * ${f(look.dither_strength)}), 0.0, 1.0);
+  sr = clamp(sr + vec3(sign(tri) * (1.0 - sqrt(1.0 - abs(tri))) * (0.5 / 255.0) * u_hot.z), 0.0, 1.0);
   float alpha = max(sr.r, max(sr.g, sr.b));
   float shadow = min(0.72, hdr.a) * (1.0 - alpha);
   result = vec4(sr + vec3(0.14, 0.24, 0.32) * shadow, alpha + shadow);
 }`;
+
+  // hero12: koi_dust of scripts/particles/src/dust.wgsl, line for line, for the rows of Koi Pond (all of them) and Neo
+  // (its 1,792 hero rows). A row is 12 floats: a0 x, y, light, depth; a1 vx, vy, size, salt; a2 crest or stone,
+  // tone or family, mode and flags, shade. look is the theme's Look uniform (scripts/particles/src/pack.rs): rows 0-3
+  // gold and accent, 4 ember, 5 spark, 12-20 hues, 30-32 sparks, 36-38 bridges, 44 sprite, 45 falloff, 46 energy,
+  // 49 effects.
+  const HERO_VERT = `#version 300 es
+layout(location = 0) in vec4 a0;
+layout(location = 1) in vec4 a1;
+layout(location = 2) in vec4 a2;
+uniform vec4 look[51];
+uniform int spark, active_count;
+uniform bool reduced, carried;
+uniform float scale, err, u_time;
+uniform vec2 origin, size_px;
+out vec2 v_uv;
+flat out vec3 v_col;
+flat out float v_falloff;
+flat out float v_core;
+vec3 tint(vec3 g, vec3 h, float w, vec3 br) {
+  vec3 m = mix(sqrt(max(g, 0.0)), sqrt(max(h, 0.0)), w);
+  return m * m + w * (1.0 - w) * br;
+}
+${VEIL_GLSL}
+void main() {
+  int slot = gl_InstanceID;
+  int mode_raw = int(round(a2.z));
+  int base_mode = mode_raw & 7;
+  bool is_agent = slot >= active_count;
+  uint gid = uint(is_agent ? slot - active_count : slot);
+  bool is_spark = is_agent ? (mode_raw & 8) != 0
+                           : ((uint(slot) * 2654435761u) % 100u) < uint(round(100.0 * look[45].z));
+  float d_val = a0.z;
+  v_core = 0.0;
+  if (d_val <= 0.002 || (spark == 1 && !is_spark)) {
+    gl_Position = vec4(-2.0, -2.0, 0.0, 1.0);
+    v_uv = vec2(0.0);
+    v_col = vec3(0.0);
+    v_falloff = 0.0;
+    return;
+  }
+  float now = reduced ? 0.0 : mod(u_time, 125.66370614359172);
+  float zi = clamp(a0.w, -1.0, 1.0);
+  float b = a1.w;
+  float nb = clamp((b - 0.18) / 0.82, 0.0, 1.0);
+  float tw = is_spark ? 0.68 + 0.56 * (0.5 + 0.5 * sin(now * look[46].x + float(gid) * 1.6180339887)) : 1.0;
+  float e = is_agent ? 0.0 : err;
+  float dark = clamp(a2.w, 0.0, 1.0);
+  int hue = min(int(a2.y) >> 2, 3);
+  float hk = hue > 0 ? fract(a2.y) : 0.0;
+  if (is_agent && base_mode == 4 && hue > 0) hk = 1.0;
+  int hi = max(hue, 1) - 1;
+  vec3 ember = look[4].rgb;
+  vec3 sp_col = mix(tint(look[5].rgb, look[30 + hi].rgb, hk, look[36 + hi].rgb), ember, e);
+  sp_col = vec3(sp_col.r, sp_col.g * (1.0 - 0.82 * dark), sp_col.b * (1.0 - 0.70 * dark));
+  if (base_mode == 2) sp_col = vec3(1.0, 0.42, 0.14);
+  float rad;
+  vec3 col;
+  float falloff = look[45].x;
+  float stretch = 0.0;
+  vec2 vdir = vec2(1.0, 0.0);
+  if (spark == 1) {
+    rad = look[46].w * scale;
+    col = sp_col * (0.28 * tw * d_val);
+    falloff = look[45].y;
+  } else {
+    float d_nom = (look[44].x + look[44].y * b) * (is_spark ? 1.08 : 1.0);
+    float d_floor = zi < -0.15 ? look[44].w : look[44].z;
+    rad = 0.5 * max(d_floor, d_nom * (1.0 + look[46].z * zi)) * scale * max(a1.z, 0.01);
+    int t = int(a2.y) & 3;
+    if (is_spark) {
+      col = sp_col * ((0.72 + 0.28 * nb) * look[45].w * tw * d_val * look[46].y);
+    } else {
+      col = mix(look[t].rgb, ember, e);
+      col = vec3(col.r, col.g * (1.0 - 0.82 * dark), col.b * (1.0 - 0.70 * dark));
+      if (t < 3) {
+        bool hot = e > 0.01 || dark > 0.01;
+        col.g = clamp(col.g * (1.0 + 0.12 * zi), hot ? 0.016 : 0.34, 0.95);
+        col.b = clamp(col.b * (1.0 + 0.28 * zi), hot ? 0.006 : 0.03, 0.60);
+      }
+      if (t < 3 && hk > 0.0) col = tint(col, look[12 + 3 * hi + t].rgb, hk, look[36 + hi].rgb);
+      col *= (0.38 + 0.50 * nb) * d_val * look[46].y;
+    }
+    float h1 = float((gid * 1597334677u) & 65535u) / 32768.0 - 1.0;
+    float h2 = float((gid * 3812015801u) & 65535u) / 32768.0 - 1.0;
+    vec3 nrm = normalize(vec3(a0.x / 52.0 + 0.55 * h1, a0.y / 52.0 + 0.55 * h2,
+                              max(0.05, 0.65 + 0.55 * zi) + 0.25 * sin(now * 0.9 + float(gid) * 0.73)));
+    float ndh = dot(nrm, vec3(-0.30, -0.42, 0.856));
+    if (ndh > 0.55) {
+      vec3 gc = mix(tint(vec3(1.0, 0.87, 0.55), look[30 + hi].rgb, hk, look[36 + hi].rgb), ember, e);
+      gc = vec3(gc.r, gc.g * (1.0 - 0.82 * dark), gc.b * (1.0 - 0.70 * dark));
+      col += gc * (pow(ndh, 20.0) * 1.45 * look[49].x * d_val * look[46].y);
+    }
+    if (a2.x < -0.001) {
+      float cw = -a2.x;
+      vdir = a1.xy / max(length(a1.xy), 0.0001);
+      stretch = 2.32 * cw;
+      col *= 1.0 / (1.0 + 1.12 * cw);
+    } else {
+      float spd = length(a1.xy);
+      if (spd > 18.0 && !carried) {
+        stretch = look[49].y * min(1.35, (spd - 18.0) / 145.0);
+        vdir = a1.xy / spd;
+      }
+      if (base_mode == 3 && stretch > 0.0) {
+        rad *= 1.0 - 0.16 * stretch;
+        stretch *= 0.83;
+      }
+      if (base_mode == 4) stretch *= 0.64;
+      if (a2.x > 0.001) {
+        float st = a2.x;
+        rad *= 1.0 - 0.24 * st;
+        stretch *= 1.0 - 0.59 * st;
+        col *= 1.0 + 0.42 * st;
+        col.g *= 1.0 + 0.045 * st;
+        col.b *= 1.0 + 0.48 * st;
+      }
+    }
+    if (base_mode == 1) v_core = 1.0;
+  }
+  // The smaller fish pack their grains closer together. Keep the sparks from washing out the family tint.
+  if (is_agent && base_mode == 4) {
+    rad *= 0.60;
+    if (hue > 0) col *= mix(vec3(1.0), min(vec3(1.0), look[13 + 3 * hi].rgb), 0.60);
+  }
+  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
+  vec2 centre = origin + a0.xy * scale;
+  float r_maj = rad * (1.0 + stretch);
+  float r_min = rad / sqrt(1.0 + 0.50 * stretch);
+  vec2 offs = vdir * (corner.x * (r_maj + 0.5)) + vec2(-vdir.y, vdir.x) * (corner.y * (r_min + 0.5));
+  vec2 p = (centre + offs) / size_px * 2.0 - 1.0;
+  gl_Position = vec4(p.x, -p.y, 0.0, 1.0);
+  v_uv = vec2(corner.x * ((r_maj + 0.5) / r_maj), corner.y * ((r_min + 0.5) / r_min));
+  float lit = veil_lit(uint(slot), centre);
+  if (lit < 1.0) {
+    col *= lit;
+    v_uv /= mix(0.45, 1.0, lit);
+  }
+  v_col = col;
+  v_falloff = falloff;
+}`;
+  // grain() of dust.wgsl for koi_dust's output: a soft sprite, with a hot core for the grains koi_dust marks.
+  const HERO_FRAG = `#version 300 es
+precision highp float;
+precision highp int;
+in vec2 v_uv;
+flat in vec3 v_col;
+flat in float v_falloff;
+flat in float v_core;
+out vec4 result;
+void main() {
+  float u2 = dot(v_uv, v_uv);
+  if (u2 >= 1.0) discard;
+  float glow = exp(-v_falloff * u2);
+  float core = v_core > 0.5 ? 0.56 * glow + 1.85 * glow * glow * glow * glow * glow : glow;
+  result = vec4(v_col * (core * (1.0 - u2)), 0.0);
+}`;
+  // The capability check: a half-float target must be complete and must add, on the actual targets.
+  const PROBE_FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D src_tex;
+uniform int copy;
+out vec4 result;
+void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25, 0.25, 0.25, 0.0); }`;
 
   function program(vs, fs) {
     const p = gl.createProgram();
@@ -1356,8 +1682,10 @@ void main() {
   let progs;
   try {
     progs = { grain: program(GRAIN_VERT, GRAIN_FRAG), strand: program(STRAND_VERT, STRAND_FRAG),
-              down: program(FULL_VERT, DOWN_FRAG), up: program(FULL_VERT, UP_FRAG), tone: program(FULL_VERT, TONE_FRAG) };
-  } catch {
+              down: program(FULL_VERT, DOWN_FRAG), up: program(FULL_VERT, UP_FRAG), tone: program(FULL_VERT, TONE_FRAG),
+              hero: program(HERO_VERT, HERO_FRAG), probe: program(FULL_VERT, PROBE_FRAG) };
+  } catch (error) {
+    console.warn("Rook dust: WebGL 2 shaders failed", error);
     return null;
   }
   const fbo = gl.createFramebuffer();
@@ -1390,7 +1718,68 @@ void main() {
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
   gl.enableVertexAttribArray(1);
   gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+  const heroVao = gl.createVertexArray();
+  const heroBuf = gl.createBuffer();
+  gl.bindVertexArray(heroVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, heroBuf);
+  for (let k = 0; k < 3; k++) {
+    gl.enableVertexAttribArray(k);
+    gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 48, 16 * k);
+    gl.vertexAttribDivisor(k, 1);
+  }
   gl.bindVertexArray(null);
+
+  // Verify a half-float target on this GPU: complete, and additive (0.25 + 0.25 reads back as 0.5). A driver that
+  // advertises the extension but fails either check falls back to the 2D canvas.
+  function probe() {
+    const hdr = gl.createTexture(), ldr = gl.createTexture(), fb = gl.createFramebuffer();
+    gl.bindTexture(gl.TEXTURE_2D, hdr);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, 1, 1);
+    gl.bindTexture(gl.TEXTURE_2D, ldr);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, hdr, 0);
+    let ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    let value = 0;
+    if (ok) {
+      const { p, u } = progs.probe;
+      gl.viewport(0, 0, 1, 1);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(p);
+      gl.uniform1i(u.copy, 0);
+      gl.bindVertexArray(empty);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.disable(gl.BLEND);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, ldr, 0);
+      ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      if (ok) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, hdr);
+        gl.uniform1i(u.src_tex, 0);
+        gl.uniform1i(u.copy, 1);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        const px = new Uint8Array(4);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        value = px[0] / 255;
+        ok = Math.abs(value - 0.5) < 0.03;
+      }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindVertexArray(null);
+    gl.deleteFramebuffer(fb);
+    gl.deleteTexture(hdr);
+    gl.deleteTexture(ldr);
+    return { ok, value };
+  }
+  const probed = probe();
+  if (!probed.ok) {
+    console.warn("Rook dust: the half-float target failed its check", probed.value);
+    return null;
+  }
 
   const EXTRA = 4096;  // The most grains a layer adds (see setLayer): the flights' pool, with room to spare.
   let rows = null;
@@ -1417,13 +1806,20 @@ void main() {
     gl.viewport(0, 0, w, h);
   }
 
+  // The Devs look's glow and tone curve. A theme drawn through hero12 brings its own (toneOf), blended during a change.
+  const devsTone = { knee: [look.bloom_threshold, look.bloom_knee], bloom: [look.bloom_strength, look.tonemap_exposure],
+                     hot: [look.highlight_knee, look.highlight_cap, look.dither_strength],
+                     tint: look.bloom_tint, target: look.highlight_target };
+
   function draw(s) {
     const W = canvas.width;
     const H = canvas.height;
     if (!W || !H || gl.isContextLost()) return;
-    // The desktop blurs two levels down at about two pixels to a form unit. A phone draws finer, so it goes one level
-    // further, for a glow of the same reach on the form.
-    const levels = s.scale >= 3 ? 3 : 2;
+    const drawDevs = s.drawDevs !== false;
+    const heroSets = s.heroSets || [];
+    // Keep the phone's bloom pyramid fixed as the camera moves.
+    const levels = !s.cameraDpr && s.scale >= 3 ? 3 : 2;
+    const spread = s.cameraDpr ? Math.min(1, s.cameraDpr / 3) : 1;
     if (size[0] !== W || size[1] !== H || dims.length !== levels + 1) {
       for (const t of tex) gl.deleteTexture(t);
       dims = [[W, H]];
@@ -1450,7 +1846,7 @@ void main() {
     rows.fill(0, 0, s.N * 6);
     const extraN = s.extra ? Math.min(EXTRA, s.extraN) : 0;
     for (let k = 0, o = s.N * 6; k < extraN * 6; k++) rows[o + k] = s.extra[k];  // No view made per frame.
-    for (const i of s.idx) {
+    for (const i of drawDevs ? s.idx : []) {
       const k = i * 6;
       rows[k] = s.x[i];
       rows[k + 1] = s.y[i] + s.formY;
@@ -1484,12 +1880,44 @@ void main() {
     gl.uniform4f(u.shimmer, s.front, s.envelope, Number(s.reduce), Math.min(640, s.N));
     gl.uniform2f(u.origin, origin[0], origin[1]);
     gl.uniform2f(u.size_px, W, H);
+    const rookPx = [origin[0], origin[1] + (s.formY || 0) * s.scale];
+    gl.uniform2f(u.rook_px, rookPx[0], rookPx[1]);
+    gl.uniform3f(u.veil, s.devsVeil?.[0] ?? 1, s.devsVeil?.[1] ?? 0, s.devsVeil ? 1 : 0);
+    gl.uniform3f(u.layer_veil, s.layerVeil?.[0] ?? 1, s.layerVeil?.[1] ?? 0, s.layerVeil ? 1 : 0);
+    gl.uniform1f(u.form_n, s.N);
     gl.bindVertexArray(grains);
     for (const spark of [0, 1]) {
       gl.uniform1i(u.spark, spark);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, s.N + extraN);
     }
+    // Koi Pond and Neo: each live theme's rows through hero12, with its own look and side of the veil.
+    if (heroSets.length) {
+      const hp = progs.hero;
+      gl.useProgram(hp.p);
+      gl.uniform1f(hp.u.scale, s.scale);
+      gl.uniform1f(hp.u.u_time, s.t % 3600);
+      gl.uniform1i(hp.u.reduced, s.reduce ? 1 : 0);
+      gl.uniform1i(hp.u.carried, 0);
+      gl.uniform2f(hp.u.origin, origin[0], origin[1]);
+      gl.uniform2f(hp.u.size_px, W, H);
+      gl.uniform2f(hp.u.rook_px, rookPx[0], rookPx[1]);
+      gl.bindVertexArray(heroVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, heroBuf);
+      for (const set of heroSets) {
+        if (!set.count || !set.look) continue;
+        gl.bufferData(gl.ARRAY_BUFFER, set.rows, gl.STREAM_DRAW, 0, set.count * 12);
+        gl.uniform4fv(hp.u["look[0]"], set.look);
+        gl.uniform1i(hp.u.active_count, set.active ?? 1792);
+        gl.uniform1f(hp.u.err, set.ember || 0);
+        gl.uniform3f(hp.u.veil, set.veil?.[0] ?? 1, set.veil?.[1] ?? 0, set.veil ? 1 : 0);
+        for (const spark of [0, 1]) {
+          gl.uniform1i(hp.u.spark, spark);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, set.count);
+        }
+      }
+    }
     gl.disable(gl.BLEND);
+    const tone = s.tone || devsTone;
 
     // The glow: the brightest parts only, blurred down to a quarter and back up to a half.
     gl.bindVertexArray(empty);
@@ -1500,8 +1928,9 @@ void main() {
     for (let k = 1; k <= levels; k++) {  // The first step down keeps only the brightest parts.
       target(tex[k], ...dims[k]);
       gl.bindTexture(gl.TEXTURE_2D, tex[k - 1]);
-      gl.uniform2f(down.u.half_px, 1 / dims[k - 1][0], 1 / dims[k - 1][1]);
+      gl.uniform2f(down.u.half_px, spread / dims[k - 1][0], spread / dims[k - 1][1]);
       gl.uniform1i(down.u.soft_knee, k === 1 ? 1 : 0);
+      gl.uniform2f(down.u.u_knee, tone.knee[0], tone.knee[1]);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
     const up = progs.up;
@@ -1513,20 +1942,25 @@ void main() {
     gl.bindTexture(gl.TEXTURE_2D, tex[levels - 1]);
     gl.uniform1i(up.u.src_tex, 0);
     gl.uniform1i(up.u.tap_tex, 1);
-    gl.uniform2f(up.u.half_px, 1 / uw, 1 / uh);
+    gl.uniform2f(up.u.pixel, 1 / uw, 1 / uh);
+    gl.uniform2f(up.u.half_px, spread / uw, spread / uh);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
     // The tone curve, onto the page.
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, W, H);
-    const tone = progs.tone;
-    gl.useProgram(tone.p);
+    const toneProg = progs.tone;
+    gl.useProgram(toneProg.p);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex[0]);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, tex[levels + 1]);
-    gl.uniform1i(tone.u.hdr_tex, 0);
-    gl.uniform1i(tone.u.bloom_tex, 1);
+    gl.uniform1i(toneProg.u.hdr_tex, 0);
+    gl.uniform1i(toneProg.u.bloom_tex, 1);
+    gl.uniform2f(toneProg.u.u_bloom, tone.bloom[0], tone.bloom[1]);
+    gl.uniform3f(toneProg.u.u_hot, tone.hot[0], tone.hot[1], tone.hot[2]);
+    gl.uniform3fv(toneProg.u.u_bloom_tint, tone.tint);
+    gl.uniform3fv(toneProg.u.u_htarget, tone.target);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.activeTexture(gl.TEXTURE0);
   }
@@ -1564,5 +1998,355 @@ void main() {
     }
   }
 
-  return { draw };
+  // The glow and tone of a theme's 51-row look (scripts/particles/src/pack.rs), for draw's s.tone.
+  function toneOf(l) {
+    return { knee: [l[189], l[190]], bloom: [l[188], l[191]], hot: [l[192], l[193], l[198]],
+             tint: [l[168], l[169], l[170]], target: [l[172], l[173], l[174]] };
+  }
+
+  return { draw, toneOf, devsTone, half, probe: probed };
 }
+
+// RookDust: Koi Pond and Neo on the phone. Once a drawn frame the page asks phone/dust-worker.js for rows, and
+// RookPresence (setHero) draws them through hero12 under the same camera as Devs. setTheme builds the next theme out
+// of sight, plays its opening until it has formed, then hands one theme to the other grain by grain over a second:
+// v = 1 - (1 - age)^1.7, lit from Rook outwards. No frame is empty or doubled, and the canvas is never remounted.
+const RookDust = (() => {
+  const BALANCE = { devs: 1.1, "koi-pond": 1.28, neo: 1.16 };  // Rook's size in each theme (the design's balance).
+  const FLIGHTS = { devs: true, "koi-pond": false, neo: true };  // Neo flies the phone's own flights. Koi swims its own.
+  const ALIASES = { koi: "koi-pond", koi_pond: "koi-pond" };
+  const VEIL = 1;  // Seconds a change takes.
+  const PRIME = 120;  // Ticks of a theme's opening played out of sight before it shows: two seconds.
+  const SLOW_MS = 14;  // A frame's work past this for a second steps the canvas down a density.
+  const DENSITIES = [3, 2, 1.5];
+  const presence = RookPresence;
+
+  let worker = null;
+  let ready = null;
+  let showing = "devs";
+  let wanted = "devs";
+  let change = null;  // { from, to, age, done }
+  let queue = Promise.resolve();
+  let inFlight = false;
+  let forceNext = false;
+  let spare = [];  // Row buffers to hand back to the worker.
+  let command = "rest";
+  let level = null;
+  let attached = false;
+  let roster = null;  // Koi Pond's latest agents and ring, for a theme made later.
+  let openTo = 0;  // Where the pond's agents are heading: inputs.open eases there, so they never pop out.
+  const slots = new Map();  // Theme name: { look, rows, count, layout, ember, tone, toneOf, waiter, warmMs }
+  const inputs = { rest_y: presence.restY, form_y: 0, open: 0, closing: false, show_agents: false, family: false,
+                   reduced: false };
+  const listeners = new Set();
+  const seen = { fps: 0, frames: 0, windowAt: 0, slowFor: 0, still: 0, cameraKey: "", p50: 0, p99: 0, memory: 0,
+                 errors: 0, error: null, warm: {} };
+
+  function attach() {
+    if (attached) return;
+    attached = true;
+    presence.setHeroSource(provider);
+  }
+
+  function emit(phase, from, to) {
+    for (const fn of listeners) {
+      try { fn({ phase, from, to }); } catch (error) { console.warn("RookDust listener", error); }
+    }
+  }
+
+  function ensureWorker() {
+    if (ready) return ready;
+    ready = new Promise((resolve, reject) => {
+      worker = new Worker("/dust-worker.js");
+      worker.onmessage = (event) => receive(event.data, resolve, reject);
+      worker.onerror = (event) => reject(new Error(event.message || "the dust worker failed to start"));
+      worker.postMessage({ type: "init", url: "/dust-themes.wasm" });
+    });
+    ready.catch((error) => {
+      seen.error = String(error?.message || error);
+      worker?.terminate();
+      worker = null;
+      ready = null;
+    });
+    return ready;
+  }
+
+  function receive(msg, started, failed) {
+    if (msg.type === "ready") return started(msg.abi);
+    if (msg.type === "error") {
+      seen.errors += 1;
+      seen.error = msg.message;
+      inFlight = false;
+      failed(new Error(msg.message));  // Only the first settles the start: later errors are counted.
+      for (const slot of slots.values()) slot.waiter?.reject(new Error(msg.message));
+      return;
+    }
+    const slot = slots.get(msg.slot);
+    if (msg.type === "refused") return slot?.waiter?.reject(new Error(`${msg.name}: the worker refused its manifest`));
+    if (msg.type === "theme" && slot) {
+      slot.look = msg.look;
+      slot.tone = null;
+      seen.warm[msg.name] = msg.warm_ms;
+      if (slot.waiter && !slot.waiter.rows) slot.waiter.resolve();
+      else forceNext = true;
+      return;
+    }
+    if (msg.type !== "rows") return;
+    inFlight = false;
+    seen.p50 = msg.p50;
+    seen.p99 = msg.p99;
+    seen.memory = msg.memory;
+    for (const f of msg.frames) {
+      const target = slots.get(f.slot);
+      if (!target) {
+        spare.push(f.rows);
+        continue;
+      }
+      if (target.rows) spare.push(target.rows.buffer);
+      target.rows = new Float32Array(f.rows, 0, f.count * 12);
+      target.count = f.count;
+      target.layout = f.layout;
+      target.ember = f.layout?.ember ?? 0;
+      if (target.waiter?.rows) target.waiter.resolve();
+    }
+    if (spare.length > 6) spare.length = 6;
+  }
+
+  function requestRows() {
+    if (!worker || inFlight || !slots.size) return;
+    inFlight = true;
+    inputs.reduced = presence.reduced();
+    const buffers = spare;
+    spare = [];
+    worker.postMessage({ type: "frame", now: performance.now(), inputs, buffers, force: forceNext }, buffers);
+    forceNext = false;
+  }
+
+  async function manifestOf(name) {
+    const load = window.RookNative?.fetch ?? fetch;
+    const response = await load(`/themes/${encodeURIComponent(name)}/manifest.json`, { cache: "no-cache" });
+    if (!response.ok) throw new Error(`${name}: manifest HTTP ${response.status}`);
+    return response.json();
+  }
+
+  // Configures a theme in the worker. A new one warms and plays its opening out of sight, and this waits for its
+  // first rows. One already live takes the new picks in place, without a jump.
+  async function prepare(name, options) {
+    await ensureWorker();
+    let manifest = options.manifest ?? await manifestOf(name);
+    if (options.picks) manifest = { ...manifest, picks: options.picks };
+    const live = Boolean(slots.get(name)?.rows);
+    const slot = slots.get(name) ?? { look: null, rows: null, count: 0, layout: null, ember: 0, tone: null };
+    slots.set(name, slot);
+    const formed = new Promise((resolve, reject) => { slot.waiter = { resolve, reject, rows: !live }; });
+    inputs.reduced = presence.reduced();
+    worker.postMessage({ type: "theme", slot: name, name, manifest, inputs, roster, prime: live ? 0 : PRIME,
+                         commands: live ? [] : [command, ...(level === null ? [] : [`level ${level}`])] });
+    presence.wake();
+    try {
+      await formed;
+    } finally {
+      slot.waiter = null;
+    }
+  }
+
+  function drop(name) {
+    const slot = slots.get(name);
+    if (!slot) return;
+    if (slot.rows) spare.push(slot.rows.buffer);
+    slots.delete(name);
+    worker?.postMessage({ type: "drop", slot: name });
+  }
+
+  async function switchTo(to, options) {
+    if (wanted !== to) return;  // A later choice is queued: go straight to it.
+    attach();
+    if (to !== "devs") {
+      try {
+        await prepare(to, options);
+      } catch (error) {
+        if (to !== showing) drop(to);
+        throw error;
+      }
+    }
+    if (to === showing) return;
+    if (wanted !== to) {  // Formed for nothing: a newer choice came in meanwhile.
+      drop(to);
+      return;
+    }
+    const from = showing;
+    emit("start", from, to);
+    if (options.transition === "none" || presence.reduced()) {
+      showing = to;
+      if (from !== "devs") drop(from);
+      emit("end", from, to);
+      presence.wake();
+      return;
+    }
+    await new Promise((done) => {
+      change = { from, to, age: 0, done };
+      showing = to;
+      presence.wake();
+    });
+  }
+
+  function finish() {
+    const { from, to, done } = change;
+    change = null;
+    if (from !== "devs") drop(from);
+    emit("end", from, to);
+    done();
+  }
+
+  // The shared progress of a change, 0 to 1, or 1 when none is running.
+  function veil() {
+    return change ? 1 - Math.pow(1 - Math.min(1, change.age / VEIL), 1.7) : 1;
+  }
+
+  function mix(a, b, w) {
+    return a.map((v, i) => v + (b[i] - v) * w);
+  }
+
+  function toneOf(name, dust) {
+    if (name === "devs") return dust.devsTone;
+    const slot = slots.get(name);
+    if (!slot?.look) return dust.devsTone;
+    if (!slot.tone || slot.toneOf !== dust) {
+      slot.tone = dust.toneOf(slot.look);
+      slot.toneOf = dust;
+    }
+    return slot.tone;
+  }
+
+  function tone(dust) {
+    if (!change) return showing === "devs" ? null : toneOf(showing, dust);
+    const a = toneOf(change.from, dust);
+    const b = toneOf(change.to, dust);
+    const v = veil();
+    return { knee: mix(a.knee, b.knee, v), bloom: mix(a.bloom, b.bloom, v), hot: mix(a.hot, b.hot, v),
+             tint: mix(a.tint, b.tint, v), target: mix(a.target, b.target, v) };
+  }
+
+  function adapt(dt) {
+    const now = performance.now();
+    seen.frames += 1;
+    if (now - seen.windowAt >= 1000) {
+      seen.fps = seen.windowAt ? (seen.frames * 1000) / (now - seen.windowAt) : 0;
+      seen.frames = 0;
+      seen.windowAt = now;
+    }
+    const camera = presence.camera();
+    const key = camera ? `${camera.s.toFixed(4)},${camera.cy.toFixed(1)}` : "";
+    seen.still = key === seen.cameraKey ? seen.still + dt : 0;
+    seen.cameraKey = key;
+    seen.slowFor = (presence.stats.workMs ?? 0) > SLOW_MS ? seen.slowFor + dt : 0;
+    // A lower density only between moves, so the grains never change size mid-flight.
+    const next = DENSITIES[DENSITIES.indexOf(presence.dprCap()) + 1];
+    if (next && seen.slowFor >= 1 && seen.still >= 0.5 && !change) {
+      presence.setDprCap(next);
+      seen.slowFor = 0;
+    }
+  }
+
+  const provider = {
+    get devs() { return showing === "devs" || change?.from === "devs"; },
+    balance() {
+      if (!change) return BALANCE[showing];
+      return BALANCE[change.from] + (BALANCE[change.to] - BALANCE[change.from]) * veil();
+    },
+    frame() {
+      const v = veil();
+      const side = (name) => (!change ? null : name === change.to ? [v, 1] : name === change.from ? [v, 2] : null);
+      const sets = [];
+      for (const name of change ? [change.from, change.to] : [showing]) {  // The old under the new.
+        const slot = name === "devs" ? null : slots.get(name);
+        if (!slot?.rows || !slot.look) continue;
+        sets.push({ rows: slot.rows, count: slot.count, look: slot.look, active: 1792, ember: slot.ember,
+                    veil: side(name) });
+      }
+      const devsVeil = change && (change.from === "devs" || change.to === "devs") ? side("devs") : null;
+      const layerVeil = change && FLIGHTS[change.from] !== FLIGHTS[change.to] ? [v, FLIGHTS[change.to] ? 1 : 2] : null;
+      return { devs: provider.devs, devsVeil, layerVeil, sets, tone };
+    },
+    mood(value) {
+      command = value;
+      level = null;
+      worker?.postMessage({ type: "form", command: value });
+    },
+    level(value) {
+      level = Math.round(value * 1000) / 1000;
+      worker?.postMessage({ type: "form", command: `level ${level}` });
+    },
+    busy() {
+      return Boolean(change) || [...slots.values()].some((s) => s.waiter) || inputs.open !== openTo ||
+        (slots.size > 0 && (inputs.show_agents || inputs.open > 0));
+    },
+    paced(dt) {
+      if (change) {
+        change.age += dt;
+        if (change.age >= VEIL) finish();
+      }
+      inputs.open += (openTo - inputs.open) * (1 - Math.exp(-5 * dt));
+      if (Math.abs(openTo - inputs.open) < 0.002) inputs.open = openTo;
+      requestRows();
+      adapt(dt);
+    },
+  };
+
+  return {
+    // name: devs, koi-pond or neo. options: transition ("disperse", the default, or "none"), manifest (else fetched
+    // from /themes/<name>/manifest.json) and picks (the owner's icon choices). Resolves once the change has played.
+    setTheme(name, options = {}) {
+      const to = ALIASES[name] ?? name;
+      if (!(to in BALANCE)) return Promise.reject(new Error(`RookDust: no theme named ${name}`));
+      wanted = to;
+      const run = queue.then(() => switchTo(to, options));
+      queue = run.catch(() => {});
+      return run;
+    },
+    // The page's camera, as RookPresence.setCamera: {s, cy, rx, ry} in CSS px. The theme's balance goes on top.
+    setCamera(value) {
+      presence.setCamera(value);
+    },
+    // Koi Pond's inputs: open (0 to 1, the pond's agents out), closing, show_agents and family (colours by agent).
+    setInputs(values) {
+      const { open, ...rest } = values;
+      Object.assign(inputs, rest);
+      if (Number.isFinite(open)) openTo = Math.max(0, Math.min(1, open));
+      presence.wake();
+    },
+    // Koi Pond's agents: {agents: [{id, family, seed, children, name_half, landed}], fit: {scale, rx, ry, y, left,
+    // right}, hero_y}, in form units. Effects: {kind: launch, send, report, complete or hover, id}.
+    roster(value) {
+      roster = value;
+      worker?.postMessage({ type: "roster", value });
+      presence.wake();
+    },
+    effect(value) { worker?.postMessage({ type: "effect", value }); presence.wake(); },
+    // Koi Pond's placements for names and taps (form units about Rook), from the theme whose names show.
+    layout() {
+      const name = change && change.age / VEIL < 0.45 ? change.from : showing;
+      return slots.get(name)?.layout ?? null;
+    },
+    // Names fade out over the first 45% of a change and back over the rest.
+    labelAlpha() {
+      if (!change) return 1;
+      const p = Math.min(1, change.age / VEIL);
+      return p < 0.45 ? 1 - p / 0.45 : (p - 0.45) / 0.55;
+    },
+    labelTheme() { return change && change.age / VEIL < 0.45 ? change.from : showing; },
+    on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    theme: () => showing,
+    changing: () => (change ? { from: change.from, to: change.to, progress: veil() } : null),
+    stats() {
+      const dust = presence.gl();
+      return { theme: showing, changing: change ? { from: change.from, to: change.to, progress: veil() } : null,
+               fps: Math.round(seen.fps * 10) / 10, frameMs: presence.stats.frameMs ?? 0,
+               workMs: presence.stats.workMs ?? 0, drawMs: presence.stats.drawMs ?? 0,
+               worker: { running: Boolean(worker), p50: seen.p50, p99: seen.p99, memory: seen.memory },
+               dprCap: presence.dprCap(), gl: Boolean(dust), half: dust?.half ?? null, probe: dust?.probe?.value ?? null,
+               warmMs: { ...seen.warm }, slots: [...slots.keys()], errors: seen.errors, error: seen.error };
+    },
+  };
+})();
+window.RookDust = RookDust;

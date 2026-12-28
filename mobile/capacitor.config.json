@@ -1,0 +1,16 @@
+{
+  "appId": "com.rook.companion",
+  "appName": "Rook",
+  "webDir": "www",
+  "server": { "hostname": "localhost", "androidScheme": "https" },
+  "android": {
+    "resolveServiceWorkerRequests": false,
+    "allowMixedContent": false,
+    "loggingBehavior": "none"
+  },
+  "plugins": {
+    "CapacitorHttp": { "enabled": false, "disabled": true },
+    "CapacitorCookies": { "enabled": false, "disabled": true },
+    "SystemBars": { "insetsHandling": "css" }
+  }
+}

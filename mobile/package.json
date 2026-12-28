@@ -1,0 +1,22 @@
+{
+  "name": "rook-companion",
+  "version": "0.1.0",
+  "private": true,
+  "engines": { "node": "22.22.0" },
+  "packageManager": "pnpm@10.33.0",
+  "scripts": {
+    "sync": "node scripts/sync-web.mjs && cap sync android",
+    "preview": "node scripts/sync-web.mjs --preview"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.7.2",
+    "@capacitor/app": "8.1.3",
+    "@capacitor/core": "8.7.2",
+    "@capacitor/haptics": "8.0.3",
+    "@capacitor/ios": "8.7.2",
+    "@capacitor/keyboard": "8.0.7",
+    "@capacitor/network": "8.0.2",
+    "@capacitor-community/keep-awake": "8.0.1"
+  },
+  "devDependencies": { "@capacitor/cli": "8.7.2" }
+}
