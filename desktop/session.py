@@ -363,7 +363,7 @@ class SpeechStore:
         self.max_clips = max_clips
         self.max_bytes = max_bytes
         self.ttl_seconds = ttl_seconds
-        self._items = OrderedDict()  # speech_id -> (device_id, turn, content_type, data, created_mono)
+        self._items = OrderedDict()  # speech_id -> (device_id, turn, content_type, data, created_mono, text, index)
         self._bytes = 0
         self._lock = threading.Lock()
 
@@ -377,7 +377,7 @@ class SpeechStore:
             _, entry = self._items.popitem(last=False)
             self._bytes -= len(entry[3])
 
-    def put(self, device_id, turn, content_type, data, now=None):
+    def put(self, device_id, turn, content_type, data, now=None, *, text=None, index=None):
         """Store one rendered clip and return its opaque id, or None if it exceeds max_bytes."""
         if not isinstance(data, bytes) or len(data) > self.max_bytes:
             return None
@@ -385,7 +385,7 @@ class SpeechStore:
         speech_id = secrets.token_urlsafe(18)
         with self._lock:
             self._prune(stamp)
-            self._items[speech_id] = (device_id, turn, content_type, data, stamp)
+            self._items[speech_id] = (device_id, turn, content_type, data, stamp, text, index)
             self._bytes += len(data)
             self._prune(stamp)
         return speech_id
@@ -399,6 +399,22 @@ class SpeechStore:
             if entry is None or entry[0] != device_id:
                 return None
             return (entry[2], entry[3])
+
+    def playback(self, device_id, turn, speech_id, cut):
+        """Use the words rendered for this device. A whole-turn replay has no stream index."""
+        with self._lock:
+            self._prune(time.monotonic())
+            if speech_id == f"turn:{turn}":
+                speech_id = next((key for key, entry in reversed(self._items.items())
+                                  if entry[:2] == (device_id, turn) and entry[6] is None), None)
+            entry = self._items.get(speech_id)
+            if entry and entry[:2] == (device_id, turn) and entry[5]:
+                waiting = []
+                if cut and entry[6] is not None:
+                    for key, other in self._items.items():
+                        if other[:2] == entry[:2] and other[6] is not None and other[6] > entry[6]:
+                            waiting.append(dict(id=key, text=other[5], state="queued", heard="", middle="", unheard=other[5]))
+                return speech_id, entry[5], entry[6], waiting
 
     def drop_turn(self, turn):
         """Drop every stored clip belonging to turn."""
@@ -836,7 +852,8 @@ class PhoneSession:
             if fmt == "m4a" and ctype != "audio/mp4":
                 converted = await asyncio.to_thread(server._transcode_bytes_to_m4a, data)
                 if converted:
-                    new_id = self.speech_store.put(device_id, turn_id, "audio/mp4", converted)
+                    new_id = self.speech_store.put(device_id, turn_id, "audio/mp4", converted,
+                                                   text=self._turn_text.get(turn_id))
                     if new_id:
                         self._turn_speech[fmt_key] = new_id
                     return "audio/mp4", converted
@@ -857,7 +874,7 @@ class PhoneSession:
                 converted = await asyncio.to_thread(server._transcode_bytes_to_m4a, data)
                 if converted:
                     ctype, data = "audio/mp4", converted
-            new_id = self.speech_store.put(device_id, turn_id, ctype, data)
+            new_id = self.speech_store.put(device_id, turn_id, ctype, data, text=text)
             if new_id:
                 self._turn_speech[fmt_key] = new_id
                 self._turn_speech.setdefault(turn_id, new_id)
@@ -873,6 +890,19 @@ class PhoneSession:
             if kind in ("draft", "speech") and isinstance(data.get("text"), str):  # The reply's text: no sense spelling.
                 data = {**data, "text": speech.shown(data["text"])}
             self.publish(server.Event(kind, {**data, "live": True}))
+
+    def narration(self, turn, payload):
+        if (self._turn_origin.get(turn, {}).get("source") in journal.SILENT_FRONT_SOURCES
+                or turn in self.c.backend_silent_turns
+                or (turn == self.c.latest_turn and self.c.turn_source in journal.SILENT_FRONT_SOURCES)):
+            return
+        self.live("narration", payload)
+
+    def current_narration(self, requests):
+        visible = {row["turn"] for row in requests}
+        return {turn: self.c.narration(turn, note) for turn, note in self.c.deliveries.items()
+                if note["pieces"] and (turn in visible or note.get("front") and
+                                       note.get("source") not in journal.SILENT_FRONT_SOURCES)}
 
     # Live activity and drafts. Each is called only when a client is attached: the caller checks subscribers first.
     def title_of(self, thread):
@@ -992,7 +1022,7 @@ class PhoneSession:
                         print("rook: speech render skipped: voice unavailable", file=sys.stderr)
                     continue
                 content_type, data = rendered
-                speech_id = self.speech_store.put(device_id, turn, content_type, data)
+                speech_id = self.speech_store.put(device_id, turn, content_type, data, text=text, index=index)
                 if speech_id is None:
                     print("rook: speech render skipped: clip exceeds store cap", file=sys.stderr)
                     continue
@@ -1083,6 +1113,12 @@ class PhoneSession:
                     self._turn_origin.get(data.get("turn"), {}).get("source") in journal.SILENT_FRONT_SOURCES):
                 continue
             out.append(server.Event(kind, self._annotate_route(kind, data, replay=True, seq=seq), seq))
+        # EventSource can reconnect without a new snapshot. Live playback changes have no sequence to replay.
+        if self.paired_subscribers:
+            snapshot = await asyncio.to_thread(journal.read_snapshot, self.c.journal.file, self.c.journal.client)
+            narration = {r["turn"]: r["delivery"] for r in snapshot["requests"] if r.get("delivery")}
+            narration.update(self.current_narration(snapshot["requests"]))
+            out.extend(server.Event("narration", dict(payload, live=True)) for payload in narration.values())
         return out
 
     async def watch_lists(self):
@@ -1180,6 +1216,7 @@ class PhoneSession:
         live["activity"] = self.running_activity()
         if device_id != "local-presence":
             live["presence"] = await self.presence()
+        live["narration"] = self.current_narration(durable["requests"])
         return {"protocol": PROTOCOL, **durable, **live, "work": listed, "mailbox": mail,
                 "focus": focus and {"topic": focus.get("topic"), "until": focus.get("until")}}
 
@@ -1264,6 +1301,8 @@ class PhoneSession:
             return await self.answer_card(device_id, body)
         if body.get("kind") == "stop":
             return await self.stop_command(device_id, body)
+        if body.get("kind") in ("playback_cut", "playback_end"):
+            return await self.playback_command(device_id, body)
         raise server.CommandError(400, "Rook does not know that command.")
 
     async def presence_command(self, device_id, body):
@@ -1666,6 +1705,51 @@ class PhoneSession:
         finally:
             self.release_images(device_id, command_id)
         self.c.journal_write("command_done", device_id, command_id, "dispatched")
+
+    async def playback_command(self, device_id, body):
+        turn, clip = body.get("turn"), body.get("clip")
+        elapsed, duration = body.get("elapsed"), body.get("duration")
+        cut = body["kind"] == "playback_cut"
+        if (not isinstance(turn, str) or not isinstance(clip, str)
+                or not all(type(n) in (int, float) and 0 <= n <= sys.float_info.max for n in (elapsed, duration))
+                or not duration or elapsed > duration or cut == (elapsed == duration)):
+            raise server.CommandError(400, "Invalid playback position.")
+        fingerprint = hashlib.sha256(json.dumps([body["kind"], turn, clip, elapsed, duration]).encode()).hexdigest()
+        status, _, row = await self.admit(device_id, body["id"], fingerprint, body["kind"])
+        if status == "conflict":
+            raise server.CommandError(409, "That command id was already used for another command.")
+        stale = {"ok": False, "error": "stale"}
+        if status == "duplicate":
+            return json.loads(row["result"]) if row["result"] else stale
+        record = self.c.journal
+        rows = await asyncio.to_thread(
+            record.read, "SELECT text, delivery FROM requests WHERE turn = ? AND coalesce(brain, client) = ? "
+            f"AND source NOT IN {journal.SILENT_SQL}", (turn, record.client))
+        rendered = self.speech_store.playback(device_id, turn, clip, cut)
+        result = stale
+        if rows and rendered:
+            clip, text, index, waiting = rendered
+            note = self.c.deliveries.get(turn)
+            if not (note and note["pieces"]) and rows[0]["delivery"]:
+                note = json.loads(rows[0]["delivery"])
+            note = note or self.c.new_delivery(user_text=rows[0]["text"])
+            pieces = note["pieces"]
+            if not pieces or (note.get("phone") and not note["pending"] and index == len(pieces)
+                              and all(p["state"] == "played" for p in pieces)):
+                parts = self.c.split_at(text, elapsed, duration) if cut else (text, "", "")
+                piece = dict(id=clip, text=text, state="cut" if cut else "played", heard=parts[0], middle=parts[1],
+                             unheard=parts[2], duration=duration, elapsed=elapsed)
+                note = dict(note, phone=True, pending=cut, at=time.time(), pieces=[*pieces, piece, *waiting])
+                if cut:
+                    note["why"] = "cut"
+                    saved = self.c.save_delivery(turn, note)
+                else:
+                    saved = self.c.journal_write("set_delivery", turn, note)
+                if saved and await asyncio.wrap_future(saved):
+                    self.narration(turn, journal.narration(turn, note))
+                    result = {"ok": True}
+        self.c.journal_write("command_done", device_id, body["id"], "done", result)
+        return result
 
     async def stop_command(self, device_id, body):
         """Stop the turn the device names, as the desk's Stop does, if it is the one running. Every device has the

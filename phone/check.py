@@ -274,6 +274,8 @@ def _serve_real(scratch, local_token=None):
             self.seq = 100
             self.subscribers = []
             self.requests = {r["turn"]: r for r in standin.fixture_requests("full", now)}
+            self.narration = {}
+            self.playback = []
             self.card = None
             self.state = "resting"
             self.commands = {}
@@ -290,6 +292,8 @@ def _serve_real(scratch, local_token=None):
 
         def emit(self, kind, data, seq=None, live=False):
             with self.lock:
+                if kind == "narration":
+                    standin.remember_narration(self, data)
                 if live:
                     ev = server_mod.Event(kind=kind, data=data, seq=None)
                 elif seq is None:
@@ -309,7 +313,7 @@ def _serve_real(scratch, local_token=None):
                 reqs = sorted(self.requests.values(), key=lambda r: r["at"])[-20:]
                 return {"cursor": self.seq, "state": self.state, "requests": reqs, "card": self.card, "notices": [],
                         "work": standin.WORK, "mailbox": {"open": 0, "items": []}, "dark": False, "focus": None,
-                        "restart": None, "presence": self.presence}
+                        "restart": None, "presence": self.presence, "narration": self.narration}
 
         def center(self, section, params):
             if section == "flights":
@@ -390,6 +394,9 @@ def _serve_real(scratch, local_token=None):
                 if self.presence is None:
                     raise server_mod.CommandError(400, "The icon is unavailable.")
                 return {"ok": True, "presence": self.presence}
+            if data.get("kind") in ("playback_cut", "playback_end"):
+                self.playback.append(data)
+                return {"ok": True}
             if data.get("kind") == "card":
                 self.card_answers.append(data)
                 ok = self.resolve_card(data.get("card"))
@@ -468,7 +475,8 @@ def _serve_real(scratch, local_token=None):
         elif do == "record":
             return {"stream_starts": list(session.stream_starts), "command_ids": list(session.command_ids),
                     "command_bodies": list(session.command_bodies),
-                    "card_answers": list(session.card_answers), "turns": sorted(session.requests)}
+                    "card_answers": list(session.card_answers), "turns": sorted(session.requests),
+                    "playback": list(session.playback)}
         return {}
 
     def shutdown():
@@ -2355,7 +2363,7 @@ SIMULATED_CAPACITOR = r"""
         const source = new EventSource(path);
         stream = { source, id };
         mock.opens++;
-        for (const type of ["open", "error", "snapshot", "state", "request", "speech", "card", "lists", "presence", "center"]) {
+        for (const type of ["open", "error", "snapshot", "state", "request", "speech", "narration", "card", "lists", "presence", "center"]) {
           source.addEventListener(type, (event) => emit("stream", {
             id, type, data: event.data, lastEventId: event.lastEventId,
           }));
@@ -2401,6 +2409,7 @@ def check_native_bridge(phone):
     assert phone.js("rookCheckNative.media.startsWith('/native-media/speech/turn/t-102?')")
     phone.js("document.querySelector('[data-turn=\"t-102\"] .answer-play').click()")
     phone.wait("!voice.playing && voice.els.every(el => !el.dataset.blob)")
+    phone.js("playbackReport")
     assert phone.js("""(async () => {
         const view = new Uint8Array([1, 2, 3, 4, 5]).subarray(1, 4);
         const r = await RookNative.fetch(new Request(location.origin + '/image', {
@@ -2558,6 +2567,40 @@ def check_command_return(phone):
     })()""")
 
 
+def check_narration(phone, base, hook):
+    turn = "t-102"
+    line = turn_of(turn, ".answer")
+    said = texts(line + " .word.said")
+    waiting = dict(id="later", state="queued", text="Do not show this yet.")
+    piece = dict(id="now", state="speaking", text=standin.LONG_ANSWER.split("\n\n")[0],
+                 started_at=time.time(), duration=3, elapsed=0)
+    hook({"do": "emit", "kind": "request", "data": dict(turn=turn, state="working", answer=None)})
+    live(hook, "draft", turn=turn, text="An unaligned draft.")
+    live(hook, "narration", turn=turn, active_id="now", paused=False, pieces=[piece, waiting])
+    phone.wait(f"{said}.length > 0")
+    count = phone.js(f"{said}.length")
+    live(hook, "activity", turn=turn, kind="running", label="Running a command.")
+    live(hook, "draft", turn=turn, text="")
+    phone.wait(f"{said}.length > {count} && !app.drafts.has('t-102')")
+    assert phone.js(text_of(line)) == piece["text"]
+    piece.update(state="paused", elapsed=1.5)
+    live(hook, "narration", turn=turn, active_id="now", paused=True, pieces=[piece, waiting])
+    phone.wait(f"{text_of(line + ' .cut-mark')} === 'Paused' && {said}.length === 6")
+    phone.go(base)
+    phone.wait(f"app.connected && {text_of(line + ' .cut-mark')} === 'Paused'")
+    time.sleep(0.35)
+    assert phone.js(f"{said}.length") == 6
+    piece.update(state="cut", heard="The phone build", middle="is on its branch", unheard="and its check passes.")
+    live(hook, "narration", turn=turn, active_id=None, paused=False, pieces=[piece, waiting])
+    for reload in (False, True):
+        if reload:
+            phone.go(base)
+        phone.wait(f"app.connected && {text_of(line + ' .cut-mark')} === 'Interrupted'")
+        for state, key in (("said", "heard"), ("middle", "middle"), ("unheard", "unheard")):
+            assert phone.js(texts(line + " .word." + state)) == piece[key].split()
+        assert phone.js("!!document.querySelector('[data-turn=t-102] .answer-details-toggle')")
+
+
 def matrix(scratch, out=None):
     """Check the app and bridge at every supported viewport in both launch modes."""
     if out is not None:
@@ -2609,8 +2652,13 @@ def matrix(scratch, out=None):
                     phone.shot(out / f"{mode}-{width}x{height}-chat.png")
                 if width == 360:
                     check_theme_sync(phone, base, hook)
+                if not native and width == SIZES[0][0] and out is None:
+                    check_narration(phone, base, hook)
                 if native:
                     check_native_bridge(phone)
+                    report = hook({"do": "record"})["playback"][-1]
+                    assert report["kind"] == "playback_cut" and report["turn"] == "t-102"
+                    assert 0 < report["elapsed"] < report["duration"]
                 else:
                     check_command_return(phone)
                     assert phone.js("RookNative.storageKey('rook.outbox')") == "rook.outbox"

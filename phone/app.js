@@ -41,6 +41,7 @@ const app = {
   work: [],
   activity: new Map(),  // turn -> [{kind, label, detail, icon}], live only
   drafts: new Map(),  // turn -> the answer so far, live only
+  narration: new Map(),  // turn -> the server's playback ledger
   lastId: 0,
   stream: null,
   connected: false,
@@ -291,10 +292,45 @@ function isPlayingTurn(turnId) {
   return Boolean(turnId && voice.playing && voice.queue?.turn === turnId);
 }
 
+function markCut(line, piece) {
+  const words = [...line.querySelectorAll(".word")];
+  const tokens = (text) => text?.match(/\S+/g) ?? [];
+  const cut = tokens(piece.text);
+  const start = words.findIndex((_, i) => cut.every((word, j) => words[i + j]?.textContent === word));
+  if (start < 0) return false;
+  const middle = start + tokens(piece.heard).length;
+  const end = middle + tokens(piece.middle).length;
+  words.forEach((word, i) => word.classList.add(i < middle ? "said" : i < end ? "middle" : "unheard"));
+  words.at(-1).after(make("span", "cut-mark", "Interrupted"));
+  return true;
+}
+
+function narrationLine(piece) {
+  const line = make("p", "narration", piece.text);
+  const wrapper = make("div");
+  wrapper.append(line);
+  wordsOf(wrapper);
+  if (piece.state === "cut") markCut(line, piece);
+  else if (piece.state === "played") line.querySelectorAll(".word").forEach((w) => w.classList.add("said"));
+  else {
+    line.dataset.state = piece.state;
+    lightNarration(line, piece);
+    if (piece.state === "paused") line.append(make("span", "cut-mark", "Paused"));
+  }
+  return line;
+}
+
 function drawBody(x, draft, steps) {
   if (x.phase === "failed") {
     return [make("p", "turn-note turn-error",
                  x.old ? x.error : `Rook did not take this request. ${x.error ?? ""}`.trim())];
+  }
+  const spoken = app.narration.get(x.turn)?.pieces.filter((p) =>
+    ["played", "speaking", "paused", "cut"].includes(p.state)) ?? [];
+  if (spoken.length && (!x.answer || IN_FLIGHT.has(x.state) || spoken.some((p) => ["speaking", "paused"].includes(p.state)))) {
+    const answer = make("div", "answer");
+    answer.append(...spoken.map(narrationLine));
+    return [answer];
   }
   if (x.answer || draft) {
     const answer = make("div", x.answer ? "answer" : "answer draft");
@@ -312,6 +348,10 @@ function drawBody(x, draft, steps) {
     const expanded = openDetails.has(key);
     renderAnswer(lead, answer);
     if (x.turn) wordsOf(answer);
+    const last = spoken.at(-1);
+    if (last?.state === "cut" && !isPlayingTurn(x.turn) && !markCut(answer, last)) {
+      answer.prepend(narrationLine(last));
+    }
     let fold = null;
     if (details) {
       fold = make("div", "fold answer-details");
@@ -514,12 +554,21 @@ function render() {
   const keep = new Set(visible.map((x) => x.key));
   for (const [key, slot] of drawn) if (!keep.has(key)) { slot.el.remove(); drawn.delete(key); }
   let last = $("empty");
+  speakingLines.clear();
   for (const x of visible) {
+    const narration = app.narration.get(x.turn);
+    const slot = drawn.get(x.key);
+    if (slot && slot.narration !== narration) slot.sigs.body = null;
     const el = drawExchange(x);
+    drawn.get(x.key).narration = narration;
+    const active = narration?.pieces.find((p) => p.state === "speaking");
+    const line = active && el.querySelector('.narration[data-state="speaking"]');
+    if (line) speakingLines.set(line, active);
     if (last.nextElementSibling !== el) last.after(el);  // Moves only what is out of order.
     last = el;
   }
   $("empty").hidden = visible.length > 0;
+  if (speakingLines.size) wake();
   const actions = firstTurn()?.querySelector(".answer-actions");
   if (actions && actions !== previous) requestAnimationFrame(clearDock);
   renderPresence();
@@ -967,6 +1016,7 @@ function dropBlob(el) {
 }
 
 function pieceEnded(event) {
+  if (event.target === voice.els[voice.cur]) reportPlayback(true);
   dropBlob(event.target);
   const q = voice.queue;
   voice.playing = false;
@@ -1028,7 +1078,21 @@ function speechFailed(turn) {
   note("Rook's voice did not play on this phone. The answer is below in text.", 12);
 }
 
+let playbackReport = Promise.resolve();
+function reportPlayback(ended) {
+  const el = voice.els[voice.cur];
+  if (!voice.playing || !voice.queue || !el?.dataset.piece || el.error || !Number.isFinite(el.duration) || el.duration <= 0) return;
+  const elapsed = ended ? el.duration : el.currentTime;
+  if (!ended && (!(elapsed > 0) || elapsed >= el.duration)) return;
+  const body = { id: newId(), kind: ended ? "playback_end" : "playback_cut", turn: voice.queue.turn,
+    clip: el.dataset.piece, elapsed, duration: el.duration };
+  playbackReport = playbackReport.then(() => api("/command", body, { keepalive: true })).catch(() => {
+    if (!ended) note("Rook could not save where playback stopped.");
+  });
+}
+
 function stopSpeech(mute = true) {
+  reportPlayback(false);
   if (mute && voice.queue) voice.muted.add(voice.queue.turn);
   for (const el of voice.els) {
     el.pause();
@@ -1151,7 +1215,8 @@ function deliverWalkawayUpdate(turnId, preview) {
 const stops = new Map();  // turn -> "sent" | "stale"
 
 function renderStop() {
-  const turn = runningTurn();
+  const turn = (voice.playing && voice.queue?.turn) || app.exchanges.find((x) => app.narration.get(x.turn)?.active_id)?.turn
+    || runningTurn();
   const show = Boolean(turn) && !$("ask-text").value.trim() && stops.get(turn) !== "stale";
   const button = $("ask-stop");
   button.hidden = !show;
@@ -1166,6 +1231,11 @@ async function stopTurn() {
   const turn = button.dataset.turn;
   if (!turn) return;
   button.disabled = true;
+  if (voice.queue?.turn === turn) {
+    stopSpeech();
+    await playbackReport;
+    if (!app.exchanges.some((x) => x.turn === turn && IN_FLIGHT.has(x.state))) return render();
+  }
   try {
     const { data } = await api("/command", { id: newId(), kind: "stop", turn });
     if (data.ok) stops.set(turn, "sent");
@@ -1733,7 +1803,15 @@ const APPLY = {
     const steps = app.activity.get(d.turn) ?? [];
     steps.push({ kind: d.kind, label: d.label, detail: d.detail, icon: d.icon, n: ++stepCount });
     app.activity.set(d.turn, steps.slice(-TRAIL_MAX));
-    app.drafts.delete(d.turn);  // A tool call clears the answer so far.
+    app.drafts.delete(d.turn);  // Tool calls clear drafts. Playback has its own lifetime.
+  },
+  narration(d) {
+    if (!d.turn || !Array.isArray(d.pieces)) return;
+    // The two devices can have different wall clocks. Anchor the server's position to this phone's clock.
+    const active = d.pieces.find((p) => p.state === "speaking");
+    if (active) active.from = performance.now() - 1000 * (active.elapsed ?? (Date.now() / 1000 - active.started_at));
+    app.narration.set(d.turn, d);
+    captionFresh();
   },
   speech(d) {
     hearSpeech(d);
@@ -1836,6 +1914,11 @@ function applySnapshot(s) {
   app.work = s.work ?? app.work;
   const local = app.exchanges.filter((x) => x.cmd && !x.turn);
   app.exchanges = (s.requests ?? []).map(fromRequest).concat(local);
+  app.narration.clear();
+  for (const row of s.requests ?? []) {
+    if (row.delivery) APPLY.narration({ ...row.delivery, turn: row.turn });
+  }
+  for (const d of Object.values(s.narration ?? {})) APPLY.narration(d);
   // A phone that attaches mid-turn shows what Rook is doing at once. A line without a turn is the running turn's.
   const fresh = new Map();
   const running = app.exchanges.filter((x) => x.turn && IN_FLIGHT.has(x.state)).at(-1)?.turn;
@@ -2087,8 +2170,20 @@ function frame(dt) {
 
 // Word by word: while a reply plays, its words light up as far as the voice has got. A whole-turn clip knows its
 // length; pieces of a live answer are timed at the usual speaking rate.
+const speakingLines = new Map();
+function lightNarration(line, piece) {
+  const elapsed = piece.state === "speaking" ? (performance.now() - piece.from) / 1000 : piece.elapsed || 0;
+  const words = line.children;
+  const n = piece.duration > 0 ? Math.ceil(words.length * Math.min(1, elapsed / piece.duration)) : 0;
+  if (line.dataset.said !== String(n)) {
+    line.dataset.said = n;
+    Array.from(words).forEach((word, i) => word.classList.toggle("said", i < n));
+  }
+}
+
 let lit = { turn: null, n: -1 };
 function lightWords(now) {
+  for (const [line, piece] of speakingLines) lightNarration(line, piece);
   const turn = voice.playing ? voice.queue?.turn : null;
   if (!turn) {
     if (lit.turn) lit = { turn: null, n: -1 };
@@ -2096,7 +2191,7 @@ function lightWords(now) {
   }
   const el = voice.els[voice.cur];
   if (lit.turn !== turn) lit = { turn, n: -1, from: now };
-  const words = document.querySelectorAll(`.turn.playing[data-turn="${CSS.escape(turn)}"] .answer > :not(.answer-details) .word`);
+  const words = document.querySelectorAll(`.turn.playing[data-turn="${CSS.escape(turn)}"] .answer > :not(.answer-details,.narration) .word`);
   if (!words.length) return;
   let n;
   if (el?.dataset.piece?.startsWith("turn:") && Number.isFinite(el.duration) && el.duration > 0) {
@@ -2126,7 +2221,7 @@ function loop(now) {
   ui.last = now;
   const changed = frame(dt);
   lightWords(now);
-  const busy = changed || Object.values(ui.view).some((s) => s.moving) || voice.playing
+  const busy = changed || Object.values(ui.view).some((s) => s.moving) || voice.playing || speakingLines.size
     || voice.phase === "recording" || ui.ringLevel > 0.002;
   if (busy) requestAnimationFrame(loop);
   else looping = false;

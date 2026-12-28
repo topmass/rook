@@ -3818,7 +3818,7 @@ class Companion:
             self.morning_ids = frozenset(opened.morning_owed())
             roster_rows = opened.roster()
             self.journal = opened
-            self.deliveries = {row["turn"]: dict(row["delivery"], front=row["front"])
+            self.deliveries = {row["turn"]: dict(row["delivery"], front=row["front"], source=row["source"])
                                for row in opened.pending_deliveries()}
         except Exception as exc:  # Rook goes on without the record, and says so in one line with no text.
             print(f"rook: the request record is unavailable: {type(exc).__name__}", file=sys.stderr)
@@ -4409,6 +4409,7 @@ class Companion:
             "away_logged": False,
         }
         send(self.voice, {"type": "pause", "id": item, "seq": seq})
+        self.notify_narration(item)
         return {"ok": True, "paused": True, "phase": "pausing", "id": item, "seq": seq}
 
     def resume_speech(self):
@@ -4436,6 +4437,7 @@ class Companion:
             self.begin_media_duck()
         else:
             send(self.voice, cmd)
+        self.notify_narration(sp["item"])
         return {"ok": True, "paused": False, "phase": "resuming", "id": sp["item"], "seq": seq}
 
     def toggle_speech_pause(self):
@@ -7675,6 +7677,11 @@ class Companion:
             self.phone.stop_speech(turn)
             return True
         has_phone_speech = bool(turn is not None and self.phone and self.phone.has_speech(turn))
+        if turn is not None and turn not in self.pending_turns and any(
+                p["id"] in self.voice_texts for p in self.deliveries.get(turn, {}).get("pieces", ())):
+            self.stop_voice()
+            self.show_resting()
+            return True
         if turn is not None and turn not in self.pending_turns and not has_phone_speech:
             return False
         stopping = [turn] if turn is not None else list(self.pending_turns)
@@ -8784,6 +8791,7 @@ class Companion:
         self.thought_items.add(item_id)
         self.turn_thoughts.append(text)
         self.voice_texts[item_id] = text
+        self.queue_piece(item_id, text)
         self.note_speech_queued(item_id)
         self.log("thought", turn=self.latest_turn, text=text)
         self.send_speech({"type": "speak", "id": item_id, "text": text})
@@ -9100,6 +9108,7 @@ class Companion:
                     self.show(None, paused=True, level=0.0)
                     if self.phone:
                         self.phone.live("state", {"paused": True})
+                        self.notify_narration(sp["item"])
                     self.log("speech_paused", item=sp["item"], frame=sp["frame"], rate=sp["rate"])
                 continue
             if message.get("event") == "resumed":
@@ -9127,6 +9136,7 @@ class Companion:
                         self.speech_gap_handle = self.loop.call_later(0.15, self.keep_speaking_level)
                     if self.phone:
                         self.phone.live("state", {"paused": False})
+                        self.notify_narration(sp["item"])
                     self.log("speech_resumed", item=sp["item"], paused_seconds=round(sp["total_paused"], 1), frame=frame)
                 continue
             if problem := message.get("medium_voice"):  # A fallback to the small voice, or a medium stream that broke.
@@ -9144,6 +9154,7 @@ class Companion:
                 started = self.speech_started
                 if text:
                     self.speech_length = (item_id, message["seconds"])
+                    self.notify_narration(item_id)
                 if text and started and started[0] == item_id and item_id in self.playing and not self.speech_paused_ui():
                     # The caption follows the voice from here, so it ends with the voice.
                     self.show(None, seconds=message["seconds"],
@@ -9174,6 +9185,8 @@ class Companion:
                 if not message.get("muted") and self.stamp and item_id in self.stamp.get("said", ()):
                     self.stamp.setdefault("began", True)  # The owner begins to hear it, unless a give-back came first.
                 self.speech_started = (item_id, time.time(), time.monotonic())
+                if not message.get("muted"):
+                    self.notify_narration(item_id)
                 if not is_thought and self.latest_turn is not None and self.speech_turn != self.latest_turn:
                     self.speech_turn = self.latest_turn
                     self.journal_write("speech", self.latest_turn, "started")
@@ -13525,6 +13538,7 @@ class Companion:
             self._rt_voice_items.clear()
         context_note = "\n".join(self.cut_lines(note) for note in self.deliveries.values())
         delivery = self.new_delivery(user_text=text, front=True)
+        delivery["source"] = source
         if self.journal:
             try:
                 self.journal.front_turn_start(rt_turn_id, source=source, user_text=text, delivery=delivery)
@@ -17575,7 +17589,26 @@ class Companion:
         # The worker receives a snapshot. Later speech events replace pieces, never mutate earlier snapshots.
         self.deliveries = {**self.deliveries, turn: note}
         if self.journal:
-            self.journal_write("set_delivery", turn, dict(note))
+            return self.journal_write("set_delivery", turn, dict(note))
+
+    def narration(self, turn, note):
+        payload = journal.narration(turn, note)
+        for piece in payload["pieces"]:
+            item = piece["id"]
+            if piece["state"] == "queued" and item in self.playing and item in self.voice_texts:
+                if clock := self.piece_clock(item, self.voice_texts[item]):
+                    paused = bool(self.speech_pause and self.speech_pause.get("item") == item
+                                  and self.speech_pause["phase"] in ("pausing", "paused", "resuming"))
+                    payload.update(active_id=item, paused=paused)
+                    piece.update(clock, state="paused" if paused else "speaking")
+        return payload
+
+    def notify_narration(self, item):
+        if self.phone and getattr(self.phone, "subscribers", None):
+            for turn, note in self.deliveries.items():
+                if note.get("source") not in SILENT_FRONT_SOURCES and any(p["id"] == item for p in note["pieces"]):
+                    self.phone.narration(turn, self.narration(turn, note))
+                    break
 
     def clear_playback(self, turns):
         if turns:
@@ -17588,11 +17621,14 @@ class Companion:
         if not turn:
             return
         note = self.deliveries.get(turn) or relay_note or self.new_delivery(user_text=getattr(self, "reply_request", ""))
+        if turn == self.latest_turn:
+            note["source"] = self.turn_source
         piece = dict(id=item, text=text, state="queued", heard="", middle="", unheard=text)
         note["pieces"] = [*note["pieces"], piece]
         if self.stamp and self.stamp["turn"] == turn:
             self.attach_stamp(note, self.stamp)
         self.save_delivery(turn, note)
+        self.notify_narration(item)
 
     def attach_stamp(self, note, stamp):
         note["entries"] = [entry[:3] for entry in (*stamp.get("along", ()), *stamp.get("news", ()))
@@ -17617,17 +17653,20 @@ class Companion:
             if not piece:
                 continue
             text = piece["text"]
+            clock = self.piece_clock(item, text)
             if state == "played":
                 parts = text, "", ""
+                if clock:
+                    clock["elapsed"] = clock["duration"]
             elif state == "muted":
                 parts = "", "", text
             else:
-                parts = self.split_piece(item, text)
+                parts = self.split_piece(item, text, clock)
                 if state == "cut" and not parts[1]:
                     state = "queued"
             if item in self.reply_said:
                 self.reply_said[item][1] = parts
-            updated = dict(piece, state=state, heard=parts[0], middle=parts[1], unheard=parts[2])
+            updated = dict(piece, state=state, heard=parts[0], middle=parts[1], unheard=parts[2], **(clock or {}))
             note["pieces"] = [updated if p is piece else p for p in note["pieces"]]
             if state != "played":
                 note.update(at=time.time(), why=state)
@@ -17636,6 +17675,7 @@ class Companion:
                     if state in ("failed", "muted"):
                         self.stamp["speech_failed"] = True
             self.save_delivery(turn, note)
+            self.notify_narration(item)
             if state == "played" and note.get("ready"):
                 self.delivery_ready(turn)
             return turn, note
@@ -17658,13 +17698,11 @@ class Companion:
                             paused_seconds=max(1.0, round(total_p, 1)))
                 self.save_delivery(turn, note)
 
-    def split_piece(self, item, text):
-        """(heard, middle, unheard) of one answer piece now. A piece that is not playing was not heard. Inside the piece
-        that plays, the place is an estimate from its real length, or its length at the voice's pace, and the time since
-        it started on the monotonic clock. While it plays, its last sentence is never counted heard."""
+    def piece_clock(self, item, text):
+        """The voice worker's pause frame or the monotonic playback clock, with the real or estimated length."""
         started = self.speech_started
-        if not (started and started[0] == item and item in self.playing):
-            return "", "", text
+        if not started or started[0] != item:
+            return None
         length = (self.speech_length[1] if self.speech_length and self.speech_length[0] == item
                   else len(text) * self.speech_rate)
         sp = getattr(self, "speech_pause", None)
@@ -17676,6 +17714,17 @@ class Companion:
                 elapsed = max(0.0, float(sp.get("paused_mono") or time.monotonic()) - started[2])
         else:
             elapsed = max(0.0, time.monotonic() - started[2])
+        return dict(started_at=started[1], duration=length, elapsed=elapsed)
+
+    def split_piece(self, item, text, clock=None):
+        clock = clock or self.piece_clock(item, text)
+        if not clock or item not in self.playing:
+            return "", "", text
+        return self.split_at(text, clock["elapsed"], clock["duration"])
+
+    @staticmethod
+    def split_at(text, elapsed, length):
+        """The sentence in progress is an estimate. Its last sentence never counts as heard until playback ends."""
         place = len(text) * elapsed / length if length > 0 else 0
         sentences, end = re.split(r"(?<=[.!?])\s+", text), 0
         for index, sentence in enumerate(sentences):
@@ -19260,11 +19309,93 @@ def probe():
     return 1 if problems else 0
 
 
+async def check_narration():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    with patch.dict(globals(), AirtypePipeline=lambda **kw: None):
+        c = Companion(SimpleNamespace(wow=False, workspace=Path.cwd()))
+    c.voice = SimpleNamespace(returncode=None, stdout=asyncio.StreamReader(), stdin=SimpleNamespace(write=lambda _: None))
+    c.show = lambda *a, **kw: None
+    c.exit.set()
+    events = []
+    c.phone.subscribers.append(lambda e: events.append(e.data) if e.kind == "narration" else None)
+    reader = asyncio.create_task(c.read_voice(c.voice))
+
+    async def worker(event, **data):
+        c.voice.stdout.feed_data((json.dumps(dict(event=event, id="piece", **data)) + "\n").encode())
+        await asyncio.sleep(0)
+        if reader.done():
+            await reader
+
+    try:
+        for source in (*SILENT_FRONT_SOURCES, "typed"):
+            c.latest_turn = c.turn_source = source
+            c.journal.accept(source, "run", source, "Tell me.")
+            c.queue_piece(source, "Lyeve now.")
+        assert len(events) == 1 and events[0]["pieces"][0]["state"] == "queued"
+        c.end_piece("typed", "played")
+        assert events[-1]["pieces"][0]["heard"] == "Live now."
+        text = "Lyeve now. Still lyeve. Lyeve later."
+        c.voice_texts["piece"] = text
+        c.queue_piece("piece", text)
+        await worker("start")
+        assert events[-1]["active_id"] == "piece" and events[-1]["pieces"][-1]["started_at"]
+        await worker("length", seconds=6)
+        assert events[-1]["pieces"][-1]["duration"] == 6
+        with patch.object(_desk, "supports_speech_pause", lambda: True):
+            pause = c.pause_speech()
+        await worker("paused", seq=pause["seq"], frame=72000, rate=24000)
+        snap = await c.phone.snapshot("phone")
+        assert [r["turn"] for r in snap["requests"]] == ["typed"]
+        paused = snap["narration"]["typed"]
+        assert paused["paused"] and paused["pieces"][-1]["elapsed"] == 3
+        assert paused["pieces"][-1]["state"] == "paused" and events[-1] == dict(paused, live=True)
+        await worker("resumed", seq=c.resume_speech()["seq"], frame=72000, rate=24000)
+        assert events[-1]["pieces"][-1]["state"] == "speaking" and not events[-1]["paused"]
+        assert (await c.phone.command("phone", dict(kind="stop", id="stop", turn="typed")))["ok"]
+        cut = events[-1]["pieces"][-1]
+        assert cut["state"] == "cut" and not events[-1]["active_id"]
+        assert "lyeve" not in json.dumps(events).lower()
+        c.journal.accept("mobile", "run", "typed", "Again.", client="phone")
+        clip = c.phone.speech_store.put("phone", "mobile", "audio/ogg", b"clip", text=text, index=0)
+        report = dict(kind="playback_cut", id="cut", turn="mobile", clip=clip, elapsed=3, duration=6)
+        assert not (await c.phone.command("other", report))["ok"]
+        assert (await c.phone.command("phone", report))["ok"]
+        note = c.journal.get_delivery("mobile")
+        assert note == c.deliveries["mobile"] and 'Did not play: "Lyeve later."' in c.cut_lines(note)
+        assert c.journal.get_delivery("typed")["pieces"][-1]["state"] == "cut"
+        delivery = (await c.phone.snapshot("phone"))["requests"][-1]["delivery"]
+        for key, words in zip(("heard", "middle", "unheard"), ("Live now.", "Still live.", "Live later.")):
+            assert cut[key] == delivery["pieces"][0][key] == words
+        assert not (await c.phone.command("phone", dict(report, id="late", elapsed=1)))["ok"]
+        for invalid in (-1, math.nan, math.inf):
+            try:
+                await c.phone.command("phone", dict(report, elapsed=invalid))
+            except session.server.CommandError as error:
+                assert error.status == 400
+            else:
+                raise AssertionError("The server accepted an invalid position.")
+        c.journal.accept("finished", "run", "typed", "Play this.", client="phone")
+        done = c.phone.speech_store.put("phone", "finished", "audio/ogg", b"clip", text=text)
+        final = dict(report, turn="finished", clip=done, id="played", kind="playback_end", elapsed=6)
+        assert (await c.phone.command("phone", final))["ok"]
+        assert not (await c.phone.command("phone", dict(report, turn="finished", clip=done, id="stale")))["ok"]
+        assert c.journal.get_delivery("finished")["pieces"][0]["state"] == "played"
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+        c.journal_writes.shutdown()
+        c.journal.conn.close()
+
+
 def main():
     if sys.argv[1:2] and sys.argv[1].startswith("--check"):
         # The self-checks live in rook_checks.py, run in this module's namespace to see and change its globals.
         checks = Path(__file__).with_name("rook_checks.py")
         exec(compile(checks.read_bytes(), str(checks), "exec"), globals())
+        if sys.argv[1:] == ["--check-speech"]:
+            asyncio.run(check_narration())
         if (ran := run_check()) is not NotImplemented:
             return ran
     if sys.argv[1:] == ["--probe"]:

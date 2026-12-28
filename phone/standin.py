@@ -135,6 +135,16 @@ def fixture_requests(scene, now):
     ]
 
 
+def remember_narration(session, data):
+    turn = data["turn"]
+    if data.get("active_id"):
+        session.narration[turn] = data
+    else:
+        session.narration.pop(turn, None)
+        if turn in session.requests:
+            session.requests[turn]["delivery"] = data
+
+
 class Fake:
     """The fake session: an event log with ids, requests, a card, the work list and the command record."""
 
@@ -157,6 +167,7 @@ class Fake:
         self.card_answers = []
         self.generation = 0  # Raised to cut every open stream.
         self.activity = {}  # turn -> the running turn's activity lines, for the snapshot
+        self.narration = {}
         self.stopped = set()
         self.hold = False  # True holds a scripted turn after its fourth step, until the check lets it go.
         self.stop_commands = []
@@ -231,6 +242,8 @@ class Fake:
     def emit(self, kind, data, seq=None, live=False):
         """Log an event. A live one has no id, as Rook's state has none: it is never stored or replayed."""
         with self.lock:
+            if kind == "narration":
+                remember_narration(self, data)
             if live:
                 seq = None
             elif seq is None:
@@ -245,7 +258,7 @@ class Fake:
             requests = sorted(self.requests.values(), key=lambda r: r["at"])[-20:]
             activity = [step for steps in self.activity.values() for step in steps[-8:]]
             return {"cursor": self.seq, "protocol": self.protocol, "state": self.state, "requests": requests,
-                    "card": self.card, "notices": [], "activity": activity,
+                    "card": self.card, "notices": [], "activity": activity, "narration": self.narration,
                     "work": WORK, "mailbox": {"open": 0, "items": []}, "dark": False, "focus": None, "restart": None,
                     "presence": self.presence, "machine": "Studio"}
 
@@ -523,6 +536,7 @@ class Fake:
             self.card = None
         elif do == "clear":
             self.requests.clear()
+            self.narration.clear()
         elif do == "close_card":
             self.resolve_card(body["id"])
         elif do == "cut_streams":
@@ -740,6 +754,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fake.card_answers.append(data)
             ok = fake.resolve_card(data.get("card"))
             return self.reply(200, {"ok": True}) if ok else self.reply(409, {"ok": False, "error": "stale"})
+        if data.get("kind") in ("playback_cut", "playback_end"):
+            return self.reply(200, {"ok": True})
         if data.get("kind") == "stop":
             fake.stop_commands.append(data)
             ok = fake.stop(data.get("turn"))

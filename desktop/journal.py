@@ -1793,6 +1793,17 @@ def reader(file):
     return conn
 
 
+def narration(turn, delivery):
+    """Only the playback fields belong on the phone. The rest of a delivery is private context."""
+    import speech
+    pieces = []
+    for piece in delivery["pieces"]:
+        words = {key: speech.shown(piece[key]) for key in ("text", "heard", "middle", "unheard")}
+        pieces.append(dict(id=piece["id"], state=piece["state"], **words, started_at=piece.get("started_at"),
+                           duration=piece.get("duration"), elapsed=piece.get("elapsed", 0)))
+    return {"turn": turn, "active_id": None, "paused": False, "pieces": pieces}
+
+
 def read_snapshot(file, brain):
     """The durable part of a snapshot and its cursor, read in one read transaction: the requests in flight and the
     latest others, and the owed notices. Live fields come from the companion's memory."""
@@ -1813,7 +1824,8 @@ def read_snapshot(file, brain):
         conn.close()
     return {"cursor": high[0] if high else 0,
             "requests": [{"turn": r["turn"], "source": r["source"], "client": r["client"], "text": r["text"],
-                          "state": r["state"], "answer": None if r["draft"] else r["answer"], "at": r["at"]}
+                          "state": r["state"], "answer": None if r["draft"] else r["answer"], "at": r["at"],
+                          **({"delivery": narration(r["turn"], json.loads(r["delivery"]))} if r["delivery"] else {})}
                          for r in rows],
             "notices": [dict(n) for n in notices]}
 

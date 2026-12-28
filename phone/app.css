@@ -401,6 +401,20 @@ time, .num { font-variant-numeric: tabular-nums; }
 /* Word by word while Rook speaks: unread words are quiet and each turns ivory as Rook reaches it. */
 .word { transition: color 260ms linear; }
 .playing .word:not(.said) { color: var(--quiet); }
+.narration { overflow-wrap: anywhere; }
+.narration[data-state] .word:not(.said), .word.unheard { color: var(--quiet); }
+.word.said { color: var(--ivory); }
+.word.middle { color: var(--gold-pale); }
+.cut-mark {
+  display: inline-block;
+  margin-inline-start: .7em;
+  padding-inline: .7em;
+  border-radius: 1em;
+  background: var(--slab);
+  color: var(--ink);
+  font: 500 12px/21px var(--sans);
+  vertical-align: middle;
+}
 
 .answer-details .fold-inner { font: 400 15.5px/24px var(--sans); color: var(--ink); }
 .answer-details .fold-inner > :first-child { margin-block-start: 20px; }
