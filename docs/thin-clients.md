@@ -32,6 +32,36 @@ the LAN can type and attach images but not record; a native client is not affect
 The snapshot's `protocol` field reads 4; a client reads a snapshot without it as version 1. Everything below needs a
 paired device's cookie, and POSTs need the usual Origin.
 
+### Mobile Command Center
+
+Each Command Center response includes `at` in Unix seconds and `fresh` as `ok`, `stale`, or `loading`.
+See the [mobile contract](plans/mobile-flagship-contract.md#4-backend-command-center-and-presence-sync-contract) for field names.
+
+| Route | Response |
+|---|---|
+| `GET /center/flights` | Active and recently landed flights with their subagents. |
+| `GET /center/mailbox?states=open,snoozed` | The matching items, their revisions, counts by kind, and a change mark. |
+| `POST /center/mailbox/action` | The changed item after `done`, `dismiss`, `snooze`, or `keep`. |
+| `GET /center/prs?upstream=1` | Tracked open pull requests with their cache age and checks. Omit `upstream` to hide PRs waiting on upstream. |
+| `GET /center/work?scope=open` | Work entries with project and machine filters. Use `id` to fetch one entry with its full brief. |
+
+Send the command `id`, mailbox `item`, positive integer `revision`, and `action` with each mailbox change.
+Use `until` in Unix seconds for a timed snooze. If the server returns `409` with `error: "stale"`, refresh the item.
+Command Center routes return `401` to unpaired devices and `403` to the local presence.
+
+The first PR request can return `loading` while Rook reads GitHub in the background. A failed refresh preserves the
+last successful rows and returns `stale`. Listen for `center` SSE events with `section: "prs"` to refresh the list.
+Listen for `lists` events to refresh work and mailbox entries.
+
+### Presence sync
+
+Paired devices can read `presence` in `/snapshot`. The object includes the theme, catalog, icon choices, and flights.
+Send `POST /command` with a command `id`, `kind: "presence"`, and either `theme` or `icon`.
+The `icon` object names a `theme`, `category`, and `choice`. Use `default` to restore the theme's shipped icon.
+The server returns the current `presence` and publishes changes through live `presence` events under `overlay`.
+Paired streams also receive flight lists, send updates, activity, and flight pulses while the desktop presence is closed.
+Paired devices can fetch `/themes/<name>/manifest.json` with the same device cookie.
+
 ### Attaching images
 
 `POST /image` with the image as the body: `Content-Type: image/jpeg`, `image/png` or `image/webp`, at most 4 MB, and

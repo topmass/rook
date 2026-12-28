@@ -1,9 +1,10 @@
 """Gather the owner's agent inbox on demand: open PRs, T3 threads that need them, and waiting work entries.
 
-Read only: no background polling, no side effects, no state written. Standard library only, so relay.py
-and Rook's Python can both run it. Run `python desktop/agent_inbox.py --check` to test with fake JSON.
+Read only, with an in-memory PR cache for connected clients. Standard library only, so relay.py and
+Rook's Python can both run it. Run `python desktop/agent_inbox.py --check` to test with fake JSON.
 """
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import json
@@ -832,6 +833,7 @@ def tracked_pull_requests(
     now=None,
     timeout=TIMEOUT_SECONDS,
     run_cmd=None,
+    include_upstream=False,
 ):
     """Return (prs, error) containing ONLY open/unmerged PRs linked to Rook's T3 or Herdr work/threads."""
     now = time.time() if now is None else float(now)
@@ -927,9 +929,68 @@ def tracked_pull_requests(
             "machine": meta["machine"],
             "orchestrator": meta["orchestrator"],
             "work_id": meta["work_id"],
+            **({key: pr[key] for key in PR_UPSTREAM_FIELDS} if include_upstream else {}),
         })
     matched.sort(key=_pr_sort_key)
     return matched, None
+
+
+PR_UPSTREAM_FIELDS = ("mergeable", "can_merge", "waiting_on_upstream")
+
+
+class PullRequestCache:
+    """One refresh for Roam and the Command Center. Only the event loop changes cached state."""
+
+    def __init__(self, sources, changed):
+        self.sources = sources
+        self.changed = changed
+        self.rows = []
+        self.task = None
+        self.last_attempt_at = None
+        self.last_success_at = None
+        self.fresh = "loading"
+
+    def refresh(self):
+        now = time.monotonic()
+        if self.task and not self.task.done():
+            return
+        if self.last_attempt_at is not None and now - self.last_attempt_at < 60:
+            return
+        self.last_attempt_at = now
+        self.task = asyncio.create_task(self._refresh())
+
+    async def _refresh(self):
+        roster, flights = self.sources()
+
+        def fetch():
+            try:
+                entries = work.load()["entries"]
+            except (OSError, work.Unreadable):
+                entries = []
+            return tracked_pull_requests(entries, roster, flights, include_upstream=True)
+
+        before = self.fresh, self.rows
+        try:
+            rows, error = await asyncio.to_thread(fetch)
+        except Exception:
+            error = True
+        if error:
+            self.fresh = "stale"
+        else:
+            self.fresh, self.rows = "ok", rows
+            self.last_success_at = time.monotonic()
+        if before != (self.fresh, self.rows):
+            self.changed()
+
+    def roam(self):
+        return [{key: value for key, value in row.items() if key not in PR_UPSTREAM_FIELDS} for row in self.rows]
+
+    def center(self, upstream):
+        self.refresh()
+        age = None if self.last_success_at is None else int(time.monotonic() - self.last_success_at)
+        visible = [row for row in self.rows if not row["waiting_on_upstream"]]
+        return {"fresh": self.fresh, "age_s": age, "hidden_upstream": len(self.rows) - len(visible),
+                "prs": self.rows if upstream else visible}
 
 
 def pr_ref_of(pr):
@@ -1072,12 +1133,12 @@ def check():
         return datetime.fromtimestamp(now - seconds, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     fake_machines = {
-        "oak": {"environmentId": "env-oak", "run": [], "t3": "t3", "code": "/home/alice/Code"},
+        "oak": {"environmentId": "env-oak", "run": [], "t3": "t3", "code": "/srv/alice/Code"},
         "nimbus-pc": {
             "environmentId": "env-nimbus",
             "run": ["ssh", "bob@remote"],
-            "t3": "/home/bob/.local/bin/t3",
-            "code": "/home/bob/Code",
+            "t3": "/srv/bob/.local/bin/t3",
+            "code": "/srv/bob/Code",
         },
     }
 
@@ -1098,22 +1159,22 @@ def check():
               "nextCursor": 2}, {"threads": [{"threadId": "t3", "projectId": "p-rook"}], "nextCursor": None}]
     bridge = type("Bridge", (), {})()
     bridge.list_projects = lambda environment_id=None: {"projects": [
-        {"id": "p-code", "workspaceRoot": "/home/bob/Code"}, {"id": "p-rook", "workspaceRoot": "/home/bob/Code/rook/"}]}
+        {"id": "p-code", "workspaceRoot": "/srv/bob/Code"}, {"id": "p-rook", "workspaceRoot": "/srv/bob/Code/rook/"}]}
     calls = []
     bridge.list_threads = lambda **kw: calls.append(kw) or pages[len(calls) - 1]
     link = {"nimbus-pc": {"environmentId": "env-nimbus", "status": "reachable"}}
     with patch.object(t3_bridge, "load_mcp_credential", return_value={"url": "http://t3/mcp", "token": "x"}), \
             patch.object(t3_bridge, "T3McpBridge", return_value=bridge), patch.object(models, "load", return_value={"machines": {}}), \
             patch.object(watch, "local_machine", return_value="oak"), patch.object(watch, "linked_environments", return_value=link):
-        got = _api_open_threads("nimbus-pc", [("rook", "/home/bob/Code/rook/desktop"), ("lab", "/srv/lab")], time.monotonic() + 5)
+        got = _api_open_threads("nimbus-pc", [("rook", "/srv/bob/Code/rook/desktop"), ("lab", "/srv/lab")], time.monotonic() + 5)
         assert [(t, [r["threadId"] for r in rows or ()], e) for t, _, rows, e in got] == [
             ("rook", ["t1", "t3"], None), ("lab", [], "not a T3 project")], got
         assert all(c["settled"] is c["include_subagents"] is False and c["environment_id"] == "env-nimbus" and c["all_projects"] for c in calls)
         assert [c["cursor"] for c in calls] == [None, 2]
         bridge.list_threads = lambda **kw: (_ for _ in ()).throw(t3_bridge.McpHttpError("down"))
-        assert _api_open_threads("nimbus-pc", [("rook", "/home/bob/Code/rook")], time.monotonic() + 5) is None
+        assert _api_open_threads("nimbus-pc", [("rook", "/srv/bob/Code/rook")], time.monotonic() + 5) is None
         link["nimbus-pc"]["status"] = "offline"
-        assert _api_open_threads("nimbus-pc", [("rook", "/home/bob/Code/rook")], time.monotonic() + 5) is None
+        assert _api_open_threads("nimbus-pc", [("rook", "/srv/bob/Code/rook")], time.monotonic() + 5) is None
 
     with tempfile.TemporaryDirectory() as folder:
         scratch = Path(folder)
@@ -1121,9 +1182,9 @@ def check():
         projects_md.write_text(
             "| Project | Path | Machine | Aliases | T3 project id |\n"
             "|---|---|---|---|---|\n"
-            "| rook | `/home/alice/Code/rook` | oak | rook | p-oak |\n"
-            "| dashboards | `/home/bob/Code/dashboards` | nimbus-pc | dr | p-nimbus |\n"
-            "| mempact | `/home/bob/Code/mempact` | nimbus-pc | mem | p-mem |\n"
+            "| rook | `/srv/alice/Code/rook` | oak | rook | p-oak |\n"
+            "| dashboards | `/srv/bob/Code/dashboards` | nimbus-pc | dr | p-nimbus |\n"
+            "| mempact | `/srv/bob/Code/mempact` | nimbus-pc | mem | p-mem |\n"
         )
         work_file = scratch / "work.json"
         work_data = work.empty()
@@ -1313,7 +1374,7 @@ def check():
                 gh_queries.append(joined)
                 return 0, json.dumps(fake_gh), ""
             if argv[0] == "ssh":
-                if "/home/bob/Code/dashboards" in joined:
+                if "/srv/bob/Code/dashboards" in joined:
                     return 0, json.dumps(nimbus_threads), ""
                 return 0, "[]", ""
             if "show" in argv and "t-oak-show" in argv:
@@ -1402,9 +1463,9 @@ def check():
         def partial_fail_run(argv, timeout):
             joined = " ".join(argv)
             if argv[0] == "ssh":
-                if "thread list" in joined and "/home/bob/Code/dashboards" in joined:
+                if "thread list" in joined and "/srv/bob/Code/dashboards" in joined:
                     return 0, json.dumps(nimbus_active), ""
-                if "thread list" in joined and "/home/bob/Code/mempact" in joined:
+                if "thread list" in joined and "/srv/bob/Code/mempact" in joined:
                     return 1, "", "project not found"
                 if "thread show" in joined and "t-nimbus-run-1" in joined:
                     return 0, json.dumps({"thread": {**nimbus_active[0], "pendingRequestCount": 1}}), ""

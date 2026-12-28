@@ -10,10 +10,11 @@ stays behind the companion's own calls.
 """
 
 import asyncio
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -279,6 +280,50 @@ def read_mailbox():
                                            "detail": i["detail"]} for i in items]}  # Data: Rook rendered its own words.
 
 
+def center_mailbox(states):
+    items = [mailbox.center_item(item) for item in mailbox.items(states)]
+    return {"mark": f"{len(items)}:{max((item['updated'] for item in items), default=0.0)}",
+            "counts": dict(Counter(item["kind"] for item in items)), "items": items}
+
+
+def center_work(params):
+    entries = work.load()["entries"]
+    if "id" in params:
+        found = next((entry for entry in entries if str(entry["id"]) == params["id"]), None)
+        return None if found is None else {"projects": [], "machines": [], "entries": [work_row(found, detail=True)]}
+
+    scope = params.get("scope") or "open"
+    if scope == "open":
+        entries = [entry for entry in entries if work.is_open(entry)]
+    elif scope == "recent":
+        since = time.time() - work.WEEK
+        entries = [entry for entry in entries if entry["changed"] >= since]
+    dimensions = ("project", "machine")
+    facets = {f"{key}s": sorted({entry[key] for entry in entries if entry.get(key)}) for key in dimensions}
+    fields = ("state", *dimensions)
+    query = params.get("q", "").strip().casefold()
+    entries = [entry for entry in entries if all(not params.get(key) or entry.get(key) == params[key] for key in fields)
+               and (not query or any(query in str(entry.get(key) or "").casefold()
+                                     for key in ("id", "name", "title", "wish", "news", "brief", "project", "machine")))]
+    entries.sort(key=lambda entry: (-entry["changed"], entry["id"]))
+    return {**facets, "entries": [work_row(entry) for entry in entries]}
+
+
+def work_row(entry, *, detail=False):
+    row = {key: value for key, value in entry.items() if key != "brief" or detail}
+    return {**row, "title": work.display_title(entry), "has_brief": bool(entry.get("brief"))}
+
+
+def presence_settings(saved, packs):
+    settings = relay.settings
+    return {"theme": settings.theme_pack_in_force(saved, packs)[0], "themes": [
+        {"name": p["name"], "title": p["title"], "description": p["description"], "choices": p["choices"],
+         "web": p["name"] in ("devs", "koi-pond", "neo")} for p in packs],
+        "icons": settings.icons_in_force(saved)[0], "flights_view": settings.flights_view_in_force(saved)[0],
+        "flight_titles": settings.flight_titles_in_force(saved)[0],
+        "planet_colors": settings.planet_colors_in_force(saved)[0] == "on"}
+
+
 def list_marks(file):
     """What tells that the work list or the mailbox changed, cheap enough to check every few seconds."""
     try:
@@ -410,6 +455,10 @@ class PhoneSession:
     def __init__(self, companion):
         self.c = companion
         self.subscribers = []
+        self.paired_subscribers = set()
+        self.presence_config = None
+        self.presence_lock = asyncio.Lock()
+        self.pr_cache = mailbox.PullRequestCache(self.pr_sources, self.pr_changed)
         self.bridge_listeners = set()
         self.lock = threading.Lock()
         self.running = set()  # (device, command id) of asks dispatched in this run.
@@ -985,6 +1034,37 @@ class PhoneSession:
             if callback in self.subscribers:
                 self.subscribers.remove(callback)
 
+    def paired_stream(self, callback, connected):
+        had_devices = bool(self.paired_subscribers)
+        if connected:
+            self.paired_subscribers.add(callback)
+        else:
+            self.paired_subscribers.discard(callback)
+        if had_devices != bool(self.paired_subscribers):
+            for name in ("flights_wake", "remote_flights_wake"):
+                if wake := getattr(self.c, name, None):
+                    wake.set()
+
+    def presence_event(self, overlay):
+        self.device_event("presence", {"overlay": overlay})
+
+    def set_presence(self, config):
+        if config != self.presence_config:
+            self.presence_config = config
+            self.presence_event({**config, "pack": config["theme"]})
+
+    def device_event(self, kind, data):
+        event = server.Event(kind, {**data, "live": True})
+        for callback in tuple(self.paired_subscribers):
+            callback(event)
+
+    def pr_sources(self):
+        return [dict(row) for row in self.c.roster.rows.values()], list(self.c.flights_current)
+
+    def pr_changed(self):
+        self.device_event("center", {"section": "prs"})
+        self.c.roam_changed()
+
     def high_water(self):
         return self.c.journal.high
 
@@ -1012,6 +1092,8 @@ class PhoneSession:
         if self.marks is None:
             self.marks = await asyncio.to_thread(list_marks, self.c.journal.file)
         while self.subscribers and self.server:
+            if self.paired_subscribers:
+                self.pr_cache.refresh()
             await asyncio.sleep(LIST_POLL_SECONDS)
             now = await asyncio.to_thread(list_marks, self.c.journal.file)
             for name in ("work", "mailbox"):
@@ -1096,8 +1178,55 @@ class PhoneSession:
             self._safe_side_read("focus", mailbox.focus_get, None),
         )
         live["activity"] = self.running_activity()
+        if device_id != "local-presence":
+            live["presence"] = await self.presence()
         return {"protocol": PROTOCOL, **durable, **live, "work": listed, "mailbox": mail,
                 "focus": focus and {"topic": focus.get("topic"), "until": focus.get("until")}}
+
+    async def presence(self):
+        config = self.presence_config
+        if config is None:
+            config = await asyncio.to_thread(lambda: presence_settings(relay.read_settings()[0], relay.settings.theme_packs()))
+        return {**(self.presence_config or config), "flights": list(self.c.flights_current)}
+
+    async def center(self, section, params):
+        if section == "flights":
+            return {"flights": self.c.center_flights()}
+        if section == "prs":
+            return self.pr_cache.center(params.get("upstream") == "1")
+        if section == "mailbox":
+            states = (params.get("states") or "open,snoozed").split(",")
+            if any(state not in mailbox.ALL_STATES for state in states):
+                raise server.CommandError(400, "Unknown mailbox state.")
+            return await self._safe_side_read("center mailbox", lambda: center_mailbox(states),
+                                              {"fresh": "stale", "mark": "0:0.0", "counts": {}, "items": []})
+        if section == "work":
+            if params.get("scope") not in (None, "", "open", "recent", "all") and "id" not in params:
+                raise server.CommandError(400, "Work scope must be open, recent, or all.")
+            return await self._safe_side_read("center work", lambda: center_work(params),
+                                              {"fresh": "stale", "projects": [], "machines": [], "entries": []})
+
+    async def center_action(self, device_id, body):
+        item, action = body.get("item"), body.get("action")
+        if not isinstance(item, str) or not item.strip():
+            raise server.CommandError(400, "A mailbox action must name an item.")
+        if not isinstance(action, str) or action not in ("done", "dismiss", "snooze", "keep"):
+            raise server.CommandError(400, "Unknown mailbox action.")
+        kwargs = {"expected_revision": body["revision"]}
+        if action == "snooze":
+            until = body.get("until")
+            if until is not None and (type(until) not in (int, float) or not -math.inf < until < math.inf):
+                raise server.CommandError(400, "A snooze needs a Unix timestamp or null.")
+            kwargs["until"] = None if until is None else float(until)
+        try:
+            changed = await asyncio.to_thread(getattr(mailbox, action), item, **kwargs)
+        except mailbox.StaleRevision as exc:
+            raise server.CommandError(409, "stale") from exc
+        except mailbox.NotFound as exc:
+            raise server.CommandError(404, "No mailbox item matches that id.") from exc
+        except (OSError, mailbox.MailboxError) as exc:
+            raise server.CommandError(503, "The mailbox is unavailable.") from exc
+        return {"ok": True, "item": mailbox.center_item(changed)}
 
     def panel_flights(self):
         return self.c.flights_sent or []
@@ -1127,6 +1256,8 @@ class PhoneSession:
             return await self.register_surface(device_id, body)
         if not self.c.journal:
             raise server.CommandError(503, "Rook's record is unavailable, so it takes no commands now.")
+        if body.get("kind") == "presence":
+            return await self.presence_command(device_id, body)
         if body.get("kind") == "ask":
             return await self.ask(device_id, body)
         if body.get("kind") == "card":
@@ -1134,6 +1265,47 @@ class PhoneSession:
         if body.get("kind") == "stop":
             return await self.stop_command(device_id, body)
         raise server.CommandError(400, "Rook does not know that command.")
+
+    async def presence_command(self, device_id, body):
+        settings = relay.settings
+        theme, icon = body.get("theme"), body.get("icon")
+        if ("theme" in body) == ("icon" in body):
+            raise server.CommandError(400, "Choose a theme or an icon.")
+        packs = await asyncio.to_thread(settings.theme_packs)
+        if "icon" in body:
+            if not isinstance(icon, dict):
+                raise server.CommandError(400, "An icon needs a theme, category, and choice.")
+            theme, category, choice = (icon.get(key) for key in ("theme", "category", "choice"))
+        else:
+            category = choice = None
+        pack = next((p for p in packs if p["name"] == theme), None)
+        if pack is None:
+            raise server.CommandError(400, "Choose an installed theme.")
+        if "icon" in body:
+            variants = pack["choices"].get(category) if isinstance(category, str) else None
+            if not variants or choice not in ("default", *settings.ICON_MODES, *variants):
+                raise server.CommandError(400, "Choose an icon from the theme's choices.")
+        fingerprint = hashlib.sha256(json.dumps(["presence", theme, category, choice]).encode()).hexdigest()
+        async with self.presence_lock:
+            status, _, row = await self.admit(device_id, body["id"], fingerprint, "presence")
+            if status == "conflict":
+                raise server.CommandError(409, "That command id was already used for another request.")
+            if status == "duplicate":
+                if row["status"] != "done":
+                    raise server.CommandError(409, "Choose the theme or icon again with a new command id.")
+            else:
+                try:
+                    if category is None:
+                        await asyncio.to_thread(settings.save_theme, theme, packs)
+                    else:
+                        await asyncio.to_thread(settings.save_icon, theme, category, choice)
+                except (OSError, ValueError) as exc:
+                    raise server.CommandError(503, "Rook could not save the presence setting.") from exc
+                self.c.send_font()
+                receipt = self.c.journal_write("command_done", device_id, body["id"], "done")
+                if receipt is None or not await asyncio.wrap_future(receipt):
+                    raise server.CommandError(503, "Rook could not record the presence change.")
+            return {"ok": True, "presence": await self.presence()}
 
     async def ask(self, device_id, body):
         text, mode = body.get("text"), body.get("mode", "queue")
@@ -1551,6 +1723,7 @@ class PhoneSession:
                     self.server = await server.Server(self, store, port=port, on_unknown_host=self.unknown_host,
                                                       on_paired=lambda: self.c.phone_paired(),
                                                       static_dir=Path(__file__).resolve().parent.parent / "phone",
+                                                      user_themes_dir=relay.settings.user_themes_dir(),
                                                       secure_cookies=secure_cookies, pair_on_loopback=pair_on_loopback,
                                                       **extra, **lan, **tls_extra).start()
                     break
