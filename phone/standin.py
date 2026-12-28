@@ -42,7 +42,7 @@ from urllib.parse import parse_qs, urlsplit
 HERE = Path(__file__).resolve().parent
 FILES = {"/": "index.html", "/tokens.css": "tokens.css", "/app.css": "app.css",
          "/native-bridge.js": "native-bridge.js", "/motion.js": "motion.js",
-         "/app.js": "app.js", "/presence.js": "presence.js",
+         "/app.js": "app.js", "/presence.js": "presence.js", "/pwa.js": "pwa.js",
          "/forms.json": "forms.json", "/icon.svg": "icon.svg", "/manifest.webmanifest": "manifest.webmanifest"}
 for asset in ("flights.js", "command.js", "theme.js", "orrery.js", "dust-themes.js", "dust-worker.js",
               "dust-themes.wasm", "dust-themes.json"):
@@ -296,28 +296,40 @@ class Fake:
             return 200, {"ok": True, "item": dict(row)}
 
     def presence_command(self, token, body):
-        theme, icon = body.get("theme"), body.get("icon")
-        if ("theme" in body) == ("icon" in body) or ("icon" in body and not isinstance(icon, dict)):
-            return 400, {"ok": False, "error": "Choose a theme or an icon."}
-        if "icon" in body:
-            theme, category, choice = (icon.get(key) for key in ("theme", "category", "choice"))
+        fields = [key for key in ("theme", "icon", "planet_colors") if key in body]
+        if len(fields) != 1:
+            return 400, {"ok": False, "error": "Choose a theme, an icon, or planet_colors."}
+        field = fields[0]
+        theme = category = choice = planet_colors = None
+        if field == "planet_colors":
+            if not isinstance(body["planet_colors"], bool):
+                return 400, {"ok": False, "error": "planet_colors must be true or false."}
+            planet_colors = body["planet_colors"]
         else:
-            category = choice = None
-        pack = next((p for p in self.presence["themes"] if p["name"] == theme), None)
-        if pack is None:
-            return 400, {"ok": False, "error": "Choose an installed theme."}
-        if "icon" in body:
-            variants = pack["choices"].get(category) if isinstance(category, str) else None
-            if not variants or choice not in ("default", "rotate", "random", *variants):
-                return 400, {"ok": False, "error": "Choose an icon from the theme's choices."}
+            if field == "icon":
+                icon = body["icon"]
+                if not isinstance(icon, dict):
+                    return 400, {"ok": False, "error": "Choose a theme, an icon, or planet_colors."}
+                theme, category, choice = (icon.get(key) for key in ("theme", "category", "choice"))
+            else:
+                theme = body["theme"]
+            pack = next((p for p in self.presence["themes"] if p["name"] == theme), None)
+            if pack is None:
+                return 400, {"ok": False, "error": "Choose an installed theme."}
+            if field == "icon":
+                variants = pack["choices"].get(category) if isinstance(category, str) else None
+                if not variants or choice not in ("default", "rotate", "random", *variants):
+                    return 400, {"ok": False, "error": "Choose an icon from the theme's choices."}
         key = (hashlib.sha256(token.encode()).hexdigest(), body["id"])
-        fingerprint = json.dumps(["presence", theme, category, choice])
+        fingerprint = json.dumps(["presence", field, theme, category, choice, planet_colors])
         with self.lock:
             if stored := self.commands.get(key):
                 if stored[0] != fingerprint:
                     return 409, {"ok": False, "error": "That command id was already used for another request."}
             else:
-                if category is None:
+                if field == "planet_colors":
+                    self.presence = dict(self.presence, planet_colors=planet_colors)
+                elif field == "theme":
                     self.presence = dict(self.presence, theme=theme)
                 else:
                     icons = {name: dict(picks) for name, picks in self.presence["icons"].items()}
@@ -426,11 +438,14 @@ class Fake:
             self.lock.wait_for(lambda: turn in self.stopped, timeout=gap)
         if turn in self.stopped:
             return self.end(turn, "interrupted", None)
+        if aloud:
+            for index, words in enumerate(SPOKEN):
+                self.speech[f"{turn}-{index}"] = tone(self.tone_seconds, 440 + 110 * index)
+            self.speech[f"turn/{turn}"] = self.speech[f"{turn}-0"]
         self.end(turn, "answered", answer)
         if aloud:
             for index, words in enumerate(SPOKEN):
                 piece = f"{turn}-{index}"
-                self.speech[piece] = tone(self.tone_seconds, 440 + 110 * index)
                 self.emit("speech", {"live": True, "turn": turn, "index": index, "id": piece, "text": words,
                                      "device": "dev-phone"}, live=True)
 
@@ -600,6 +615,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def speech(self, piece):
         """One piece of spoken answer, with a single byte range when the audio element asks for one."""
         audio = self.fake.speech.get(piece)
+        if audio is None and piece.startswith("turn/"):
+            audio = self.fake.speech.get(f"{piece.removeprefix('turn/')}-0")
         if audio is None:
             return self.error(404, "That speech is gone.")
         wanted = self.headers.get("Range", "")

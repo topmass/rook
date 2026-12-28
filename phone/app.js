@@ -596,6 +596,7 @@ function renderPresence() {
   syncViews();
   if (voice.phase !== "recording") $("clock").textContent = "0:00";
   if (typeof RookPresence !== "undefined") RookPresence.set(mood, doing?.kind ?? null, doing?.n ?? null);
+  window.RookTheme?.orrery?.()?.setMood?.(mood, doing?.kind ?? null);
   renderNote();
 }
 
@@ -1795,7 +1796,11 @@ const APPLY = {
     for (const k of ["theme", "themes", "icons", "planet_colors", "flights", "flights_view", "flight_titles"]) {
       if (overlay?.[k] !== undefined) known[k] = overlay[k];
     }
+    if (overlay?.pack !== undefined && known.theme === undefined) known.theme = overlay.pack;
     if (Object.keys(known).length) applyPresence(known);
+    if (overlay?.send !== undefined || overlay?.flight_pulse !== undefined) {
+      window.RookTheme?.apply?.({ send: overlay.send, flight_pulse: overlay.flight_pulse });
+    }
     dispatchEvent(new CustomEvent("rook:presence", { detail: overlay }));
   },
   center(d) {
@@ -2008,10 +2013,15 @@ function move(el, x, y, opacity, hide) {
   if (hide) el.style.visibility = opacity > 0.01 ? "visible" : "hidden";
 }
 
-// The engine takes the camera when it can (Track 2's RookDust.setCamera draws at the new scale on every frame, on a
+// The engine takes the camera when it can (Track 2's RookTheme.setCamera draws Rook, the ring, and labels on one
 // full-screen canvas). Until then the canvas is a box around Rook, placed with a transform, drawn sharper when it grows.
 function applyCamera(pose) {
   const theme = $("shell").dataset.theme;
+  if (typeof window.RookTheme?.setCamera === "function") {
+    if (!$("shell").classList.contains("camera-engine")) $("shell").classList.add("camera-engine");
+    window.RookTheme.setCamera({ s: pose.s, cx: pose.cx, cy: pose.cy, rx: pose.rx, ry: pose.ry, zoom: ZOOM[theme] ?? 1 });
+    return;
+  }
   const dust = window.RookDust;
   if (typeof dust?.setCamera === "function") {
     if (!$("shell").classList.contains("camera-engine")) $("shell").classList.add("camera-engine");
@@ -2086,7 +2096,7 @@ function frame(dt) {
   const ring = document.querySelector(".talk-ring");
   ring.style.opacity = (l * 0.9).toFixed(3);
   ring.style.transform = `scale(${(1.08 + ui.ringLevel * 0.62).toFixed(4)})`;
-  move($("ask-form"), 0, 14 * (1 - k), k, true);
+  move($("ask-form"), 0, 10 * (1 - k), k, true);
   const dock = document.querySelector(".dock");
   dock.style.opacity = (1 - smooth(0, 0.6, k)).toFixed(3);
   dock.style.pointerEvents = k > 0.5 ? "none" : "";
@@ -2439,14 +2449,18 @@ function applyPresence(p) {
   if (!p || typeof p !== "object") return;
   app.presence = { ...(app.presence ?? {}), ...p };
   if (p.theme && p.theme !== $("shell").dataset.theme) setTheme(p.theme, { quiet: true });
+  try { window.RookTheme?.apply?.(p); } catch { /* The page keeps its look. */ }
   if (ui.sheets.themes?.shown) refreshThemes();
   syncViews();
 }
 
-// A theme changes grain by grain (RookDust.setTheme with the disperse transition, section 9 of the spec).
+// A theme changes grain by grain (RookTheme.setTheme loads the manifest and runs RookDust's disperse transition).
 function setTheme(name, { quiet = false } = {}) {
   $("shell").dataset.theme = name;
-  try { window.RookDust?.setTheme?.(name, { transition: "disperse" }); } catch { /* The page keeps its look. */ }
+  try {
+    if (typeof window.RookTheme?.setTheme === "function") window.RookTheme.setTheme(name, { transition: "disperse" });
+    else window.RookDust?.setTheme?.(name, { transition: "disperse" });
+  } catch { /* The page keeps its look. */ }
   if (!quiet) haptic("theme");
   ui.key = "";
   wake();
@@ -2488,9 +2502,11 @@ function setupThemes() {
       const before = icons[theme]?.[category];
       (icons[theme] ??= {})[category] = choice;
       app.presence = { ...(app.presence ?? {}), icons };
+      try { window.RookTheme?.apply?.({ icons }); } catch { /* Keeps current preview. */ }
       previewMood(category);
       if (!await presenceCommand({ icon: { theme, category, choice } })) {
         if (before) icons[theme][category] = before; else delete icons[theme][category];
+        try { window.RookTheme?.apply?.({ icons }); } catch { /* Reverts preview. */ }
         refreshThemes();
       }
     }
@@ -2499,8 +2515,10 @@ function setupThemes() {
       const on = toggle.getAttribute("aria-checked") !== "true";
       toggle.setAttribute("aria-checked", String(on));
       app.presence = { ...(app.presence ?? {}), planet_colors: on };
+      try { window.RookTheme?.apply?.({ planet_colors: on }); } catch { /* Keeps current color mode. */ }
       if (!await presenceCommand({ planet_colors: on })) {
         app.presence.planet_colors = !on;
+        try { window.RookTheme?.apply?.({ planet_colors: !on }); } catch { /* Reverts color mode. */ }
         refreshThemes();
       }
     }
@@ -2948,7 +2966,15 @@ async function start() {
   });
   setupPhotos();
   setupCollapse();
-  if (typeof RookPresence !== "undefined") RookPresence.load($("dust")).then(renderPresence).catch(() => {});
+  if (typeof window.RookTheme?.setCamera === "function") $("shell").classList.add("camera-engine");
+  if (typeof RookPresence !== "undefined") {
+    RookPresence.load($("dust")).then(() => {
+      window.RookTheme?.attach?.({ canvas: $("dust"), labels: $("labels") });
+      if (ui.pose) applyCamera(ui.pose);
+      if (app.presence) window.RookTheme?.apply?.(app.presence);
+      renderPresence();
+    }).catch(() => {});
+  }
   text.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && window.matchMedia("(pointer: fine)").matches) {
       e.preventDefault();

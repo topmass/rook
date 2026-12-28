@@ -1268,24 +1268,35 @@ class PhoneSession:
 
     async def presence_command(self, device_id, body):
         settings = relay.settings
-        theme, icon = body.get("theme"), body.get("icon")
-        if ("theme" in body) == ("icon" in body):
-            raise server.CommandError(400, "Choose a theme or an icon.")
-        packs = await asyncio.to_thread(settings.theme_packs)
-        if "icon" in body:
-            if not isinstance(icon, dict):
-                raise server.CommandError(400, "An icon needs a theme, category, and choice.")
-            theme, category, choice = (icon.get(key) for key in ("theme", "category", "choice"))
+        fields = [key for key in ("theme", "icon", "planet_colors") if key in body]
+        if len(fields) != 1:
+            raise server.CommandError(400, "Choose a theme, an icon, or planet_colors.")
+        field = fields[0]
+        packs = None
+        theme = category = choice = planet_colors = None
+        if field == "planet_colors":
+            if not isinstance(body["planet_colors"], bool):
+                raise server.CommandError(400, "planet_colors must be true or false.")
+            planet_colors = body["planet_colors"]
         else:
-            category = choice = None
-        pack = next((p for p in packs if p["name"] == theme), None)
-        if pack is None:
-            raise server.CommandError(400, "Choose an installed theme.")
-        if "icon" in body:
-            variants = pack["choices"].get(category) if isinstance(category, str) else None
-            if not variants or choice not in ("default", *settings.ICON_MODES, *variants):
-                raise server.CommandError(400, "Choose an icon from the theme's choices.")
-        fingerprint = hashlib.sha256(json.dumps(["presence", theme, category, choice]).encode()).hexdigest()
+            packs = await asyncio.to_thread(settings.theme_packs)
+            if field == "icon":
+                icon = body["icon"]
+                if not isinstance(icon, dict):
+                    raise server.CommandError(400, "An icon needs a theme, category, and choice.")
+                theme, category, choice = (icon.get(key) for key in ("theme", "category", "choice"))
+            else:
+                theme = body["theme"]
+            pack = next((p for p in packs if p["name"] == theme), None)
+            if pack is None:
+                raise server.CommandError(400, "Choose an installed theme.")
+            if field == "icon":
+                variants = pack["choices"].get(category) if isinstance(category, str) else None
+                if not variants or choice not in ("default", *settings.ICON_MODES, *variants):
+                    raise server.CommandError(400, "Choose an icon from the theme's choices.")
+        fingerprint = hashlib.sha256(
+            json.dumps(["presence", field, theme, category, choice, planet_colors]).encode()
+        ).hexdigest()
         async with self.presence_lock:
             status, _, row = await self.admit(device_id, body["id"], fingerprint, "presence")
             if status == "conflict":
@@ -1295,7 +1306,9 @@ class PhoneSession:
                     raise server.CommandError(409, "Choose the theme or icon again with a new command id.")
             else:
                 try:
-                    if category is None:
+                    if field == "planet_colors":
+                        await asyncio.to_thread(settings.save_planet_colors, planet_colors)
+                    elif field == "theme":
                         await asyncio.to_thread(settings.save_theme, theme, packs)
                     else:
                         await asyncio.to_thread(settings.save_icon, theme, category, choice)

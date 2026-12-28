@@ -972,6 +972,18 @@ def save_theme(theme, packs=None):
     return update_settings(change, updated={"theme"})
 
 
+def save_planet_colors(enabled):
+    mode = "on" if enabled else "off"
+
+    def change(saved, previous):
+        old = planet_colors_in_force(saved)[0]
+        if old != mode:
+            previous["planet_colors"] = old
+        return {**saved, "planet_colors": mode}, previous
+
+    return update_settings(change, updated={"planet_colors"})
+
+
 def restore_setting(key, value, old_text, old_mode):
     """Undo a refused change if the file still holds that value, preserving other edits."""
     with _settings_lock():
