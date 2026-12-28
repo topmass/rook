@@ -1,17 +1,26 @@
-// Rook on the phone: Rook's presence at the top, which is the main control (tap to talk, tap to send), and below it
-// everything Rook says and does, newest first. Typing is the second way in, and from protocol 4 photos can go with
-// either. It speaks protocol versions 1 to 4 (see phone/standin.py). Every word from the server is shown as text, never
-// as HTML.
+// Rook on the phone: one continuous place. Rook and the ring of flights sit on one canvas that never leaves the
+// screen, and every view (the conversation, Rook only, listening, themes, Command Center) is a camera position on it.
+// The gold Talk button never moves: tap to talk and tap to send, or hold and let go. Below Rook is everything Rook says
+// and does, newest first. Typing is the second way in, and from protocol 4 photos can go with either. It speaks
+// protocol versions 1 to 4 (see phone/standin.py). Every word from the server is shown as text, never as HTML.
+// The same page runs in a browser and inside the native app: window.RookNative (native-bridge.js) carries the
+// transport, storage, haptics and audio focus, and is a plain passthrough in a browser.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+const native = window.RookNative ?? { isNative: false, platform: "web", storageKey: (k) => String(k), haptic() {},
+  keepAwake() {}, fetch: window.fetch.bind(window), rawFetch: window.fetch.bind(window), EventSource: window.EventSource,
+  mediaUrl: (p) => String(p), ready: () => Promise.resolve(), audio: {}, share: {}, hosts: {}, keyboard: {} };
+const haptic = (kind) => { try { native.haptic(kind); } catch { /* A tap still works without a buzz. */ } };
+const net = (...args) => native.fetch(...args);
 
+// Every key this phone keeps is namespaced by the native profile, so two Rooks on one phone never share an outbox.
 const store = {
   get(key) {
-    try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+    try { return JSON.parse(localStorage.getItem(native.storageKey(key))); } catch { return null; }
   },
   set(key, value) {
-    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* A private window keeps nothing. */ }
+    try { localStorage.setItem(native.storageKey(key), JSON.stringify(value)); } catch { /* A private window keeps nothing. */ }
   },
 };
 
@@ -23,7 +32,7 @@ const PENDING_WORDS = {
 
 const app = {
   exchanges: [],  // {key, turn, cmd, text, state, answer, at, client, source, phase, error, images}
-  outbox: store.get("rook.outbox") || [],  // Typed requests the server has not acknowledged: {id, text, at, images}.
+  outbox: [],  // Typed requests the server has not acknowledged: {id, text, at, images}. Read in start().
   protocol: 1,  // The snapshot's protocol version: 4 and up takes photos.
   card: null,
   rook: "resting",
@@ -36,7 +45,8 @@ const app = {
   stream: null,
   connected: false,
   backoff: 1000,
-  collapsed: store.get("rook.collapsed") === true,  // Presence only: the text is tucked away on this phone.
+  collapsed: false,  // Rook only: the text is tucked away on this phone. Read in start().
+  presence: null,  // The snapshot's presence: theme, themes, icons, planet_colors (and flights for the ring).
 };
 // A request waits in the outbox at most this long: well inside the record's one-day memory of command ids, so a resend
 // can never run a request twice. The check compares the two windows.
@@ -56,10 +66,11 @@ function newId() {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-async function api(path, body) {
+async function api(path, body, opts = {}) {
   const init = body === undefined ? { cache: "no-store" }
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-  const res = await fetch(path, init);
+  if (opts.keepalive) init.keepalive = true;
+  const res = await net(path, init);
   if (res.status === 401) {
     showPairing();
     throw new Unpaired();
@@ -81,7 +92,7 @@ function sowDust(svg) {
   const count = Number(svg.dataset.grains);
   const size = svg.viewBox.baseVal.width;
   const ns = "http://www.w3.org/2000/svg";
-  const tones = ["var(--amber)", "var(--gold-mid)", "var(--pale-gold)"];
+  const tones = ["var(--gold)", "oklch(87% .11 85)", "var(--gold-pale)"];
   let seed = count * 7919;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const ring = document.createElementNS(ns, "g");
@@ -178,6 +189,9 @@ const KIND_WORDS = {
   showing: "Showing media", drawing: "Drawing", timing: "Setting a timer", game: "In the game",
   speaking: "Speaking", tool: "Working",
 };
+// The interface's own icons, which no activity can name.
+const UI_ICONS = new Set(["mic", "type", "list", "play", "pause", "chevron", "photo", "voice", "stop", "send", "dismiss",
+                          "themes", "command", "flights", "mailbox", "pr", "work", "back", "gear", "ask", "snooze"]);
 const RUNNING = new Set(["handed", "working"]);
 const TRAIL_MAX = 60;  // A turn keeps at most this many lines; the oldest go first.
 let stepCount = 0;  // Numbers every line, so a redraw notices a new one even when the oldest was dropped.
@@ -189,7 +203,7 @@ function icon(name, cls = "icon") {
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   const use = document.createElementNS(ns, "use");
-  use.setAttribute("href", `#i-${ICONS.has(name) ? name : "dot"}`);
+  use.setAttribute("href", `#i-${ICONS.has(name) || UI_ICONS.has(name) ? name : "dot"}`);
   svg.append(use);
   return svg;
 }
@@ -283,26 +297,6 @@ function chevronPath() {
   return path;
 }
 
-function playGlyph(playing) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("class", "pill-icon");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("aria-hidden", "true");
-  const shape = document.createElementNS(ns, playing ? "rect" : "polygon");
-  if (playing) {
-    shape.setAttribute("x", "3.5");
-    shape.setAttribute("y", "3.5");
-    shape.setAttribute("width", "9");
-    shape.setAttribute("height", "9");
-    shape.setAttribute("rx", "1.5");
-  } else {
-    shape.setAttribute("points", "4,2.5 13.5,8 4,13.5");
-  }
-  svg.append(shape);
-  return svg;
-}
-
 const openDetails = new Set();  // Turns whose written details the owner expanded, kept across redraws.
 
 function splitAnswer(text) {
@@ -332,16 +326,22 @@ function drawBody(x, draft, steps) {
       (tail ?? answer).append(make("span", "draft-grain"));
       return [answer];
     }
+    // The spoken part first, in Rook's voice, then Play and Details, then the details when they are open. The details
+    // stay inside .answer (its text is the whole answer); CSS orders the pills between the two.
     const { lead, details } = splitAnswer(x.answer);
     const key = x.turn || x.key;
     const expanded = openDetails.has(key);
     renderAnswer(lead, answer);
-    let detailsEl = null;
+    if (x.turn) wordsOf(answer);
+    let fold = null;
     if (details) {
-      detailsEl = make("div", "answer-details");
-      detailsEl.hidden = !expanded;
-      renderAnswer(details, detailsEl, false);
-      answer.append(detailsEl);
+      fold = make("div", "fold answer-details");
+      fold.id = `details-${String(key).replace(/[^\w-]/g, "_")}`;
+      const inner = make("div", "fold-inner");
+      renderAnswer(details, inner, false);
+      fold.append(inner);
+      RookMotion.fold(fold, expanded, { animateIn: false });
+      answer.append(fold);
     }
     const nodes = [answer];
     if (x.turn || details) {
@@ -351,27 +351,29 @@ function drawBody(x, draft, steps) {
         const btn = make("button", playing ? "answer-pill answer-play is-playing" : "answer-pill answer-play");
         btn.type = "button";
         btn.setAttribute("aria-pressed", String(playing));
-        btn.setAttribute("aria-label", playing ? "Stop audio" : "Play audio");
-        btn.append(playGlyph(playing), make("span", "pill-label", playing ? "Stop" : "Play"));
-        btn.addEventListener("click", () => { toggleTurnAudio(x.turn); });
+        btn.setAttribute("aria-label", playing ? "Pause Rook's voice" : "Play Rook's voice");
+        const length = make("time", null, clipLength(x.turn, lead));
+        btn.append(icon(playing ? "pause" : "play"), make("span", "pill-label", playing ? "Pause" : "Play"), length);
+        btn.addEventListener("click", () => { haptic("press"); toggleTurnAudio(x.turn); });
         actions.append(btn);
       }
       if (details) {
-        const toggle = make("button", expanded ? "answer-pill answer-details-toggle is-open" : "answer-pill answer-details-toggle");
+        const toggle = make("button", "answer-pill answer-details-toggle");
         toggle.type = "button";
         toggle.setAttribute("aria-expanded", String(expanded));
-        const label = make("span", "pill-label", expanded ? "Hide details" : "Details");
-        const chevron = icon("dot", "pill-chevron");
-        chevron.replaceChildren(chevronPath());
-        toggle.append(label, chevron);
+        toggle.setAttribute("aria-controls", fold.id);
+        toggle.append(make("span", "pill-label", "Details"), icon("chevron", "icon turner"));
         toggle.addEventListener("click", () => {
           const next = !openDetails.has(key);
           if (next) openDetails.add(key);
           else openDetails.delete(key);
-          if (detailsEl) detailsEl.hidden = !next;
-          toggle.classList.toggle("is-open", next);
           toggle.setAttribute("aria-expanded", String(next));
-          label.textContent = next ? "Hide details" : "Details";
+          RookMotion.fold(fold, next, { stop: $("talk") });
+          if (next) {
+            haptic("expand");
+            // The newest reply steps Rook back to read: the page scrolls until the reply is at the top.
+            if (toggle.closest(".turn") === firstTurn()) scrollTalkTo(readingScroll());
+          }
         });
         actions.append(toggle);
       }
@@ -381,7 +383,7 @@ function drawBody(x, draft, steps) {
   }
   if (x.phase || IN_FLIGHT.has(x.state)) {
     if (steps.length && !x.phase) return [];  // The trail says what Rook is doing.
-    const note = make("p", "pending label", PENDING_WORDS[x.phase ?? x.state]);
+    const note = make("p", "pending", PENDING_WORDS[x.phase ?? x.state]);
     note.prepend(make("span", "pending-grains"));
     if (x.phase === "offline") note.classList.add("pending-offline");
     return [note];
@@ -389,6 +391,37 @@ function drawBody(x, draft, steps) {
   if (x.state === "interrupted") return [make("p", "turn-note", "Rook stopped before it answered.")];
   if (x.state) return [make("p", "turn-note", "Rook closed this request without an answer.")];
   return [];
+}
+
+// Word by word: each word of the spoken part gets its own span, so playback can light it. The spaces stay text, so
+// the answer's text is exactly what Rook wrote.
+function wordsOf(answer) {
+  for (const part of answer.children) {
+    if (part.classList.contains("answer-details") || /^(PRE|UL|OL)$/.test(part.tagName)) continue;
+    const walker = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+    const texts = [];
+    while (walker.nextNode()) texts.push(walker.currentNode);
+    for (const node of texts) {
+      const pieces = node.textContent.split(/(\s+)/);
+      if (pieces.length < 2 && !pieces[0]) continue;
+      const frag = document.createDocumentFragment();
+      for (const piece of pieces) {
+        if (!piece) continue;
+        if (/^\s+$/.test(piece)) frag.append(piece);
+        else frag.append(make("span", "word", piece));
+      }
+      node.replaceWith(frag);
+    }
+  }
+}
+
+// The clip's length on the Play pill: the real one once a clip has played, else an estimate from the words.
+const clipSeconds = new Map();  // turn -> seconds
+const SPOKEN_WORDS_PER_SECOND = 2.6;
+function clipLength(turn, lead) {
+  const words = plainWords(lead).split(/\s+/).filter(Boolean).length;
+  const seconds = Math.max(1, Math.round(clipSeconds.get(turn) ?? words / SPOKEN_WORDS_PER_SECOND));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 // The conversation is keyed by request. Each exchange has three parts, the request, the trail and the answer, and
@@ -410,25 +443,54 @@ function isSilentPass(x) {
   return !isHumanExchange(x) && typeof x.answer === "string" && x.answer.trim().toUpperCase() === "PASS";
 }
 
+// The owner's words fold behind a pill: spoken asks start folded, typed ones open (ASK_FOLD, keyed on source, never on
+// voice). The full words always stay in the page, and the owner's choice survives every redraw.
+const ASK_FOLD = { spoken: true, typed: false };
+const openAsks = new Map();  // key -> true or false, once the owner has chosen
+
+function askSource(x) {
+  if (!isHumanExchange(x)) return "system";
+  return x.source === "spoken" || x.voice ? "spoken" : "typed";
+}
+
+function askOpen(x, source) {
+  const key = x.turn || x.key;
+  if (openAsks.has(key)) return openAsks.get(key);
+  if (source === "system") return openPrompts.has(key);
+  return !(ASK_FOLD[source] ?? false);
+}
+
 function drawAskHead(x) {
+  const source = askSource(x);
+  const key = x.turn || x.key;
   const shown = x.images ? ` · ${count(x.images, "photo")}` : "";
-  const meta = make("p", "ask-meta label", `${clock(x.at)} · ${whereFrom(x)}${shown}`);
-  if (!x.text) return [meta, make("p", "ask ask-waiting", "Your words are on their way to Rook.")];
-  if (isHumanExchange(x)) return [meta, make("p", "ask", x.text)];
-  const fold = make("details", "ask-fold");
-  const foldKey = x.turn || x.key;
-  fold.open = openPrompts.has(foldKey);
-  fold.addEventListener("toggle", () => {
-    if (fold.open) openPrompts.add(foldKey);
-    else openPrompts.delete(foldKey);
+  const open = askOpen(x, source);
+  const id = `ask-${String(key).replace(/[^\w-]/g, "_")}`;
+  const pill = make("button", "ask-pill");
+  pill.type = "button";
+  pill.setAttribute("aria-expanded", String(open));
+  pill.setAttribute("aria-controls", id);
+  const label = source === "system" ? INTERNAL_PROMPT_LABELS[x.source] || "System prompt"
+    : source === "spoken" ? "You said" : "You typed";
+  const text = make("span", "pill-text", label);
+  if (source !== "system") text.append(" ", make("time", null, clock(x.at)));
+  pill.append(icon(source === "spoken" ? "mic" : source === "typed" ? "type" : "list"), text, icon("chevron", "icon turner"));
+  const fold = make("div", "fold");
+  fold.id = id;
+  const inner = make("div", "fold-inner");
+  inner.append(make("p", "ask-meta", `${whereFrom(x)}${shown}`));
+  if (!x.text) inner.append(make("p", "ask ask-waiting", "Your words are on their way to Rook."));
+  else inner.append(make("p", source === "system" ? "ask ask-internal" : "ask", x.text));
+  fold.append(inner);
+  RookMotion.fold(fold, open, { animateIn: false });
+  pill.addEventListener("click", () => {
+    const next = pill.getAttribute("aria-expanded") !== "true";
+    openAsks.set(key, next);
+    if (source === "system") (next ? openPrompts.add(key) : openPrompts.delete(key));
+    pill.setAttribute("aria-expanded", String(next));
+    RookMotion.fold(fold, next, { stop: $("talk") });
   });
-  const summary = make("summary", "ask-fold-summary");
-  const label = INTERNAL_PROMPT_LABELS[x.source] || "System prompt";
-  const chevron = icon("dot", "trail-chevron");
-  chevron.replaceChildren(chevronPath());
-  summary.append(make("span", "ask-fold-label", label), chevron);
-  fold.append(summary, make("p", "ask ask-internal", x.text));
-  return [meta, fold];
+  return [pill, fold];
 }
 
 const drawn = new Map();  // key -> {el, head, trail, body, sigs}
@@ -447,12 +509,15 @@ function drawExchange(x) {
   const sigs = {
     head: JSON.stringify([x.text, x.at, x.client, x.source, Boolean(x.cmd), Boolean(x.voice), x.images ?? 0]),
     trail: JSON.stringify([steps.length, steps.at(-1)?.n, done]),
-    body: JSON.stringify([x.state, x.answer, x.phase, x.error, draft, steps.length > 0, isPlayingTurn(x.turn),
-                          openDetails.has(x.turn || x.key)]),
+    // The details' fold is left out: its toggle opens it in place, and a redraw reads openDetails.
+    body: JSON.stringify([x.state, x.answer, x.phase, x.error, draft, steps.length > 0, isPlayingTurn(x.turn)]),
   };
   if (slot.sigs.head !== sigs.head) {
     slot.head.replaceChildren(...drawAskHead(x));
   }
+  slot.el.dataset.source = askSource(x);
+  slot.el.dataset.state = x.phase ?? x.state ?? "";
+  slot.el.classList.toggle("playing", isPlayingTurn(x.turn));
   if (slot.sigs.trail !== sigs.trail) drawTrail(slot, x, steps, done);
   if (slot.sigs.body !== sigs.body) slot.body.replaceChildren(...drawBody(x, draft, steps));
   slot.sigs = sigs;
@@ -478,7 +543,8 @@ function render() {
   renderCard();
   renderStop();
   renderCollapse();
-  $("work-flag").hidden = !app.work.some((w) => w.state === "waiting");
+  const flag = $("work-flag");
+  if (flag) flag.hidden = !app.work.some((w) => w.state === "waiting");
 }
 
 let renderQueued = false;
@@ -504,6 +570,7 @@ function presenceMood() {
   const heard = app.exchanges.some((x) => x.state === "hearing"
     || (x.voice && x.cmd && (!x.text) && x.phase !== "failed" && (x.phase || IN_FLIGHT.has(x.state))));
   if (voice.phase === "recording" || voice.phase === "asking") return ["listening", null];
+  if (ui.preview && performance.now() < ui.preview.until) return [ui.preview.mood, null];
   if (voice.phase === "uploading" || heard) return ["transcribing", null];
   if (voice.playing) return ["speaking", null];
   if (app.card) return ["waiting", null];
@@ -526,13 +593,8 @@ function renderPresence() {
   const talkLabel = voice.phase === "recording" ? "Stop and send to Rook"
     : voice.playing ? "Stop Rook speaking and talk" : "Talk to Rook";
   $("presence").setAttribute("aria-label", talkLabel);
-  const mic = $("ask-mic");
-  if (mic) {
-    const active = voice.phase === "recording" || voice.phase === "asking";
-    mic.setAttribute("aria-pressed", String(active));
-    mic.setAttribute("aria-label", talkLabel);
-    mic.dataset.phase = voice.phase;
-  }
+  syncViews();
+  if (voice.phase !== "recording") $("clock").textContent = "0:00";
   if (typeof RookPresence !== "undefined") RookPresence.set(mood, doing?.kind ?? null, doing?.n ?? null);
   renderNote();
 }
@@ -651,12 +713,15 @@ async function startRecording() {
   }
   voice.phase = "asking";
   renderPresence();
+  try { await native.audio.beginRecording?.(); } catch { /* The browser still records. */ }
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   } catch (err) {
     voice.phase = "idle";
+    native.audio.endRecording?.();
+    haptic("error");
     note(err?.name === "NotAllowedError" || err?.name === "SecurityError"
       ? "Rook cannot use the microphone. Allow it for this site in the browser's settings, or type below."
       : "The microphone did not start. Tap Rook to try again, or type below.", 12);
@@ -694,7 +759,15 @@ function finishRecording(why) {
   try { voice.recorder.stop(); } catch { recorded(); }
   for (const track of voice.stream.getTracks()) track.stop();
   meterOff();
+  native.audio.endRecording?.();
+  if (why !== "cancel") haptic("send");
   renderPresence();
+}
+
+// Cancel while listening: the recording stops and nothing is sent.
+function cancelRecording() {
+  if (voice.phase === "asking") return;
+  finishRecording("cancel");
 }
 
 async function recorded() {
@@ -702,6 +775,12 @@ async function recorded() {
   const type = voice.recorder?.mimeType || voice.chunks[0]?.type || "audio/webm";
   const blob = new Blob(voice.chunks, { type });
   Object.assign(voice, { recorder: null, stream: null, chunks: [] });
+  if (voice.why === "cancel") {
+    voice.phase = "idle";
+    keepAwake(false);
+    renderPresence();
+    return;
+  }
   if (seconds < RECORD_MIN_SECONDS || !blob.size) {
     voice.phase = "idle";
     note("That was too short to hear. Tap once to start, and again to send.");
@@ -736,7 +815,7 @@ async function uploadPending() {
     }
     const headers = { "Content-Type": job.blob.type, "X-Rook-Command": job.id };
     if (job.images) headers["X-Rook-Images"] = String(job.images);  // Rook refuses it if it holds fewer.
-    const res = await fetch("/audio", { method: "POST", body: job.blob, headers });
+    const res = await net("/audio", { method: "POST", body: job.blob, headers });
     if (res.status === 401) return showPairing();
     let data = {};
     try { data = (await res.json()) ?? {}; } catch { /* An empty body reads as a refusal below. */ }
@@ -788,7 +867,9 @@ function meterOn(stream) {
       for (const v of samples) sum += v * v;
       const rms = Math.sqrt(sum / samples.length);
       floor = Math.min(rms, floor * 1.002 + 0.00002);
-      RookPresence.setLevel(Math.min(1, Math.max(0, (rms - floor) * 9)));
+      ui.level = Math.min(1, Math.max(0, (rms - floor) * 9));
+      if (typeof RookPresence !== "undefined") RookPresence.setLevel(ui.level);
+      renderClock();
     }, 33);
     voice.meterSource = source;
   } catch {
@@ -799,11 +880,13 @@ function meterOn(stream) {
 function meterOff() {
   clearInterval(voice.meter);
   voice.meter = null;
+  ui.level = 0;
   voice.meterSource?.disconnect();
   if (typeof RookPresence !== "undefined") RookPresence.setLevel(0);
 }
 
 async function keepAwake(on) {
+  try { native.keepAwake?.(on); } catch { /* The browser's own wake lock follows. */ }
   try {
     if (on && !voice.wake && "wakeLock" in navigator && !document.hidden) {
       voice.wake = await navigator.wakeLock.request("screen");
@@ -858,12 +941,8 @@ function pumpSpeech() {
   const piece = q.pieces.get(q.next);
   const el = voice.els[voice.cur];
   if (!voice.playing && piece) {
-    if (el.dataset.piece !== piece.id) {
-      el.src = speechUrl(piece);
-      el.dataset.piece = piece.id;
-    }
     voice.playing = true;
-    el.play().then(() => {
+    loadPiece(el, piece).then(() => el.play()).then(() => {
       voice.played.push(piece.id);
       speaking(true);
       if (typeof RookPresence !== "undefined") speechLevels(el);
@@ -879,11 +958,32 @@ function pumpSpeech() {
   // The piece after this one waits, loaded, in the other element.
   const after = q.pieces.get(q.next + (voice.playing ? 1 : 0));
   const other = voice.els[voice.cur ^ 1];
-  if (voice.playing && after && other.dataset.piece !== after.id) {
-    other.src = speechUrl(after);
-    other.dataset.piece = after.id;
-    other.load();
+  if (voice.playing && after && other.dataset.piece !== after.id) loadPiece(other, after).catch(() => {});
+}
+
+// A browser plays the clip from its address. The native app fetches it through the bridge, which carries the
+// device's cookie, and plays it from a blob address that goes when the clip is done.
+async function loadPiece(el, piece) {
+  if (el.dataset.piece === piece.id) return;
+  el.dataset.piece = piece.id;
+  dropBlob(el);
+  if (!native.isNative) {
+    el.src = speechUrl(piece);
+    el.load();
+    return;
   }
+  const res = await native.rawFetch(native.mediaUrl(speechUrl(piece)));
+  if (!res.ok) throw new Error("speech");
+  const url = URL.createObjectURL(await res.blob());
+  if (el.dataset.piece !== piece.id) return URL.revokeObjectURL(url);
+  el.dataset.blob = url;
+  el.src = url;
+  el.load();
+}
+
+function dropBlob(el) {
+  if (el.dataset.blob) URL.revokeObjectURL(el.dataset.blob);
+  delete el.dataset.blob;
 }
 
 function pieceEnded() {
@@ -906,6 +1006,7 @@ function pieceEnded() {
           el.pause();
           el.removeAttribute("src");
           el.load();
+          dropBlob(el);
           delete el.dataset.piece;
         }
       }
@@ -951,6 +1052,7 @@ function stopSpeech(mute = true) {
   for (const el of voice.els) {
     el.pause();
     el.removeAttribute("src");
+    dropBlob(el);
     delete el.dataset.piece;
   }
   voice.queue = null;
@@ -967,6 +1069,7 @@ function speaking(on) {
     } catch { /* Lock-screen controls are a courtesy. */ }
   }
   if (!on) speechLevelsOff();
+  try { on ? native.audio.beginSpeaking?.() : native.audio.endSpeaking?.(); } catch { /* Audio focus is a courtesy. */ }
   if (!on && voice.phase === "idle") keepAwake(false);
   renderPresence();
   renderSoon();
@@ -984,7 +1087,6 @@ function setupVoice() {
     }
   }
   $("presence").addEventListener("click", onPresenceTap);
-  $("ask-mic")?.addEventListener("click", onPresenceTap);
   const toggle = $("ask-voice");
   const aloud = () => toggle.getAttribute("aria-pressed") === "true";
   toggle.setAttribute("aria-pressed", String(store.get("rook.aloud") === true));
@@ -1095,6 +1197,13 @@ async function stopTurn() {
 
 function renderLink() {
   app.away = !(navigator.onLine && app.connected);
+  const shell = $("shell");
+  const link = app.away ? (navigator.onLine ? "connecting" : "down") : "up";
+  if (shell.dataset.link !== link) {
+    shell.dataset.link = link;
+    $("link-label").textContent = { up: "Connected", connecting: "Reconnecting", down: "Offline" }[link];
+    if (link === "up") window.RookCommand?.onEvent?.("reconnect", {});
+  }
   renderPresence();
 }
 
@@ -1210,12 +1319,11 @@ function renderCollapse() {
   if (shell.classList.contains("collapsed") !== on) {
     if (on) document.activeElement?.blur();  // The keyboard closes; the words typed so far stay in the field.
     shell.classList.toggle("collapsed", on);
-    for (const el of [$("collapse"), $("talk"), $("ask-form").parentElement]) el.inert = on;
+    for (const el of [$("collapse"), $("talk"), document.querySelector(".dock")]) el.inert = on;
     $("expand").inert = !on;
     for (const el of [$("collapse"), $("expand")]) el.setAttribute("aria-expanded", String(!on));
-    if (typeof RookPresence !== "undefined") {
-      RookPresence.setZoom(on ? Number(getComputedStyle(shell).getPropertyValue("--zoom")) || 1 : 1);
-    }
+    if (on && typeOpen()) closeType();
+    syncViews();
   }
   if (!on && seenEnds) seenEnds = new Set(ends());
   const fresh = seenEnds ? ends().filter((key) => !seenEnds.has(key)).length : 0;
@@ -1588,7 +1696,9 @@ function setupPhotos() {
   input.addEventListener("change", () => {
     const files = [...input.files];
     input.value = "";  // The same photo can be picked again after it was removed.
-    if (files.length) addPhotos(files);
+    if (!files.length) return;
+    addPhotos(files);
+    openType();  // The tray shows in the composer, where the words that go with the photos are typed.
   });
   if (store.get("rook.tray") > 0) note("The photos you attached were dropped when the page reloaded.", 12);
   renderPhotos();
@@ -1677,6 +1787,19 @@ const APPLY = {
   },
   lists(d) {
     if (d.list !== "mailbox") loadWork();
+    window.RookCommand?.onEvent?.("lists", d);
+  },
+  presence(d) {
+    const overlay = d.overlay ?? d;
+    const known = {};
+    for (const k of ["theme", "themes", "icons", "planet_colors", "flights", "flights_view", "flight_titles"]) {
+      if (overlay?.[k] !== undefined) known[k] = overlay[k];
+    }
+    if (Object.keys(known).length) applyPresence(known);
+    dispatchEvent(new CustomEvent("rook:presence", { detail: overlay }));
+  },
+  center(d) {
+    window.RookCommand?.onEvent?.("center", d);
   },
 };
 
@@ -1694,7 +1817,7 @@ function onEvent(kind, e) {
 
 function connect() {
   app.stream?.close();
-  const es = new EventSource(`/events?after=${app.lastId}`);
+  const es = new (native.EventSource ?? EventSource)(`/events?after=${app.lastId}`);
   app.stream = es;
   es.onopen = () => {
     app.backoff = 1000;
@@ -1702,6 +1825,7 @@ function connect() {
     flush();
     uploadPending();
     loadWork();  // A change made while the stream was down sends no event.
+    window.RookCommand?.onEvent?.("reconnect", {});
   };
   es.onerror = () => {
     setConnected(false);
@@ -1738,6 +1862,8 @@ function applySnapshot(s) {
     fresh.get(turn).push({ kind: step.kind, label: step.label, detail: step.detail, icon: step.icon, n: ++stepCount });
   }
   for (const [turn, steps] of fresh) app.activity.set(turn, steps.slice(-TRAIL_MAX));
+  if (s.presence && typeof s.presence === "object") applyPresence(s.presence);
+  dispatchEvent(new CustomEvent("rook:snapshot", { detail: s }));
 }
 
 async function wholeCard(id) {
@@ -1816,16 +1942,895 @@ async function loadWork() {
 }
 
 function openWork() {
+  if (ui.sheets.settings?.shown) ui.sheets.settings.close();
   $("work").hidden = false;
   renderWork();
   loadWork();
   $("work-close").focus();
-  history.pushState({ work: true }, "");
+  syncBackGuard();
 }
 
 function closeWork() {
   $("work").hidden = true;
-  $("work-open").focus();
+  $("work-open")?.focus({ preventScroll: true });
+}
+
+// The stage. One camera looks at Rook and the ring, and every view is a position for it (DESIGN_SPEC section 6). A
+// position is four numbers: s (Rook's scale), cy (Rook's centre from the top), rx and ry (the ring's radii). Views blend
+// these numbers, never two pictures, and everything else follows with transforms and opacity from one frame loop.
+const { Spring, mix, clamp, smooth, rubber, project } = RookMotion;
+const HELD = 260;  // A press on Talk longer than this is a hold: let go and it sends.
+const ZOOM = { devs: 1.1, "koi-pond": 1.28, neo: 1.16 };  // Each theme draws Rook at its own size.
+const DUST_BOX = 280;  // Until the engine takes the camera, the canvas is this box around Rook.
+const ui = {
+  view: {
+    command: new Spring(0, "camera"), listen: new Spring(0, "camera"), themes: new Spring(0, "camera"),
+    alone: new Spring(0, "camera"), ring: new Spring(0, "camera"), type: new Spring(0, "sheet"),
+    press: new Spring(0, "press"),
+  },
+  poses: {}, W: 390, H: 844, SAFE: 0, level: 0, ringLevel: 0, last: 0, key: "", pressAt: 0, zoom: 1,
+  airAt: 0, landed: false, preview: null, sheets: {}, guard: false, ignorePop: false,
+};
+
+function measure() {
+  const shell = $("shell");
+  ui.W = shell.clientWidth || innerWidth;
+  ui.H = shell.clientHeight || innerHeight;
+  ui.SAFE = parseFloat(getComputedStyle(document.querySelector(".topbar")).top) || 0;
+  const { W, H, SAFE } = ui;
+  const top = SAFE + 44;
+  const ry = clamp((H * 0.592 - top - 96) / 2, 120, 190);
+  const room = Math.max(300, ($("themes").offsetHeight || 444) - 40);
+  const free = (H - SAFE - room) / 2;
+  const p = ui.poses;
+  p.home = { s: 1, cy: top + 30 + ry, rx: W / 2 - 58, ry };
+  // No flights: Rook alone, with no empty ring, so the words come up close under Rook.
+  p.bare = { s: 1, cy: top + 30 + 92, rx: W / 2 - 58, ry: 92 };
+  p.read = { s: 0.56, cy: top + 62, rx: W / 2 - 46, ry: 45 };
+  p.listen = { s: 1.14, cy: H * 0.395, rx: W / 2 - 42, ry: Math.min(ry + 24, H * 0.395 - top - 22) };
+  p.alone = { s: 1.3, cy: H * 0.42, rx: W / 2 - 36, ry: Math.min(ry + 30, H * 0.42 - top - 22) };
+  p.themes = { s: 0.84, cy: SAFE + free + 6, rx: W / 2 - 62, ry: Math.max(40, Math.min(126, free - 44)) };
+  p.command = { s: 0.4, cy: SAFE + 56, rx: 112, ry: 23 };
+  p.readEnd = p.read.cy + p.read.ry + 34;
+  p.commandEnd = SAFE + 112;
+  $("command").style.setProperty("--command-top", `${p.commandEnd}px`);
+  ui.key = "";
+}
+
+const blend = (a, b, t) => (t <= 0 ? a : { s: mix(a.s, b.s, t), cy: mix(a.cy, b.cy, t), rx: mix(a.rx, b.rx, t), ry: mix(a.ry, b.ry, t) });
+const homePose = () => blend(ui.poses.bare, ui.poses.home, clamp(ui.view.ring.value));
+const homeEnd = () => { const h = homePose(); return h.cy + h.ry + 74; };
+const readingScroll = () => Math.max(0, homeEnd() - ui.poses.readEnd);
+
+function move(el, x, y, opacity, hide) {
+  el.style.transform = `translate3d(${x.toFixed(2)}px,${y.toFixed(2)}px,0)`;
+  el.style.opacity = opacity.toFixed(3);
+  if (hide) el.style.visibility = opacity > 0.01 ? "visible" : "hidden";
+}
+
+// The engine takes the camera when it can (Track 2's RookDust.setCamera draws at the new scale on every frame, on a
+// full-screen canvas). Until then the canvas is a box around Rook, placed with a transform, drawn sharper when it grows.
+function applyCamera(pose) {
+  const theme = $("shell").dataset.theme;
+  const dust = window.RookDust;
+  if (typeof dust?.setCamera === "function") {
+    if (!$("shell").classList.contains("camera-engine")) $("shell").classList.add("camera-engine");
+    dust.setCamera({ s: pose.s, cx: pose.cx, cy: pose.cy, rx: pose.rx, ry: pose.ry, zoom: ZOOM[theme] ?? 1 });
+    return;
+  }
+  const z = pose.s * ZOOM.devs;
+  $("dust").style.transform = `translate3d(${(pose.cx - DUST_BOX / 2).toFixed(2)}px,${(pose.cy - DUST_BOX / 2).toFixed(2)}px,0) scale(${z.toFixed(4)})`;
+  const want = z > 1.05 ? Math.min(2, Math.ceil(z * 4) / 4) : 1;
+  if (want !== ui.zoom && typeof RookPresence !== "undefined") {
+    ui.zoom = want;
+    RookPresence.setZoom(want);
+  }
+}
+
+let commandKids = [];
+function frame(dt) {
+  const v = ui.view;
+  for (const s of Object.values(v)) s.step(dt);
+  const talk = $("talk"), command = $("command");
+  const c = clamp(v.command.value), l = v.listen.value, t = v.themes.value, k = clamp(v.type.value), a = v.alone.value;
+  const p = ui.poses;
+  const home = homePose(), end = home.cy + home.ry + 74;
+  if (Math.abs(end - ui.airAt) > 0.5) {  // Changes only when the ring arrives or leaves.
+    ui.airAt = end;
+    talk.style.setProperty("--air", `${end}px`);
+  }
+  const read = clamp(talk.scrollTop / Math.max(1, end - p.readEnd));
+  let pose = blend(home, p.read, read * (1 - l) * (1 - a));
+  pose = blend(pose, p.alone, a);
+  // Rook and the ring clear the way first. Command Center words show only where the ring has already passed.
+  pose = blend(blend(blend(pose, p.listen, l), p.themes, t), p.command, smooth(0, 0.68, c));
+  pose = { ...pose, cx: ui.W / 2 };
+  ui.pose = pose;
+
+  // The voice level: a ring behind Talk grows from 1.08 to 1.70, smoothed at 16 per second.
+  ui.ringLevel = mix(ui.ringLevel, voice.phase === "recording" ? ui.level : 0, 1 - Math.exp(-dt * 16));
+  const key = [pose.s, pose.cy, pose.rx, pose.ry, c, l, t, k, a, read, v.press.value, ui.ringLevel, ui.W, ui.H]
+    .map((n) => n.toFixed(3)).join(" ");
+  if (key === ui.key) return false;
+  ui.key = key;
+
+  applyCamera(pose);
+  const ember = `translate3d(${pose.cx.toFixed(2)}px,${pose.cy.toFixed(2)}px,0) scale(${pose.s.toFixed(4)})`;
+  document.querySelector(".ember").style.transform = ember;
+  $("presence").style.transform = ember;
+  move($("presence-label"), 0, pose.cy + 70 * pose.s * ZOOM.devs, (1 - c) * (1 - t));
+
+  const veil = Math.max(mix(0, p.readEnd + 4, read * (1 - a)), mix(0, p.commandEnd + 8, c));
+  document.querySelector(".veil-top").style.transform = `translate3d(0,${(mix(veil, 0, l * (1 - c)) - 300).toFixed(2)}px,0)`;
+  move(talk, -0.3 * ui.W * c, 26 * Math.max(l, a), (1 - smooth(0, 0.7, c)) * (1 - smooth(0, 0.6, l)) * (1 - 0.75 * t) * (1 - smooth(0, 0.6, a)));
+  command.style.visibility = c > 0.001 ? "visible" : "hidden";
+  command.inert = c < 0.5;
+  talk.inert = c > 0.5 || $("shell").classList.contains("collapsed");
+  $("shell").dataset.view = c > 0.5 ? "center" : "chat";
+  if (c > 0.001 && c < 0.999 || !commandKids.length) commandKids = [...command.children];
+  // Sections slide in from the right, each 10% further out. Lower sections show first and the headline last.
+  commandKids.forEach((el, i) => move(el, (1 - c) * ui.W * (1 + 0.1 * i), 0,
+    smooth(Math.max(0.12, 0.5 - 0.13 * i), Math.max(0.55, 0.88 - 0.1 * i), c)));
+  if (c > 0.999 && !ui.landed) { ui.landed = true; haptic("state"); }
+  if (c < 0.5) ui.landed = false;
+
+  // The faces set their own visibility, so they also fade out with the collapse, as the dock around them does.
+  const away = (1 - smooth(0, 0.5, l)) * (1 - smooth(0, 0.4, a));
+  move(document.querySelector(".stage-face"), 0, 10 * c, (1 - smooth(0, 0.5, c)) * away, true);
+  move(document.querySelector(".command-face"), 0, -10 * (1 - c), smooth(0.5, 1, c) * away, true);
+  move(document.querySelector(".listen-face"), 0, 0, smooth(0.5, 1, l) * (1 - smooth(0, 0.4, a)), true);
+  move($("live"), 0, 18 * (1 - l), smooth(0.4, 1, l));
+  move($("back"), -10 * (1 - c), 0, smooth(0.5, 1, c), true);
+  $("link").style.opacity = (1 - smooth(0, 0.4, c)).toFixed(3);
+  $("ask-mic").style.transform = `scale(${(1 - 0.06 * v.press.value).toFixed(4)})`;
+  const ring = document.querySelector(".talk-ring");
+  ring.style.opacity = (l * 0.9).toFixed(3);
+  ring.style.transform = `scale(${(1.08 + ui.ringLevel * 0.62).toFixed(4)})`;
+  move($("ask-form"), 0, 14 * (1 - k), k, true);
+  const dock = document.querySelector(".dock");
+  dock.style.opacity = (1 - smooth(0, 0.6, k)).toFixed(3);
+  dock.style.pointerEvents = k > 0.5 ? "none" : "";
+  const named = (1 - smooth(0.05, 0.5, read)) * (1 - smooth(0, 0.35, c)) * (1 - smooth(0, 0.5, l)) * (1 - smooth(0.2, 0.8, t));
+  $("labels").style.opacity = named.toFixed(3);
+  $("labels").style.visibility = named > 0.02 ? "visible" : "hidden";
+  return true;
+}
+
+// Word by word: while a reply plays, its words light up as far as the voice has got. A whole-turn clip knows its
+// length; pieces of a live answer are timed at the usual speaking rate.
+let lit = { turn: null, n: -1 };
+function lightWords(now) {
+  const turn = voice.playing ? voice.queue?.turn : null;
+  if (!turn) {
+    if (lit.turn) lit = { turn: null, n: -1 };
+    return;
+  }
+  const el = voice.els[voice.cur];
+  if (lit.turn !== turn) lit = { turn, n: -1, from: now };
+  const words = document.querySelectorAll(`.turn.playing[data-turn="${CSS.escape(turn)}"] .answer > :not(.answer-details) .word`);
+  if (!words.length) return;
+  let n;
+  if (el?.dataset.piece?.startsWith("turn:") && Number.isFinite(el.duration) && el.duration > 0) {
+    clipSeconds.set(turn, el.duration);
+    n = Math.ceil(words.length * (el.currentTime / el.duration));
+  } else {
+    n = Math.floor(((now - lit.from) / 1000) * SPOKEN_WORDS_PER_SECOND);
+  }
+  n = Math.min(words.length, n);
+  if (n === lit.n && words[0].classList.contains("said") === n > 0) return;
+  lit.n = n;
+  words.forEach((w, i) => w.classList.toggle("said", i < n));
+}
+
+// The loop runs only while something moves: a spring, the voice, or the words under it. A hidden page draws nothing.
+let looping = false;
+function wake() {
+  if (looping || document.hidden) return;
+  looping = true;
+  ui.last = performance.now();
+  requestAnimationFrame(loop);
+}
+
+function loop(now) {
+  if (document.hidden || $("shell").hidden) { looping = false; return; }
+  const dt = clamp((now - ui.last) / 1000, 0, 0.05);
+  ui.last = now;
+  const changed = frame(dt);
+  lightWords(now);
+  const busy = changed || Object.values(ui.view).some((s) => s.moving) || voice.playing
+    || voice.phase === "recording" || ui.ringLevel > 0.002;
+  if (busy) requestAnimationFrame(loop);
+  else looping = false;
+}
+
+function firstTurn() {
+  return $("talk").querySelector("article.turn");
+}
+
+// Rook steps back to read: the words scroll on the camera spring. A touch stops it.
+let scrolling = 0;
+function scrollTalkTo(top) {
+  const talk = $("talk");
+  const s = new Spring(talk.scrollTop, "camera");
+  s.to(top);
+  const run = ++scrolling;
+  let last = performance.now();
+  const go = (now) => {
+    if (run !== scrolling) return;
+    s.step(clamp((now - last) / 1000, 0, 0.05));
+    last = now;
+    talk.scrollTop = s.value;
+    if (Math.abs(s.value - top) > 0.5 && s.moving) requestAnimationFrame(go);
+  };
+  requestAnimationFrame(go);
+}
+
+// The views. Listening follows the voice; Command Center and themes follow the owner.
+function go(where) {
+  if (where === "command") {
+    if (app.collapsed) setCollapsed(false);
+    ui.view.command.to(1);
+    window.RookCommand?.onEvent?.("reconnect", {});
+    syncBackGuard();
+  } else {
+    ui.view.command.to(0);
+  }
+  if (RookMotion.reduced()) ($(where === "command" ? "command" : "talk")).animate?.([{ opacity: 0 }, { opacity: 1 }], 160);
+}
+
+function syncViews() {
+  const listening = voice.phase === "recording" || voice.phase === "asking";
+  if (listening && ui.view.listen.target !== 1) {
+    haptic("state");
+    ui.view.command.to(0);
+    $("live").textContent = "Go ahead";
+  }
+  ui.view.listen.to(listening ? 1 : 0);
+  if (voice.playing || listening) wake();
+  ui.view.alone.to($("shell").classList.contains("collapsed") ? 1 : 0);
+  ui.view.ring.to((app.presence?.flights?.length ?? 0) > 0 ? 1 : 0);
+  const talk = $("ask-mic");
+  const stop = listening || voice.playing;
+  talk.dataset.face = stop ? "stop" : "talk";
+  talk.setAttribute("aria-label", listening ? "Send" : voice.playing ? "Stop Rook" : "Talk to Rook");
+  talk.setAttribute("aria-pressed", String(listening));
+  talk.dataset.phase = voice.phase;
+}
+
+// Talk: tap to start and tap to send, or hold for more than 260 ms and let go to send. Pressing Talk while Rook
+// speaks stops Rook.
+function setupTalk() {
+  const talk = $("ask-mic");
+  talk.addEventListener("pointerdown", (e) => {
+    try { talk.setPointerCapture(e.pointerId); } catch { /* Already gone. */ }
+    ui.view.press.to(1);
+    haptic("press");
+    unlockAudio();
+    ui.pressAt = performance.now();
+    if (voice.playing || voice.queue) { stopSpeech(); ui.pressAt = 0; return; }
+    if (voice.phase === "recording") { ui.pressAt = -1; return; }
+    if (voice.phase === "asking") { ui.pressAt = 0; return; }
+    if ($("shell").dataset.view === "center") go("stage");
+    startRecording();
+  });
+  talk.addEventListener("pointerup", () => {
+    ui.view.press.to(0);
+    const held = ui.pressAt > 0 && performance.now() - ui.pressAt > HELD;
+    if (voice.phase === "recording" && (ui.pressAt === -1 || held)) finishRecording("tap");
+    ui.pressAt = 0;
+  });
+  talk.addEventListener("pointercancel", () => { ui.view.press.to(0); ui.pressAt = 0; });
+  // A keyboard or a screen reader sends a click with no pointer.
+  talk.addEventListener("click", (e) => {
+    if (e.detail !== 0) return;
+    unlockAudio();
+    if (voice.phase === "recording") finishRecording("tap");
+    else if (voice.playing || voice.queue) stopSpeech();
+    else if (voice.phase !== "asking") startRecording();
+  });
+  $("cancel").addEventListener("click", () => { haptic("dismiss"); cancelRecording(); });
+}
+
+function renderClock() {
+  if (voice.phase !== "recording") return;
+  const s = Math.floor((performance.now() - voice.startedAt) / 1000);
+  const text = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  if ($("clock").textContent !== text) $("clock").textContent = text;
+}
+
+// Typing: the composer opens over the dock. A subject (from Command Center) shows above the field, and the draft is
+// prefilled so the owner can change every word before it goes.
+function openType({ subject = null, text = null } = {}) {
+  if (app.collapsed) setCollapsed(false);
+  const field = $("ask-text");
+  $("subject").hidden = !subject;
+  $("subject-text").textContent = subject ?? "";
+  if (text !== null && text !== undefined) {
+    field.value = text;
+    field.dispatchEvent(new Event("input"));
+  }
+  ui.view.type.to(1);
+  $("ask-form").style.visibility = "visible";
+  field.focus({ preventScroll: true });
+  const at = field.value.length;
+  try { field.setSelectionRange(at, at); } catch { /* Not every field takes a selection. */ }
+  syncBackGuard();
+}
+
+function closeType() {
+  ui.view.type.to(0);
+  $("ask-text").blur();
+  settleBackGuard();
+}
+
+const typeOpen = () => ui.view.type.target === 1;
+
+// The toast: one line, an Undo for five seconds when there is something to undo.
+let toasts = 0;
+async function toast(text, undo) {
+  const el = $("toast"), run = ++toasts;
+  el.replaceChildren(make("span", null, text));
+  if (undo) {
+    const b = make("button", null, "Undo");
+    b.type = "button";
+    b.addEventListener("click", () => { haptic("press"); undo(); hide(); });
+    el.append(b);
+  }
+  el.style.visibility = "visible";
+  RookMotion.animate(el, [{ opacity: 0, transform: "translateY(16px)" }, { opacity: 1, transform: "none" }], "sheet");
+  async function hide() {
+    if (run !== toasts) return;
+    await el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: "linear" }).finished.catch(() => {});
+    if (run === toasts) el.style.visibility = "hidden";
+  }
+  await new Promise((done) => setTimeout(done, 5000));
+  hide();
+}
+
+// Sheets: themes, settings, and Command Center's detail (drawn by command.js). The scrim follows the highest one.
+function scrimFor() {
+  const open = Object.values(ui.sheets).map((s) => (s.shown ? s.spring.value : 0));
+  const detail = ui.sheets.detail?.spring.value ?? 0;
+  const scrim = document.querySelector(".scrim");
+  scrim.style.opacity = (0.72 * Math.max(detail, ui.sheets.settings?.spring.value ?? 0)).toFixed(3);
+  scrim.style.pointerEvents = open.some((v) => v > 0) ? "auto" : "none";
+}
+
+// Themes: three live-looking cards, then the chosen theme's thinking and speaking choices, then agent colors. A theme
+// applies when tapped; a choice plays on Rook for 3.6 s.
+const THEME_FALLBACK = [
+  { name: "devs", title: "Devs", choices: { thinking: ["lattice", "astrolabe", "spinner"] } },
+  { name: "koi-pond", title: "Koi Pond", choices: { thinking: ["pagoda-lantern", "paper-orb"],
+                                                    speaking: ["floating-ink", "breath-pearls"] } },
+  { name: "neo", title: "Neo", choices: { thinking: ["octahedron", "synthesis", "rosette"],
+                                          speaking: ["crown", "halos", "struck-plate"] } },
+];
+const CATEGORY_ORDER = ["thinking", "speaking", "listening"];
+const words = (slug) => String(slug).replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+
+function themeCatalog() {
+  const known = Array.isArray(app.presence?.themes) && app.presence.themes.length ? app.presence.themes : THEME_FALLBACK;
+  return known.filter((t) => t && t.name);
+}
+
+// Each card is drawn from grains, as Rook is: the Devs loop, a koi, and Neo's horizon halo.
+function themeArt(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "-60 -60 120 120");
+  svg.setAttribute("aria-hidden", "true");
+  let seed = [...name].reduce((n, ch) => n * 31 + ch.charCodeAt(0), 7) % 2147483647 || 1;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const grain = (x, y, r, tone) => {
+    const c = document.createElementNS(ns, "circle");
+    c.setAttribute("cx", x.toFixed(2));
+    c.setAttribute("cy", y.toFixed(2));
+    c.setAttribute("r", r.toFixed(2));
+    c.setAttribute("fill", tone);
+    c.setAttribute("opacity", (0.45 + rnd() * 0.55).toFixed(2));
+    svg.append(c);
+  };
+  const tones = ["oklch(82% .13 80)", "oklch(92% .08 91)", "oklch(87% .11 85)"];
+  const tone = () => tones[Math.floor(rnd() * 3)];
+  if (name === "koi-pond") {
+    for (let i = 0; i < 150; i++) {  // Body, a soft spindle, with its head to the left.
+      const u = rnd(), side = rnd() < 0.5 ? -1 : 1;
+      const x = -30 + u * 52, half = 11 * Math.sin(Math.PI * Math.min(1, u * 1.08)) ** 0.8;
+      grain(x, side * half * Math.sqrt(rnd()), 0.7 + rnd() * 0.9, tone());
+    }
+    for (let i = 0; i < 60; i++) {  // The tail fans out behind it.
+      const a = (rnd() - 0.5) * 1.3, r = rnd() * 20;
+      grain(22 + Math.cos(a) * r, Math.sin(a) * r * 1.15, 0.6 + rnd() * 0.7, tone());
+    }
+    for (let i = 0; i < 18; i++) grain(-6 + rnd() * 12, 9 + rnd() * 8, 0.6 + rnd() * 0.6, tone());  // A fin.
+    grain(-22, -3, 1.6, "oklch(20% .02 70)");
+  } else if (name === "neo") {
+    for (let i = 0; i < 180; i++) {  // A ring seen from just above its edge, brighter at the front.
+      const a = rnd() * Math.PI * 2, r = 34 + (rnd() - 0.5) * 3;
+      const front = Math.sin(a) > 0;
+      grain(Math.cos(a) * r, Math.sin(a) * r * 0.32 + 4, front ? 0.9 + rnd() * 0.8 : 0.5 + rnd() * 0.4, tone());
+    }
+  } else {
+    for (let i = 0; i < 170; i++) {  // The resting loop: a figure of eight.
+      const a = rnd() * Math.PI * 2, wobble = (rnd() - 0.5) * 3;
+      grain(46 * Math.sin(a), 40 * Math.sin(a) * Math.cos(a) + wobble, 0.6 + rnd() * 0.9, tone());
+    }
+  }
+  return svg;
+}
+
+function chosenIcon(theme, category) {
+  const t = themeCatalog().find((x) => x.name === theme);
+  const picked = app.presence?.icons?.[theme]?.[category];
+  const list = t?.choices?.[category] ?? [];
+  return list.includes(picked) ? picked : list[0];
+}
+
+function picksFor(theme) {
+  const box = make("div", "picks");
+  const t = themeCatalog().find((x) => x.name === theme);
+  const cats = Object.keys(t?.choices ?? {}).filter((c) => (t.choices[c] ?? []).length)
+    .sort((a, b) => (CATEGORY_ORDER.indexOf(a) + 1 || 9) - (CATEGORY_ORDER.indexOf(b) + 1 || 9));
+  for (const category of cats) {
+    const row = make("div", "pick");
+    row.setAttribute("role", "radiogroup");
+    row.setAttribute("aria-label", words(category));
+    const chips = make("div", "chips");
+    chips.dataset.pan = "";
+    const now = chosenIcon(theme, category);
+    for (const choice of t.choices[category]) {
+      const chip = make("button", "chip", words(choice));
+      chip.type = "button";
+      chip.setAttribute("role", "radio");
+      chip.setAttribute("aria-checked", String(choice === now));
+      chip.dataset.category = category;
+      chip.dataset.choice = choice;
+      chips.append(chip);
+    }
+    row.append(make("h3", null, words(category)), chips);
+    box.append(row);
+  }
+  return box;
+}
+
+function drawThemes() {
+  const sheet = $("themes");
+  const now = $("shell").dataset.theme;
+  const cards = make("div", "theme-row");
+  cards.setAttribute("role", "radiogroup");
+  cards.setAttribute("aria-label", "Theme");
+  for (const t of themeCatalog()) {
+    const card = make("button", "theme");
+    card.type = "button";
+    card.setAttribute("role", "radio");
+    card.setAttribute("aria-checked", String(t.name === now));
+    card.dataset.theme = t.name;
+    const look = make("span", "look");
+    look.append(themeArt(t.name));
+    card.append(look, t.title || words(t.name));
+    cards.append(card);
+  }
+  const toggle = make("button", "toggle");
+  toggle.type = "button";
+  toggle.setAttribute("role", "switch");
+  toggle.setAttribute("aria-checked", String(app.presence?.planet_colors !== false));
+  toggle.append("Color each flight by its agent", make("i"));
+  const body = make("div", "body");
+  body.append(cards, picksFor(now), toggle);
+  sheet.replaceChildren(make("div", "grab"), body);
+}
+
+async function presenceCommand(change) {
+  try {
+    const { status, data } = await api("/command", { id: newId(), kind: "presence", ...change });
+    if (status === 200 && data.ok) {
+      if (data.presence) applyPresence(data.presence);
+      return true;
+    }
+  } catch (err) {
+    if (err instanceof Unpaired) return false;
+  }
+  haptic("error");
+  toast("Rook did not make that change. Try again in a moment.");
+  return false;
+}
+
+function applyPresence(p) {
+  if (!p || typeof p !== "object") return;
+  app.presence = { ...(app.presence ?? {}), ...p };
+  if (p.theme && p.theme !== $("shell").dataset.theme) setTheme(p.theme, { quiet: true });
+  if (ui.sheets.themes?.shown) refreshThemes();
+  syncViews();
+}
+
+// A theme changes grain by grain (RookDust.setTheme with the disperse transition, section 9 of the spec).
+function setTheme(name, { quiet = false } = {}) {
+  $("shell").dataset.theme = name;
+  try { window.RookDust?.setTheme?.(name, { transition: "disperse" }); } catch { /* The page keeps its look. */ }
+  if (!quiet) haptic("theme");
+  ui.key = "";
+  wake();
+}
+
+function refreshThemes() {
+  const sheet = $("themes");
+  const now = $("shell").dataset.theme;
+  for (const card of sheet.querySelectorAll(".theme")) card.setAttribute("aria-checked", String(card.dataset.theme === now));
+  const old = sheet.querySelector(".picks");
+  const fresh = picksFor(now);
+  if (old && old.textContent + old.querySelectorAll('[aria-checked="true"]').length
+      !== fresh.textContent + fresh.querySelectorAll('[aria-checked="true"]').length) old.replaceWith(fresh);
+  sheet.querySelector(".toggle")?.setAttribute("aria-checked", String(app.presence?.planet_colors !== false));
+}
+
+function setupThemes() {
+  const sheet = $("themes");
+  sheet.addEventListener("click", async (e) => {
+    const card = e.target.closest(".theme"), chip = e.target.closest(".chip"), toggle = e.target.closest(".toggle");
+    if (card && card.dataset.theme !== $("shell").dataset.theme) {
+      const was = $("shell").dataset.theme;
+      setTheme(card.dataset.theme);
+      app.presence = { ...(app.presence ?? {}), theme: card.dataset.theme };
+      refreshThemes();
+      sheet.querySelectorAll(".pick").forEach((p, i) => RookMotion.animate(p,
+        [{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "none" }], "settle", { delay: 60 + i * 40 }));
+      if (!await presenceCommand({ theme: card.dataset.theme })) {
+        setTheme(was, { quiet: true });
+        app.presence.theme = was;
+        refreshThemes();
+      }
+    }
+    if (chip) {
+      haptic("press");
+      const theme = $("shell").dataset.theme, { category, choice } = chip.dataset;
+      for (const c of chip.parentElement.children) c.setAttribute("aria-checked", String(c === chip));
+      const icons = structuredClone(app.presence?.icons ?? {});
+      const before = icons[theme]?.[category];
+      (icons[theme] ??= {})[category] = choice;
+      app.presence = { ...(app.presence ?? {}), icons };
+      previewMood(category);
+      if (!await presenceCommand({ icon: { theme, category, choice } })) {
+        if (before) icons[theme][category] = before; else delete icons[theme][category];
+        refreshThemes();
+      }
+    }
+    if (toggle) {
+      haptic("press");
+      const on = toggle.getAttribute("aria-checked") !== "true";
+      toggle.setAttribute("aria-checked", String(on));
+      app.presence = { ...(app.presence ?? {}), planet_colors: on };
+      if (!await presenceCommand({ planet_colors: on })) {
+        app.presence.planet_colors = !on;
+        refreshThemes();
+      }
+    }
+  });
+}
+
+// A thinking or speaking choice shows on Rook at once, for 3.6 s, then Rook goes back to rest.
+function previewMood(category) {
+  const mood = { thinking: "thinking", speaking: "speaking", listening: "listening" }[category];
+  if (!mood) return;
+  ui.preview = { mood, until: performance.now() + 3600 };
+  renderPresence();
+  setTimeout(renderPresence, 3650);
+}
+
+function openThemes() {
+  drawThemes();
+  measure();
+  ui.sheets.themes.open();
+  ui.view.themes.to(1);
+  syncBackGuard();
+}
+
+// Settings: the connection, background updates, the older work list, and on the native app, which Rook to use.
+function drawSettings() {
+  const sheet = $("settings");
+  const body = make("div", "body");
+  body.append(make("h2", "sheet-title", "Settings"));
+  const where = make("div", "setting");
+  const label = make("span", null, "Rook");
+  label.append(make("small", null, native.isNative ? "The Rook this phone is paired with" : location.host));
+  where.append(label, make("span", "value", app.away ? "Reconnecting" : "Connected"));
+  where.id = "setting-link";
+  body.append(where);
+  if (native.isNative) {
+    const change = make("button", "setting", "Change Rook");
+    change.type = "button";
+    change.id = "change-rook";
+    change.addEventListener("click", () => { ui.sheets.settings.close(); showHosts(); });
+    body.append(change);
+  }
+  const work = make("button", "setting");
+  work.type = "button";
+  work.id = "work-open";
+  work.setAttribute("aria-controls", "work");
+  const flag = make("span", "flag");
+  flag.id = "work-flag";
+  flag.hidden = true;
+  work.append(make("span", null, "Work list"), flag);
+  work.addEventListener("click", openWork);
+  body.append(work);
+  const alerts = document.getElementById("rook-background-updates");
+  if (alerts) body.append(alerts);
+  sheet.replaceChildren(make("div", "grab"), body);
+}
+
+function openSettings() {
+  const alerts = document.getElementById("rook-background-updates");
+  if (alerts && !$("settings").contains(alerts)) $("settings").querySelector(".body")?.append(alerts);
+  const value = $("setting-link")?.querySelector(".value");
+  if (value) value.textContent = app.away ? "Reconnecting" : "Connected";
+  ui.sheets.settings.open();
+  syncBackGuard();
+}
+
+// Android back and Escape close one thing at a time: the work list, a detail, themes, settings, the composer, a
+// focused section, then Command Center. One history entry stands in for everything open.
+function anythingOpen() {
+  return !$("work").hidden || Object.values(ui.sheets).some((s) => s.shown) || typeOpen()
+    || Boolean(window.RookCommand?.focused?.()) || ui.view.command.target === 1;
+}
+
+function closeTop() {
+  if (!$("work").hidden) return closeWork();
+  if (ui.sheets.detail?.shown) return window.RookCommand?.back?.() || ui.sheets.detail.close();
+  if (ui.sheets.themes?.shown) return ui.sheets.themes.close();
+  if (ui.sheets.settings?.shown) return ui.sheets.settings.close();
+  if (typeOpen()) return closeType();
+  if (window.RookCommand?.focused?.()) return window.RookCommand.back();
+  if (ui.view.command.target === 1) return go("stage");
+}
+
+function syncBackGuard() {
+  if (ui.guard || !anythingOpen()) return;
+  history.pushState({ rook: "open" }, "");
+  ui.guard = true;
+}
+
+// Something closed by its own button: when nothing is left open, the stand-in history entry goes too.
+function settleBackGuard() {
+  queueMicrotask(() => {
+    if (!ui.guard || anythingOpen()) return;
+    ui.guard = false;
+    ui.ignorePop = true;
+    history.back();
+  });
+}
+
+function setupBack() {
+  window.addEventListener("popstate", () => {
+    if (ui.ignorePop) { ui.ignorePop = false; return; }
+    ui.guard = false;
+    closeTop();
+    syncBackGuard();
+  });
+  addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !anythingOpen()) return;
+    e.preventDefault();
+    closeTop();
+    settleBackGuard();
+  });
+}
+
+// Swipe left anywhere on the stage for Command Center, right to come back. The view follows the finger and keeps its
+// speed on release, so a short flick is enough.
+function setupSwipe() {
+  const shell = $("shell");
+  let pan = null;
+  shell.addEventListener("pointerdown", (e) => {
+    if (!e.isPrimary || e.button > 0 || shell.classList.contains("collapsed")) return;
+    if (e.target.closest(".dock, .sheet, .composer, [data-pan], [data-swipe], .scrim, input, textarea, .card, #work, .toast")) return;
+    pan = { x: e.clientX, y: e.clientY, at: ui.view.command.value, last: e.clientX, t: e.timeStamp, v: 0, id: e.pointerId };
+  });
+  shell.addEventListener("pointermove", (e) => {
+    if (!pan || e.pointerId !== pan.id) return;
+    const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
+    if (!pan.on) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { pan = null; return; }
+      if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.3) return;
+      if ((pan.at < 0.5 && dx > 0) || (pan.at > 0.5 && dx < 0)) { pan = null; return; }
+      pan.on = true;
+      pan.x = e.clientX;
+      ui.view.command.held = true;
+      try { shell.setPointerCapture(e.pointerId); } catch { /* Already gone. */ }
+      return;
+    }
+    pan.v = mix(pan.v, (e.clientX - pan.last) / Math.max(1, e.timeStamp - pan.t), 0.6);
+    pan.last = e.clientX;
+    pan.t = e.timeStamp;
+    const raw = pan.at - (e.clientX - pan.x) / ui.W;
+    ui.view.command.jump(raw > 1 ? 1 + rubber((raw - 1) * ui.W, 120) / ui.W : raw < 0 ? -rubber(-raw * ui.W, 120) / ui.W : raw);
+    ui.view.command.held = true;
+  });
+  const end = () => {
+    const p = pan?.on ? pan : null;
+    pan = null;
+    if (!p) return;
+    ui.view.command.held = false;
+    const v = (-p.v * 1000) / ui.W, there = ui.view.command.value + project(v) > 0.5;
+    ui.view.command.to(there ? 1 : 0, v);
+    if (there) go("command");
+    else { if (window.RookCommand?.focused?.()) window.RookCommand.focus(window.RookCommand.focused()); settleBackGuard(); }
+  };
+  shell.addEventListener("pointerup", end);
+  shell.addEventListener("pointercancel", end);
+  // The click that ends a swipe is not a tap.
+  shell.addEventListener("click", (e) => {
+    if (ui.view.command.held) { e.stopPropagation(); e.preventDefault(); }
+  }, true);
+}
+
+function setupStage() {
+  ui.sheets.themes = new RookMotion.Sheet($("themes"), {
+    onmove: scrimFor,
+    onclose: () => { ui.view.themes.to(0); settleBackGuard(); },
+  });
+  ui.sheets.settings = new RookMotion.Sheet($("settings"), { onmove: scrimFor, onclose: settleBackGuard });
+  document.querySelector(".scrim").addEventListener("click", () => {
+    for (const s of Object.values(ui.sheets)) s.close();
+  });
+  document.querySelector(".stage-face").addEventListener("click", (e) => {
+    const what = e.target.closest("[data-do]")?.dataset.do;
+    if (what) haptic("press");
+    ({ photo: () => $("attach-file").click(), type: () => openType(), themes: openThemes, command: () => go("command") })[what]?.();
+  });
+  document.querySelector(".command-face").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-focus]");
+    if (!b) return;
+    haptic("press");
+    window.RookCommand?.focus?.(b.dataset.focus);
+    syncBackGuard();
+    settleBackGuard();
+  });
+  $("back").addEventListener("click", () => {
+    haptic("press");
+    if (window.RookCommand?.focused?.()) window.RookCommand.back();
+    else go("stage");
+    settleBackGuard();
+  });
+  $("gear").addEventListener("click", () => { haptic("press"); openSettings(); });
+  $("close-composer").addEventListener("click", closeType);
+  $("subject-clear").addEventListener("click", () => { $("subject").hidden = true; $("subject-text").textContent = ""; });
+  $("talk").addEventListener("pointerdown", () => { scrolling++; });
+  setupTalk();
+  setupThemes();
+  setupBack();
+  setupSwipe();
+  drawSettings();
+  // Every spring wakes the loop when it is given somewhere to go.
+  for (const spring of Object.values(ui.view)) {
+    const to = spring.to.bind(spring), jump = spring.jump.bind(spring);
+    spring.to = (...args) => { to(...args); wake(); };
+    spring.jump = (...args) => { jump(...args); wake(); };
+  }
+  measure();
+  new ResizeObserver(() => { measure(); wake(); }).observe($("shell"));
+  $("talk").addEventListener("scroll", wake, { passive: true });
+  document.addEventListener("visibilitychange", wake);
+  if (window.RookCommand) {
+    $("detail").removeAttribute("inert");
+    RookCommand.mount({
+      root: $("command"),
+      detailEl: $("detail"),
+      api, newId, toast, haptic,
+      compose: ({ subject, text }) => openType({ subject, text }),
+      setCount: (n) => {
+        $("needs").textContent = n ? String(n) : "";
+        $("mail-count").textContent = n ? String(n) : "";
+      },
+      onFocusChange: (section) => {
+        for (const b of document.querySelectorAll(".command-face [data-focus]")) {
+          b.setAttribute("aria-pressed", String(b.dataset.focus === section));
+        }
+        commandKids = [...$("command").children];
+        ui.key = "";
+        wake();
+      },
+      onSheet: scrimFor,
+      isOpen: () => ui.view.command.target === 1,
+    });
+    // command.js drives the detail sheet with its own RookMotion.Sheet; the back stack reads it from there.
+    ui.sheets.detail = RookMotion.sheets.find((s) => s.el === $("detail")) ?? null;
+  } else {
+    $("command-open").hidden = true;  // An older server or a page without Command Center.
+  }
+  wake();
+}
+
+// The native app: shared photos and text arrive from other apps, the keyboard reports its height, a call takes the
+// microphone, and the owner can pair with more than one Rook. In a browser every hook here does nothing.
+function setupNative() {
+  const off = (fn) => { try { return fn(); } catch { return null; } };
+  off(() => native.keyboard.onChange?.(() => { fitViewport(); measure(); }));
+  off(() => native.audio.onInterrupted?.(() => {
+    if (voice.phase === "recording") {
+      cancelRecording();
+      note("A call took the microphone, so nothing was sent. Say it again when you are ready.", 10);
+    }
+    if (voice.playing || voice.queue) stopSpeech(false);
+  }));
+  off(() => native.share.onShare?.(async ({ id, text, url, files }) => {
+    try {
+      if (files?.length && photosOffered()) await addPhotos(files);
+      const words = [text, url].filter(Boolean).join("\n");
+      if (words || files?.length) openType({ text: words ? `${$("ask-text").value}${$("ask-text").value ? "\n" : ""}${words}` : null });
+    } finally {
+      native.share.ack?.(id);
+    }
+  }));
+  // Another Rook chosen: everything this page holds belongs to the old one, so the page starts again.
+  off(() => native.hosts.onChange?.(() => location.reload()));
+  if (!native.isNative) return;
+  $("host-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const field = $("host-url"), value = field.value.trim();
+    if (!value) return;
+    const error = $("pair-error");
+    error.hidden = true;
+    try {
+      const host = await native.hosts.add(value);
+      if (!host) throw new Error("refused");
+      field.value = "";
+      await native.hosts.select(host.id ?? host);
+    } catch {
+      error.textContent = "Rook did not answer at that address. Check it and try again.";
+      error.hidden = false;
+    }
+    drawHosts();
+  });
+}
+
+let hostsFound = [];
+let stopDiscovery = null;
+async function drawHosts() {
+  let known = [];
+  let active = null;
+  try { [known, active] = await Promise.all([native.hosts.list(), native.hosts.active()]); } catch { /* None yet. */ }
+  const all = [...(known ?? [])];
+  for (const h of hostsFound) if (!all.some((k) => (k.id ?? k.url) === (h.id ?? h.url))) all.push(h);
+  const list = $("host-list");
+  list.replaceChildren(...all.map((h) => {
+    const li = make("li", "host");
+    const b = make("button", "host-pick");
+    b.type = "button";
+    const id = h.id ?? h.url;
+    const current = active && (active.id ?? active) === id;
+    b.setAttribute("aria-current", String(Boolean(current)));
+    b.append(make("span", "host-name", h.name || h.label || h.url || String(id)));
+    if (h.url && h.name) b.append(make("small", "host-url", h.url));
+    b.addEventListener("click", async () => {
+      haptic("press");
+      try {
+        const added = known.some((k) => (k.id ?? k.url) === id) ? h : await native.hosts.add(h.url ?? id);
+        await native.hosts.select(added?.id ?? id);
+      } catch {
+        $("pair-error").textContent = "Rook did not answer there. Try again in a moment.";
+        $("pair-error").hidden = false;
+      }
+    });
+    li.append(b);
+    return li;
+  }));
+  $("hosts").hidden = false;
+}
+
+// The native app's own Rook picker sits above the pairing code: Rooks it knows, and Rooks it finds nearby.
+function showHosts() {
+  if (!native.isNative) return;
+  showPairing();
+  drawHosts();
+  stopDiscovery?.();
+  stopDiscovery = (() => {
+    try {
+      return native.hosts.discover((h) => {
+        if (!h || hostsFound.some((k) => (k.id ?? k.url) === (h.id ?? h.url))) return;
+        hostsFound.push(h);
+        drawHosts();
+      });
+    } catch { return null; }
+  })();
 }
 
 // Screens.
@@ -1841,9 +2846,12 @@ function showPairing() {
       : /Android/.test(ua) ? "Android phone" : "Phone";
   }
   if ($("pair-code").value) name.focus();  // A code from the link (see start): only the name is left.
+  if (native.isNative && $("hosts").hidden) drawHosts();
 }
 
 function showShell() {
+  stopDiscovery?.();
+  stopDiscovery = null;
   $("pair").hidden = true;
   $("pair-code").value = "";  // A code from an old link never comes back on a later pairing screen.
   $("shell").hidden = false;
@@ -1864,7 +2872,7 @@ async function pair(event) {
   const button = event.target.querySelector("button");
   button.disabled = true;
   try {
-    const res = await fetch("/pair", { method: "POST", headers: { "Content-Type": "application/json" },
+    const res = await net("/pair", { method: "POST", headers: { "Content-Type": "application/json" },
                                        body: JSON.stringify({ code, name }) });
     let data = {};
     try { data = await res.json(); } catch { /* Shown as the plain sentence below. */ }
@@ -1900,7 +2908,10 @@ function fitViewport() {
   }
 }
 
-function start() {
+async function start() {
+  try { await native.ready(); } catch { /* A browser has nothing to wait for. */ }
+  app.outbox = store.get("rook.outbox") ?? [];
+  app.collapsed = store.get("rook.collapsed") === true;
   document.querySelectorAll("svg.dust").forEach(sowDust);
   fitViewport();
   window.visualViewport?.addEventListener("resize", fitViewport);
@@ -1959,9 +2970,9 @@ function start() {
     send(prompt);
     updateSendState();
   });
-  $("work-open").addEventListener("click", openWork);
-  $("work-close").addEventListener("click", () => history.back());
-  window.addEventListener("popstate", () => { if (!$("work").hidden) closeWork(); });
+  $("work-close").addEventListener("click", () => { closeWork(); settleBackGuard(); });
+  setupStage();
+  setupNative();
   function reconnectOnWake() {
     app.backoff = 1000;
     renderLink();
