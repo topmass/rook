@@ -850,9 +850,10 @@ const RookPresence = (() => {
                                strands: h && !h.devs ? [] : helixStrands(view.clock), extra: extra.rows, extraHues: extra.hues,
                                extraN: extra.count, light: lightMode.matches, front, envelope, reduce: view.reduce,
                                drawDevs: !h || Boolean(h.devs), devsVeil: h?.devsVeil ?? null, heroSets: h?.sets ?? null,
-                               layerVeil: h?.layerVeil ?? null,
+                               layerVeil: h?.layerVeil ?? null, cameraDpr: lens ? scale : 0,
                                tone: h?.tone ? h.tone(dust) : null });
         dust.draw(drawn);
+        extra.afterDraw?.(canvas, scale);
       }
       stats.frames += 1;
       stats.drawMs = performance.now() - frameStart;
@@ -1345,7 +1346,10 @@ void main() {
                      : mix(col, gold, 0.12 * shine) * (1.0 + 1.15 * shine);
   }
   float lit = float(gid) < form_n ? veil_lit(gid, centre) : veil_at(layer_veil, gid, centre);
-  if (lit < 1.0) {
+  if (body && layer_veil.z > 0.5) {
+    // A globe is one quad. Its painted grains take their own turns in the fragment shader.
+    col.y = clamp(length(centre - rook_px) / (0.62 * size_px.y), 0.0, 1.0);
+  } else if (lit < 1.0) {
     col *= lit;
     v_uv /= mix(0.45, 1.0, lit);
   }
@@ -1360,10 +1364,16 @@ flat in float v_shadow;
 flat in vec4 v_world;
 uniform int spark;
 uniform bool light_mode;
+uniform vec3 layer_veil;
 ${HUE_GLSL}
 ${world ? table("GOLD_LIGHT", [look.light.amber_far, look.light.amber_mid, look.light.sparkle_core]
   .map((rgb) => rgb.map((v) => v ** 2.2))) : ""}
-${world}
+${world.replace(/vec3 jitter = [^;]+;/, `$&
+    if (layer_veil.z > 0.5) {
+        float turn = 0.30 * v_col.y + 0.44 * jitter.x;
+        float lit = smoothstep(turn, turn + 0.26, layer_veil.x);
+        power *= layer_veil.y > 1.5 ? 1.0 - lit : lit;
+    }`)}
 out vec4 result;
 void main() {
   float u2 = dot(v_uv, v_uv);
@@ -1430,10 +1440,10 @@ void main() {
 precision highp float;
 precision highp int;
 uniform sampler2D src_tex, tap_tex;
-uniform vec2 half_px;
+uniform vec2 half_px, pixel;
 out vec4 result;
 void main() {
-  vec2 uv = gl_FragCoord.xy * half_px;
+  vec2 uv = gl_FragCoord.xy * pixel;
   vec3 c = texture(src_tex, uv + vec2(-half_px.x * 2.0, 0.0)).rgb + texture(src_tex, uv + vec2(half_px.x * 2.0, 0.0)).rgb
          + texture(src_tex, uv + vec2(0.0, -half_px.y * 2.0)).rgb + texture(src_tex, uv + vec2(0.0, half_px.y * 2.0)).rgb
          + (texture(src_tex, uv - half_px).rgb + texture(src_tex, uv + half_px).rgb
@@ -1524,6 +1534,7 @@ void main() {
   float dark = clamp(a2.w, 0.0, 1.0);
   int hue = min(int(a2.y) >> 2, 3);
   float hk = hue > 0 ? fract(a2.y) : 0.0;
+  if (is_agent && base_mode == 4 && hue > 0) hk = 1.0;
   int hi = max(hue, 1) - 1;
   vec3 ember = look[4].rgb;
   vec3 sp_col = mix(tint(look[5].rgb, look[30 + hi].rgb, hk, look[36 + hi].rgb), ember, e);
@@ -1592,6 +1603,11 @@ void main() {
       }
     }
     if (base_mode == 1) v_core = 1.0;
+  }
+  // The smaller fish pack their grains closer together. Keep the sparks from washing out the family tint.
+  if (is_agent && base_mode == 4) {
+    rad *= 0.60;
+    if (hue > 0) col *= mix(vec3(1.0), min(vec3(1.0), look[13 + 3 * hi].rgb), 0.60);
   }
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
   vec2 centre = origin + a0.xy * scale;
@@ -1790,9 +1806,9 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
     if (!W || !H || gl.isContextLost()) return;
     const drawDevs = s.drawDevs !== false;
     const heroSets = s.heroSets || [];
-    // The desktop blurs two levels down at about two pixels to a form unit. A phone draws finer, so it goes one level
-    // further, for a glow of the same reach on the form.
-    const levels = s.scale >= 3 ? 3 : 2;
+    // Keep the phone's bloom pyramid fixed as the camera moves.
+    const levels = !s.cameraDpr && s.scale >= 3 ? 3 : 2;
+    const spread = s.cameraDpr ? Math.min(1, s.cameraDpr / 3) : 1;
     if (size[0] !== W || size[1] !== H || dims.length !== levels + 1) {
       for (const t of tex) gl.deleteTexture(t);
       dims = [[W, H]];
@@ -1901,7 +1917,7 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
     for (let k = 1; k <= levels; k++) {  // The first step down keeps only the brightest parts.
       target(tex[k], ...dims[k]);
       gl.bindTexture(gl.TEXTURE_2D, tex[k - 1]);
-      gl.uniform2f(down.u.half_px, 1 / dims[k - 1][0], 1 / dims[k - 1][1]);
+      gl.uniform2f(down.u.half_px, spread / dims[k - 1][0], spread / dims[k - 1][1]);
       gl.uniform1i(down.u.soft_knee, k === 1 ? 1 : 0);
       gl.uniform2f(down.u.u_knee, tone.knee[0], tone.knee[1]);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -1915,7 +1931,8 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
     gl.bindTexture(gl.TEXTURE_2D, tex[levels - 1]);
     gl.uniform1i(up.u.src_tex, 0);
     gl.uniform1i(up.u.tap_tex, 1);
-    gl.uniform2f(up.u.half_px, 1 / uw, 1 / uh);
+    gl.uniform2f(up.u.pixel, 1 / uw, 1 / uh);
+    gl.uniform2f(up.u.half_px, spread / uw, spread / uh);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
     // The tone curve, onto the page.

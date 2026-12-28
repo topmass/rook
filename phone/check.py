@@ -1934,7 +1934,8 @@ def check_voice(phone, base, hook):
     command, kind, size = hook({"do": "record"})["audio_uploads"][uploads]
     assert kind.startswith("audio/webm") and size > 0, (kind, size)
     turn = phone.js(f"app.exchanges.find((x) => x.cmd === {json.dumps(command)}).turn")
-    assert turn and phone.js(text_of(turn_of(turn, ".ask-meta"))).endswith("Spoken on this phone")
+    assert turn and phone.js(text_of(turn_of(turn, ".ask-pill"))).startswith("You said")
+    assert not phone.js(text_of(turn_of(turn, ".ask-meta")))
 
     # Its answer is spoken: the pieces play in order, one at a time, and the presence is the sphere while they do.
     phone.js("""(() => { window.mostPlaying = 0; window.overlapWatch = setInterval(() => {

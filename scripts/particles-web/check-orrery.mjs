@@ -138,7 +138,7 @@ function mobile(width, height, count, sweep = false, anchorTop = null) {
       o.hit(0, 0);
     }
     if (tick === 490) assert.equal(info.bodies, count - 1);
-    if (tick === 635) assert.equal(n, 0);
+    if (tick === 635) assert.ok(n && info.out === 1, "A phone needs no hover to show flights");
     if (tick === 720) {
       assert.ok(n && info.shocks === 2);
       assert.ok(info.planets.find(p => p.id === agents[2].id).bangAt > 10);
@@ -163,8 +163,8 @@ function mobile(width, height, count, sweep = false, anchorTop = null) {
       finite(l);
       assert.equal(container.children[i].textContent, l.text);
       const p = info.planets.find(p => p.id === l.id);
-      const gap = l.id === agents[1].id ? 9 : 17;
-      const top = origin + s * (p.last[1] - 6) + gap;
+      const extent = l.id === agents[1].id ? 1.24 : 1.92;
+      const top = origin + s * (p.last[1] - 6 + extent * p.last[3]) + 9;
       assert.ok(Math.abs(l.y - Math.max(4, Math.min(height - 4 - l.h, top))) < 0.001);
       assert.ok(l.x >= 4 && l.y >= 4 && l.x + l.w <= width - 4 && l.y + l.h <= height - 4);
       labels++;
@@ -176,6 +176,10 @@ function mobile(width, height, count, sweep = false, anchorTop = null) {
     frames++;
     grains += n;
   }
+  o.setView("off");
+  assert.equal(presence.frame(12.5, 1 / 60).count, 0);
+  o.setView("always");
+  o.apply(agents);
   o.setLayerEnabled(false);  // Koi Pond swims its own agents: the layer stays for names and draws no grain.
   assert.equal(presence.frame(13, 1 / 60).count, 0);
   assert.equal(container.children.length, 0);

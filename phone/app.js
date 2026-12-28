@@ -44,6 +44,7 @@ const app = {
   lastId: 0,
   stream: null,
   connected: false,
+  machine: "",
   backoff: 1000,
   collapsed: false,  // Rook only: the text is tucked away on this phone. Read in start().
   presence: null,  // The snapshot's presence: theme, themes, icons, planet_colors (and flights for the ring).
@@ -162,7 +163,7 @@ function renderAnswer(text, root, markLead = true) {
 }
 
 function clock(at) {
-  return new Date(at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return new Date(at * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
 }
 
 function fromRequest(r) {
@@ -173,6 +174,7 @@ function fromRequest(r) {
 function whereFrom(x) {
   const me = store.get("rook.device");
   if (x.cmd || (me && (x.client === me.id || x.client === me.name))) {
+    if (!x.images) return "";
     return x.voice || x.source === "spoken" ? "Spoken on this phone" : "This phone";
   }
   if (!x.client || x.client === "desktop") return x.source === "spoken" ? "Spoken at the desk" : "At the desk";
@@ -478,7 +480,8 @@ function drawAskHead(x) {
   const fold = make("div", "fold");
   fold.id = id;
   const inner = make("div", "fold-inner");
-  inner.append(make("p", "ask-meta", `${whereFrom(x)}${shown}`));
+  const origin = whereFrom(x);
+  if (origin) inner.append(make("p", "ask-meta", origin + shown));
   if (!x.text) inner.append(make("p", "ask ask-waiting", "Your words are on their way to Rook."));
   else inner.append(make("p", source === "system" ? "ask ask-internal" : "ask", x.text));
   fold.append(inner);
@@ -1200,11 +1203,8 @@ function renderLink() {
   app.away = !(navigator.onLine && app.connected);
   const shell = $("shell");
   const link = app.away ? (navigator.onLine ? "connecting" : "down") : "up";
-  if (shell.dataset.link !== link) {
-    shell.dataset.link = link;
-    $("link-label").textContent = { up: "Connected", connecting: "Reconnecting", down: "Offline" }[link];
-    if (link === "up") window.RookCommand?.onEvent?.("reconnect", {});
-  }
+  shell.dataset.link = link;
+  $("link-label").textContent = { up: app.machine || "Connected", connecting: "Reconnecting", down: "Offline" }[link];
   renderPresence();
 }
 
@@ -1609,6 +1609,7 @@ function renderPhotos() {
   }
   const button = $("attach");
   button.hidden = !photosOffered();
+  $("photo-open").hidden = !photosOffered();
   const have = photos.tray.length;
   button.setAttribute("aria-label", have ? `Attach a photo, ${count(have, "photo")} attached` : "Attach a photo");
   const list = $("photos");
@@ -1846,6 +1847,7 @@ function connect() {
 
 function applySnapshot(s) {
   app.lastId = Number(s.cursor) || 0;
+  app.machine = s.machine || s.computer || s.hostname || "";
   if ((Number(s.protocol) || 1) !== app.protocol) {
     app.protocol = Number(s.protocol) || 1;
     renderPhotos();
@@ -2060,7 +2062,7 @@ function frame(dt) {
   // The voice level: a ring behind Talk grows from 1.08 to 1.70, smoothed at 16 per second.
   ui.ringLevel = mix(ui.ringLevel, voice.phase === "recording" ? ui.level : 0, 1 - Math.exp(-dt * 16));
   const key = [pose.s, pose.cy, pose.rx, pose.ry, c, l, t, k, a, read, v.press.value, ui.ringLevel, ui.W, ui.H]
-    .map((n) => n.toFixed(3)).join(" ");
+    .map((n) => n === 0 || n === 1 ? n : n.toFixed(3)).join(" ");
   if (key === ui.key) return false;
   ui.key = key;
 
@@ -2320,53 +2322,7 @@ const words = (slug) => String(slug).replace(/[-_]+/g, " ").replace(/^./, (c) =>
 
 function themeCatalog() {
   const known = Array.isArray(app.presence?.themes) && app.presence.themes.length ? app.presence.themes : THEME_FALLBACK;
-  return known.filter((t) => t && t.name);
-}
-
-// Each card is drawn from grains, as Rook is: the Devs loop, a koi, and Neo's horizon halo.
-function themeArt(name) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "-60 -60 120 120");
-  svg.setAttribute("aria-hidden", "true");
-  let seed = [...name].reduce((n, ch) => n * 31 + ch.charCodeAt(0), 7) % 2147483647 || 1;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  const grain = (x, y, r, tone) => {
-    const c = document.createElementNS(ns, "circle");
-    c.setAttribute("cx", x.toFixed(2));
-    c.setAttribute("cy", y.toFixed(2));
-    c.setAttribute("r", r.toFixed(2));
-    c.setAttribute("fill", tone);
-    c.setAttribute("opacity", (0.45 + rnd() * 0.55).toFixed(2));
-    svg.append(c);
-  };
-  const tones = ["oklch(82% .13 80)", "oklch(92% .08 91)", "oklch(87% .11 85)"];
-  const tone = () => tones[Math.floor(rnd() * 3)];
-  if (name === "koi-pond") {
-    for (let i = 0; i < 150; i++) {  // Body, a soft spindle, with its head to the left.
-      const u = rnd(), side = rnd() < 0.5 ? -1 : 1;
-      const x = -30 + u * 52, half = 11 * Math.sin(Math.PI * Math.min(1, u * 1.08)) ** 0.8;
-      grain(x, side * half * Math.sqrt(rnd()), 0.7 + rnd() * 0.9, tone());
-    }
-    for (let i = 0; i < 60; i++) {  // The tail fans out behind it.
-      const a = (rnd() - 0.5) * 1.3, r = rnd() * 20;
-      grain(22 + Math.cos(a) * r, Math.sin(a) * r * 1.15, 0.6 + rnd() * 0.7, tone());
-    }
-    for (let i = 0; i < 18; i++) grain(-6 + rnd() * 12, 9 + rnd() * 8, 0.6 + rnd() * 0.6, tone());  // A fin.
-    grain(-22, -3, 1.6, "oklch(20% .02 70)");
-  } else if (name === "neo") {
-    for (let i = 0; i < 180; i++) {  // A ring seen from just above its edge, brighter at the front.
-      const a = rnd() * Math.PI * 2, r = 34 + (rnd() - 0.5) * 3;
-      const front = Math.sin(a) > 0;
-      grain(Math.cos(a) * r, Math.sin(a) * r * 0.32 + 4, front ? 0.9 + rnd() * 0.8 : 0.5 + rnd() * 0.4, tone());
-    }
-  } else {
-    for (let i = 0; i < 170; i++) {  // The resting loop: a figure of eight.
-      const a = rnd() * Math.PI * 2, wobble = (rnd() - 0.5) * 3;
-      grain(46 * Math.sin(a), 40 * Math.sin(a) * Math.cos(a) + wobble, 0.6 + rnd() * 0.9, tone());
-    }
-  }
-  return svg;
+  return known.filter((t) => t && t.name && t.web !== false);
 }
 
 function chosenIcon(theme, category) {
@@ -2416,7 +2372,10 @@ function drawThemes() {
     card.setAttribute("aria-checked", String(t.name === now));
     card.dataset.theme = t.name;
     const look = make("span", "look");
-    look.append(themeArt(t.name));
+    const still = make("img");
+    still.alt = "";
+    still.src = "/assets/theme-" + encodeURIComponent(t.name) + ".png";
+    look.append(still);
     card.append(look, t.title || words(t.name));
     cards.append(card);
   }
@@ -2550,7 +2509,7 @@ function drawSettings() {
   const where = make("div", "setting");
   const label = make("span", null, "Rook");
   label.append(make("small", null, native.isNative ? "The Rook this phone is paired with" : location.host));
-  where.append(label, make("span", "value", app.away ? "Reconnecting" : "Connected"));
+  where.append(label, make("span", "value", app.away ? "Reconnecting" : app.machine || "Connected"));
   where.id = "setting-link";
   body.append(where);
   if (native.isNative) {
@@ -2579,7 +2538,7 @@ function openSettings() {
   const alerts = document.getElementById("rook-background-updates");
   if (alerts && !$("settings").contains(alerts)) $("settings").querySelector(".body")?.append(alerts);
   const value = $("setting-link")?.querySelector(".value");
-  if (value) value.textContent = app.away ? "Reconnecting" : "Connected";
+  if (value) value.textContent = app.away ? "Reconnecting" : app.machine || "Connected";
   ui.sheets.settings.open();
   syncBackGuard();
 }
@@ -2734,9 +2693,9 @@ function setupStage() {
       detailEl: $("detail"),
       api, newId, toast, haptic,
       compose: ({ subject, text }) => openType({ subject, text }),
-      setCount: (n) => {
+      setCount: (n, mail) => {
         $("needs").textContent = n ? String(n) : "";
-        $("mail-count").textContent = n ? String(n) : "";
+        $("mail-count").textContent = mail ? String(mail) : "";
       },
       onFocusChange: (section) => {
         for (const b of document.querySelectorAll(".command-face [data-focus]")) {
@@ -3001,11 +2960,12 @@ async function start() {
   setupNative();
   function reconnectOnWake() {
     app.backoff = 1000;
+    const wasAway = app.away;
     renderLink();
     // On iOS lock/wake, EventSource often stays stuck in CONNECTING or on a half-open dead socket: re-attach cleanly.
     if (!app.connected || !app.stream || app.stream.readyState !== EventSource.OPEN) {
       attach();
-    }
+    } else if (wasAway && !app.away) window.RookCommand?.onEvent?.("reconnect", {});
   }
   window.addEventListener("online", reconnectOnWake);
   window.addEventListener("offline", renderLink);

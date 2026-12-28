@@ -44,6 +44,10 @@ FILES = {"/": "index.html", "/tokens.css": "tokens.css", "/app.css": "app.css",
          "/native-bridge.js": "native-bridge.js", "/motion.js": "motion.js",
          "/app.js": "app.js", "/presence.js": "presence.js", "/pwa.js": "pwa.js",
          "/forms.json": "forms.json", "/icon.svg": "icon.svg", "/manifest.webmanifest": "manifest.webmanifest"}
+for asset in ("fonts/hanken-grotesk-latin-wght-normal.woff2", "fonts/literata-latin-opsz-normal.woff2",
+              "fonts/HANKEN-GROTESK-LICENSE.txt", "fonts/LITERATA-LICENSE.txt", "assets/theme-devs.png",
+              "assets/theme-koi-pond.png", "assets/theme-neo.png"):
+    FILES[f"/{asset}"] = asset
 for asset in ("flights.js", "command.js", "theme.js", "orrery.js", "dust-themes.js", "dust-worker.js",
               "dust-themes.wasm", "dust-themes.json"):
     if (HERE / asset).is_file():
@@ -53,9 +57,11 @@ FILES.update({"/stage/stage.js": "../stage/stage.js", "/stage/stage.css": "../st
               "/stage/art/rook-dust.js": "../stage/art/rook-dust.js"})
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
          ".js": "text/javascript; charset=utf-8", ".webmanifest": "application/manifest+json",
-         ".json": "application/json", ".wasm": "application/wasm", ".png": "image/png", ".webp": "image/webp"}
-CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; "
-       "media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+         ".json": "application/json", ".wasm": "application/wasm", ".png": "image/png", ".webp": "image/webp",
+         ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8"}
+CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; "
+       "connect-src 'self'; media-src 'self' data: blob:; worker-src 'self'; manifest-src 'self'; "
+       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 CENTER_METHODS = {"/center/flights": "GET", "/center/mailbox": "GET", "/center/mailbox/action": "POST",
                   "/center/prs": "GET", "/center/work": "GET"}
 THEMES_DIR = HERE.parent / "themes"
@@ -112,8 +118,8 @@ WORK = [
      "state": "done", "news": "The fix is merged and the staging total matches.", "try": "Open estimate 4113 on staging."},
     {"id": 11, "project": "rook", "wish": "Make restarts wait for a quiet moment.", "state": "live",
      "news": "It is live since 9:40 AM.", "try": "relay.py restart"},
-    {"id": 15, "project": "gw2-tp", "wish": "Find three crafting margins above 15 percent after fees.",
-     "state": "running", "news": "It is reading the order books.", "try": None},
+    {"id": 15, "project": "trailhead", "wish": "Compare ways to cache maps for offline use.",
+     "state": "running", "news": "The agent is measuring how much space the maps take.", "try": None},
 ]
 
 
@@ -175,11 +181,32 @@ class Fake:
         self.prs = []
         self.center_entries = []
         if scene == "full":
-            self.flight_rows = [dict(id="desk/build", orchestrator="t3", machine="desk", project="rook",
-                                     title="Phone build", doing="Checking the phone app", agent="codex", model="test",
-                                     state="working", since=int(now) - 120, finished=None, children=[])]
-            self.mail = {"mb-check": dict(id="mb-check", kind="needs", state="open", summary="Review the phone build.",
-                         detail="The build is ready for review.", machine="desk", project="rook", thread="build",
+            started = int(now)
+            self.flight_rows = [
+                dict(id="desk/build", orchestrator="t3", machine="desk", project="rook", title="Phone build",
+                     doing="Waiting for permission to publish the preview", agent="claude", model="Opus",
+                     state="asking", since=started - 42 * 60, finished=None, children=[
+                         dict(id="phone-layout", title="Phone layout", doing="Checking the small-screen layout",
+                              agent="claude", model="Sonnet", state="working", since=started - 6 * 60),
+                         dict(id="theme-previews", title="Theme previews", doing="Rendering the theme cards",
+                              agent="codex", model="GPT-6", state="working", since=started - 4 * 60),
+                     ]),
+                dict(id="desk/installer", orchestrator="t3", machine="desk", project="rook", title="Installer retry",
+                     doing="Running the offline install check", agent="codex", model="GPT-6", state="working",
+                     since=started - 18 * 60, finished=None, children=[]),
+                dict(id="server/tiles", orchestrator="t3", machine="server", project="trailhead", title="Map tiles",
+                     doing="Comparing three ways to cache tiles", agent="antigravity", model="Gemini", state="working",
+                     since=started - 66 * 60, finished=None, children=[
+                         dict(id="tile-storage", title="Tile storage", doing="Measuring the size of downloaded maps",
+                              agent="antigravity", model="Gemini", state="working", since=started - 7 * 60),
+                     ]),
+                dict(id="desk/notes", orchestrator="t3", machine="desk", project="trailhead", title="Notes export",
+                     doing="Checking the Markdown export", agent="pi", model="Qwen3", state="working",
+                     since=started - 9 * 60, finished=None, children=[]),
+            ]
+            self.mail = {"mb-check": dict(id="mb-check", kind="needs", state="open", summary="Publish the phone preview?",
+                         detail="The build passed its checks and needs permission to publish the preview.",
+                         machine="desk", project="rook", thread="build",
                          pr=None, work_id=14, created=now - 30, updated=now, snoozed_until=None, kept=False,
                          revision=1, permission=True)}
             pr = dict(repo="owner/demo", number=48, title="Phone build", url="https://github.com/owner/demo/pull/48",
@@ -197,7 +224,9 @@ class Fake:
             catalog.append(dict(name=theme, title=manifest.get("title", theme), description=manifest.get("description", ""),
                                 web=True, choices=manifest.get("choices", {})))
         self.presence = dict(theme="devs", themes=catalog, icons={}, flights_view="hover", flight_titles="always",
-                             planet_colors=True, flights=[{**row, "name": row["title"]} for row in self.flight_rows])
+                             planet_colors=True, flights=[dict(row, name=row["title"], children=[
+                                 dict(child, name=child["title"]) for child in row["children"]
+                             ]) for row in self.flight_rows])
 
     def emit(self, kind, data, seq=None, live=False):
         """Log an event. A live one has no id, as Rook's state has none: it is never stored or replayed."""
@@ -218,7 +247,7 @@ class Fake:
             return {"cursor": self.seq, "protocol": self.protocol, "state": self.state, "requests": requests,
                     "card": self.card, "notices": [], "activity": activity,
                     "work": WORK, "mailbox": {"open": 0, "items": []}, "dark": False, "focus": None, "restart": None,
-                    "presence": self.presence}
+                    "presence": self.presence, "machine": "Studio"}
 
     def center(self, section, params):
         with self.lock:

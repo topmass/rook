@@ -13,6 +13,7 @@ window.RookTheme = (() => {
   const FLIGHTS = { devs: true, "koi-pond": false, neo: true };  // Koi Pond swims its own agents.
   const NAMES = { devs: "devs", koi: "koi-pond", "koi-pond": "koi-pond", koi_pond: "koi-pond", neo: "neo" };
   let orrery = null;
+  let flightsVisible = true;
   let wanted = null;  // The theme last asked for.
   let icons = {};  // The owner's icon choices, by theme: {speaking: "rotate", thinking: "paper-orb"}.
   let offered = {};  // Each theme's choices from the snapshot, by theme.
@@ -103,13 +104,19 @@ window.RookTheme = (() => {
     else if (iconsChanged && wanted && wanted !== "devs") setTheme(wanted);  // New picks, in place.
     if (typeof o.planet_colors === "boolean") RookDust.setInputs({ family: o.planet_colors });
     if (!orrery) return;
-    if (typeof o.flights_view === "string") orrery.setView(o.flights_view);
+    if (typeof o.flights_view === "string") {
+      flightsVisible = o.flights_view !== "off";
+      orrery.setView(o.flights_view);
+    }
     if (typeof o.flight_titles === "string") orrery.setTitles(o.flight_titles);
     if (typeof o.planet_colors === "boolean") orrery.setColors(o.planet_colors);
     if (Array.isArray(o.send)) orrery.send(o.send);
     if (Array.isArray(o.flights)) {
       orrery.apply(o.flights);
-      RookDust.setInputs({ show_agents: o.flights.length > 0, open: o.flights.length > 0 ? 1 : 0 });
+    }
+    if (Array.isArray(o.flights) || o.flights_view) {
+      const show = flightsVisible && (o.flights?.length ?? orrery.roster()?.agents.length) > 0;
+      RookDust.setInputs({ show_agents: show, open: show ? 1 : 0 });
     }
     if (o.flight_pulse && typeof o.flight_pulse === "object") orrery.pulse(o.flight_pulse.id, o.flight_pulse.way);
   }
@@ -143,5 +150,5 @@ window.RookTheme = (() => {
   }
 
   return { attach, apply, setTheme, setCamera, positions, mix, theme: () => wanted ?? RookDust.theme(),
-           orrery: () => orrery };
+           portraits: paint => orrery?.portraits(paint), orrery: () => orrery };
 })();

@@ -12,17 +12,20 @@
 window.RookOrrery = (() => {
   const clamp = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
   const REST_Y = -6;  // The resting loop's centre below Rook's, in form units: the ring circles it.
-  const FONT = "600 12px system-ui";
+  const FONT = "550 13px/17px var(--sans)";
+  const BASE = { devs: 0.88, "koi-pond": 0.67, neo: 0.84 };
 
   function fit(width, height, anchorTop = null, camera = null) {
     const cx = width / 2, cy = camera?.cy ?? anchorTop ?? height / 2, s = camera?.s ?? 1;
     const half = Math.min(cy - 6 * s, height - cy + 6 * s);
     // Keep room on both sides for condensing grains and the outermost moons.
-    const base = Math.max(0, Math.min(1, cx / (315 * s), half / (190 * s)));
+    const change = window.RookDust?.changing();
+    const base = change ? BASE[change.from] + (BASE[change.to] - BASE[change.from]) * change.progress
+                        : BASE[window.RookDust?.theme() ?? "devs"];
     const margin = Math.max(22, 65 * base * s);
     const rx = Math.max(0, Math.min(camera?.rx ?? cx - Math.max(margin, Math.min(58, cx / 4)), cx - 22));
     const ry = Math.max(0, Math.min(camera?.ry ?? Math.min(190, half - margin), half - 22));
-    const scale = Math.max(0, Math.min(base, (cx - rx) / (65 * s), (half - ry) / (65 * s)));
+    const scale = Math.max(0, Math.min(base, (cx - rx) / (40 * s), (half - ry) / (40 * s)));
     return { width, height, cx, cy, rx, ry, s, scale, open: rx > 0 && ry > 0, span: 2 * Math.PI };
   }
 
@@ -33,14 +36,6 @@ window.RookOrrery = (() => {
     return h >>> 0;
   }
 
-  let measurer = null;
-  function textWidth(text) {
-    measurer ??= document.createElement("canvas").getContext("2d");
-    if (!measurer) return text.length * 7;
-    measurer.font = FONT;
-    return measurer.measureText(text).width;
-  }
-
   function create({ presence = window.RookPresence, canvas = document.getElementById("dust"),
                     labels = null, anchorTop = null, onRoster = null, onEffect = null } = {}) {
     const flights = RookFlights.create({ mobile: true });
@@ -48,6 +43,12 @@ window.RookOrrery = (() => {
     let now = 0, enabled = true, boxes = [], geometry, camera = null, sequence = 0, rosterKey = "";
     const lean = new Map();
     const known = new Map();  // Flight id: { name, family, children, landed }, in the snapshot's order.
+    const measurer = document.createElement("canvas").getContext?.("2d");
+    if (measurer) measurer.font = FONT.replace("var(--sans)", getComputedStyle(canvas).getPropertyValue("--sans"));
+    const textWidth = text => Math.min(112, 12 + (measurer?.measureText(text).width ?? text.length * 7));
+    document.fonts?.ready.then(() => {
+      for (const k of known.values()) k.width = textWidth(k.name);
+    });
     const { width: startWidth, height: startHeight } = canvas.getBoundingClientRect();
     const size = { width: startWidth, height: startHeight };  // Kept by the observer: no layout read a frame.
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(([entry]) => {
@@ -56,6 +57,44 @@ window.RookOrrery = (() => {
     }) : null;
     observer?.observe(canvas);
     const NONE = { rows: null, hues: null, count: 0, offsetY: 0 };
+
+    // Copy once, before WebGL releases the drawing buffer. A card can open long after the camera left Home.
+    function capture(source, dpr) {
+      const theme = RookDust.theme(), koi = theme === "koi-pond";
+      const { cx, cy, s } = geometry;
+      let changed = false;
+      function copy(id, x, y, radius) {
+        const cache = known.get(id)?.portraits;
+        if (!cache || cache[theme] || !radius) return;
+        const reach = radius * (koi ? 1.4 : 2.05) * s;
+        const image = document.createElement("canvas");
+        image.width = image.height = 162;
+        image.getContext("2d").drawImage(source, (cx + x * s - reach) * dpr, (cy + y * s - reach) * dpr,
+                                         2 * reach * dpr, 2 * reach * dpr, 0, 0, 162, 162);
+        cache[theme] = image;
+        changed = true;
+      }
+      if (koi) {
+        for (const p of RookDust.layout()?.placements ?? []) {
+          if (p.label_alpha >= 0.89) copy(p.id, p.x, p.y, p.radius);
+        }
+      } else {
+        const info = flights.info();
+        if (info.out < 1) return;
+        for (const p of info.planets) {
+          if (p.last && p.nameA === 1) copy(p.id, p.last[0], p.last[1] + REST_Y, p.last[3]);
+        }
+      }
+      if (changed) window.dispatchEvent(new Event("rook-portraits"));
+    }
+
+    function portraits(paint) {
+      const theme = RookDust.theme();
+      for (const [id, k] of known) {
+        const image = k.portraits[theme];
+        if (image) paint(id, image, 0, 0, image.width);
+      }
+    }
 
     function drawLabels(list) {
       boxes = list;
@@ -66,7 +105,8 @@ window.RookOrrery = (() => {
         if (!node) {
           node = document.createElement("div");
           node.style.cssText = "position:absolute;inset:0 auto auto 0;pointer-events:none;" +
-            `white-space:nowrap;overflow:clip;text-overflow:ellipsis;text-align:center;font:${FONT};line-height:16px`;
+            `white-space:nowrap;overflow:clip;text-overflow:ellipsis;text-align:center;font:${FONT};color:var(--ivory);` +
+            "text-shadow:0 0 6px var(--obsidian),0 0 12px var(--obsidian)";
           labels.append(node);
         }
         if (node.textContent !== text) node.textContent = text;
@@ -86,19 +126,19 @@ window.RookOrrery = (() => {
       if (!open || !fade) return list;
       if (dust?.labelTheme?.() === "koi-pond") {
         for (const p of dust.layout()?.placements ?? []) {
-          const text = known.get(p.id)?.name;
+          const { name: text, width: w } = known.get(p.id) ?? {};
           if (!text || p.label_alpha <= 0.01) continue;
-          const w = Math.min(width - 8, width / 4, 12 + textWidth(text)), h = 16;
+          const h = 17;
           const x = clamp(cx + s * (p.label_left + p.label_right) / 2 - w / 2, 4, width - w - 4);
           const y = clamp(cy + s * p.label_top, 4, height - h - 4);
-          list.push({ id: p.id, text, x, y, w, h, alpha: p.label_alpha * fade });
+          list.push({ id: p.id, text, x, y, w, h, alpha: Math.min(1, p.label_alpha / 0.9) * fade });
         }
         return list;
       }
       if (!enabled) return list;
       for (const l of flights.labels) {
         if (l.kind !== "name") continue;
-        const w = Math.min(width - 8, width / 4, 12 + l.text.length * 8), h = 16;
+        const w = known.get(l.id)?.width ?? textWidth(l.text), h = 17;
         const x = clamp(cx + s * l.x - w / 2, 4, width - w - 4);
         const y = clamp(cy + s * l.y, 4, height - h - 4);
         list.push({ id: l.id, text: l.text, x, y, w, h, alpha: l.a * fade });
@@ -111,7 +151,7 @@ window.RookOrrery = (() => {
       const { width, cx, rx, ry, s, scale } = geometry;
       const agents = [...known].slice(0, 16).map(([id, k]) => ({
         id, family: k.family, seed: seedOf(id), children: k.children, landed: k.landed,
-        name_half: k.name ? (Math.min(width / 4, textWidth(k.name)) / s + 9) / 2 : 0,
+        name_half: k.name ? k.width / s / 2 : 0,
       }));
       return { agents, hero_y: REST_Y, fit: { scale, rx: rx / s, ry: ry / s, x: 0, y: REST_Y,
                                               left: -cx / s, right: (width - cx) / s } };
@@ -134,6 +174,12 @@ window.RookOrrery = (() => {
       }
       ctx.mobile = { ...geometry, rx: rx / s, ry: ry / s };
       const result = enabled ? flights.step(t, ctx) : NONE;
+      result.afterDraw = null;
+      if (camera?.s === 1 && window.RookDust && !RookDust.changing()) {
+        for (const k of known.values()) {
+          if (!k.landed && !k.portraits[RookDust.theme()]) { result.afterDraw = capture; break; }
+        }
+      }
       const list = nameList(width, height);
       const targets = list.map(() => 0);
       for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
@@ -210,8 +256,11 @@ window.RookOrrery = (() => {
         }
         for (const f of list) {
           const id = String(f.id), old = known.get(id), landed = f.state === "landed";
-          known.set(id, { name: String(f.name || f.title || ""), family: RookFlights.hueOf(f.model, f.agent),
-                          children: Array.isArray(f.children) ? Math.min(6, f.children.length) : 0, landed });
+          const name = String(f.name || f.title || "");
+          const family = RookFlights.hueOf(f.model, f.agent);
+          const children = Array.isArray(f.children) ? Math.min(6, f.children.length) : 0;
+          const portraits = old?.family === family && old.children === children ? old.portraits : {};
+          known.set(id, { name, width: old?.name === name ? old.width : textWidth(name), family, children, landed, portraits });
           if (!old && !landed) onEffect?.({ kind: "launch", id });
           else if (old && !old.landed && landed) onEffect?.({ kind: "complete", id });
         }
@@ -236,8 +285,13 @@ window.RookOrrery = (() => {
         ctx.form = kind;
       },
       setView(v) { flights.setView(v); presence.wake?.(); },
-      setTitles: flights.setTitles, setColors: flights.setColors,
-      setLayerEnabled, fit, hit, boxes: targets, labels: () => boxes, info: flights.info,
+      setTitles: flights.setTitles,
+      setColors(on) {
+        if (on !== ctx.colors) for (const k of known.values()) k.portraits = {};
+        ctx.colors = on;
+        flights.setColors(on);
+      },
+      portraits, setLayerEnabled, fit, hit, boxes: targets, labels: () => boxes, info: flights.info,
       roster: () => (geometry ? koiRoster() : null),
       destroy() {
         observer?.disconnect();

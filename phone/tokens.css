@@ -2,6 +2,19 @@
  * Each surface is a step lighter than the one below it and keeps the same cool hue, so nothing turns muddy grey.
  * Gold means act: Rook, the main action and the current choice. Nothing else is gold.
  */
+@font-face {
+  font-family: "Literata";
+  src: url("/fonts/literata-latin-opsz-normal.woff2") format("woff2");
+  font-weight: 200 900;
+  font-display: block;
+}
+@font-face {
+  font-family: "Hanken Grotesk";
+  src: url("/fonts/hanken-grotesk-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: block;
+}
+
 :root {
   color-scheme: dark;
 
@@ -37,7 +50,7 @@
   --agent-claude: oklch(72% .13 45);
   --agent-other: oklch(82% .13 80);
 
-  /* Literata is Rook's voice and Hanken Grotesk the interface, when installed; the system serif and sans otherwise. */
+  /* Literata is Rook's voice and Hanken Grotesk the interface. */
   --serif: "Literata", "Noto Serif", "New York", ui-serif, Georgia, serif;
   --sans: "Hanken Grotesk", "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, "Noto Sans Mono", monospace;

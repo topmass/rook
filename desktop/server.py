@@ -115,6 +115,13 @@ STATIC_FILES: dict[str, tuple[str, str]] = {
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/pwa.js": ("pwa.js", "text/javascript; charset=utf-8"),
     "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+    "/fonts/hanken-grotesk-latin-wght-normal.woff2": ("fonts/hanken-grotesk-latin-wght-normal.woff2", "font/woff2"),
+    "/fonts/literata-latin-opsz-normal.woff2": ("fonts/literata-latin-opsz-normal.woff2", "font/woff2"),
+    "/fonts/HANKEN-GROTESK-LICENSE.txt": ("fonts/HANKEN-GROTESK-LICENSE.txt", "text/plain; charset=utf-8"),
+    "/fonts/LITERATA-LICENSE.txt": ("fonts/LITERATA-LICENSE.txt", "text/plain; charset=utf-8"),
+    "/assets/theme-devs.png": ("assets/theme-devs.png", "image/png"),
+    "/assets/theme-koi-pond.png": ("assets/theme-koi-pond.png", "image/png"),
+    "/assets/theme-neo.png": ("assets/theme-neo.png", "image/png"),
 }
 for _asset in ("command.js", "theme.js", "orrery.js", "dust-themes.js", "dust-worker.js",
                "dust-themes.wasm", "dust-themes.json"):
@@ -186,7 +193,7 @@ IMAGE_MAGIC: dict[str, Callable[[bytes], bool]] = {
 }
 SPEECH_CONTENT_TYPES = frozenset({"audio/ogg", "audio/wav", "audio/mpeg", "audio/mp4"})
 CSP = (
-    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; "
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; "
     "media-src 'self' data: blob:; worker-src 'self'; connect-src 'self'; manifest-src 'self'; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )

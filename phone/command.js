@@ -15,6 +15,7 @@
   let ctx, root, detail, summary, focused = null, scope = "open", query = "", presenceTimer;
   const now = () => Date.now() / 1000;
   const title = (item) => item.title || item.wish || item.summary || item.name || "";
+  const displayTitle = (item) => title(item).replace(/\.$/, "");
   const preview = (item) => item.preview || item.news || "";
   const words = (s) => String(s || "").replaceAll("_", " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
   const count = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
@@ -37,30 +38,27 @@
   const icon = (name, tone = "") => svg("svg", { class: tone, "aria-hidden": true }, svg("use", { href: "#i-" + name }));
 
   function planet(flight) {
-    const agent = String(flight.agent).toLowerCase();
-    const fill = agent === "codex" ? "oklch(79% .125 160)" : agent === "antigravity" ? "oklch(78% .1 245)"
-      : agent === "claude" ? "oklch(72% .13 45)" : "oklch(82% .13 80)";
-    let seed = 1;
-    for (const c of String(flight.id)) seed = (Math.imul(seed, 31) + c.charCodeAt(0)) >>> 0;
-    const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
-    const dots = svg("g", { fill, stroke: "none", transform: `translate(26 26) rotate(${random() * 70 - 35})` });
-    const dot = (x, y, r, opacity) => dots.append(svg("circle", { cx: x.toFixed(2), cy: y.toFixed(2), r, opacity }));
-    for (let i = 0; i < 40; i++) {
-      const z = (i + 0.5) / 40, r = 13 * Math.sqrt(1 - z * z), a = i * 2.4 + random() * 0.22;
-      dot(r * Math.cos(a), r * Math.sin(a), 0.8 + random() * 0.8, 0.42 + 0.58 * z);
-    }
-    for (let i = 0; i < 24; i++) {
-      const a = i * Math.PI / 12;
-      dot(22 * Math.cos(a), 6 * Math.sin(a), 0.95, i < 12 ? 0.95 : 0.45);
-    }
-    for (let i = 0; i < Math.min(3, flight.children?.length || 0); i++) dot(-18 + 6 * i, -13 - 4 * i, 1.65, 1);
-    return svg("svg", { class: "planet-art", width: 52, height: 52, viewBox: "0 0 52 52", "aria-hidden": true }, dots);
+    const canvas = el("canvas", "planet-art");
+    canvas.width = canvas.height = 162;
+    canvas.dataset.flight = flight.id;
+    canvas.setAttribute("aria-hidden", "true");
+    return canvas;
+  }
+
+  function paintPlanets() {
+    window.RookTheme?.portraits((id, source, x, y, side) => {
+      for (const canvas of document.querySelectorAll(`.planet-art[data-flight="${CSS.escape(id)}"]`)) {
+        const ctx = canvas.getContext("2d");
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(source, x, y, side, side, 0, 0, canvas.width, canvas.height);
+      }
+    });
   }
 
   function age(item, ago = false) {
     const at = item.since || item.updated || item.updated_at || item.changed || item.at || item.created || item.created_at;
     const minutes = Math.floor((now() - (Number(at) || Date.parse(at) / 1000)) / 60);
-    if (!Number.isFinite(minutes)) return el("time", "", item.age);
+    if (!Number.isFinite(minutes)) return el("time", "", String(item.age ?? "").replace(/(\d)([a-z])/gi, "$1 $2"));
     if (minutes < 1) return el("time", "", "Now");
     if (minutes >= 1440 && minutes < 2880) return el("time", "", "Yesterday");
     const text = minutes < 60 ? minutes + " min" : minutes < 1440 ? Math.floor(minutes / 60) + " h"
@@ -69,15 +67,14 @@
   }
 
   const letters = () => sections.mailbox.rows.filter((m) => m.state === "open" && !(m.snoozed_until > now()) && !pending.has(m.id));
-  function waiting() {
-    const mail = letters();
+  function waiting(mail = letters()) {
     return mail.length + sections.flights.rows.filter((f) => f.state === "asking" && !mail.some((m) =>
       m.thread && (!m.machine || !f.machine || m.machine === f.machine) &&
       [f.thread, f.thread_id, f.id, String(f.id).replace(/^[^/]+\//, "")].includes(m.thread))).length;
   }
 
   function drawSummary() {
-    const need = waiting(), flights = sections.flights.rows.length;
+    const mail = letters(), need = waiting(mail), flights = sections.flights.rows.length;
     const ready = sections.prs.rows.filter((p) => p.can_merge === true).length;
     summary.replaceChildren(el("h1", "", need ? say(need, "thing needs you", "things need you") : "Nothing needs you"),
       el("p", "", say(flights, "flight is", "flights are") + " up. " + say(ready, "PR is", "PRs are") + " ready to merge."));
@@ -86,7 +83,7 @@
       const at = Math.min(...stale.map((s) => s.at || now()));
       summary.append(el("p", "", "Last updated ", el("time", "", Math.max(0, Math.floor((now() - at) / 60)) + " min"), " ago"));
     }
-    ctx.setCount(need);
+    ctx.setCount(need, mail.length);
   }
 
   function status(type, item) {
@@ -130,13 +127,13 @@
     const [label, tone, glyph, main] = status(type, item);
     let row;
     if (type === "flight") {
-      row = el("button", "flight", planet(item), age(item), el("strong", "", title(item)), el("span", tone, item.doing || label));
+      row = el("button", "flight", planet(item), age(item), el("strong", "", displayTitle(item)), el("span", tone, item.doing || label));
     } else {
       const meta = el("span", "meta", el("span", tone, label));
       for (const value of [type === "pr" && "#" + item.number, item.project, type === "work" && item.commit]) {
         if (value) meta.append(el("span", "", value));
       }
-      const face = el("button", "face", icon(glyph, tone), el("span", "", el("strong", "", title(item)), meta), age(item));
+      const face = el("button", "face", icon(glyph, tone), el("span", "", el("strong", "", displayTitle(item)), meta), age(item));
       const slide = el("div", "slide", face);
       row = el("div", "row", slide);
       if (type === "mail") {
@@ -219,7 +216,7 @@
     const n = name === "work" && query ? `${rows.length} of ${s.rows.length}` : rows.length;
     const loading = s.fresh === "loading" && !s.rows.length;
     header.replaceChildren(el("h2", "", s.title, el("span", "", loading || s.missing ? "" : n)));
-    if (!s.missing && (focused || name === "work" || name === "prs" || (name === "mailbox" && n > 2))) {
+    if (!s.missing && (focused || name === "work" || (name !== "flights" && n > 2))) {
       const all = el("button", "all", focused ? "Show less" : "See all");
       all.dataset.focus = name;
       all.onclick = () => focus(name);
@@ -238,6 +235,7 @@
       const type = { flights: "flight", mailbox: "mail", prs: "pr", work: "work" }[name];
       // The horizontal flight strip is one row.
       list.replaceChildren(...(focused || flights ? rows : rows.slice(0, 2)).map((item, i) => card(type, item, i)));
+      if (flights) paintPlanets();
     }
   }
 
@@ -323,7 +321,7 @@
       presenceTimer = setTimeout(() => update("flights"), 600);
     } else if (kind === "center") update(data?.section);
     else if (kind === "lists" && ["mailbox", "work"].includes(data?.list)) update(data.list);
-    else if (kind === "reconnect") names.forEach(update);
+    else if (kind === "reconnect") refresh();
   }
 
   function prose(text) {
@@ -393,7 +391,7 @@
     const [label, tone, glyph, main] = status(type, item);
     const kind = el("p", "kind", type === "flight" ? planet(item) : icon(glyph, tone),
       el("span", tone, label), age(item, type === "mail" || type === "pr"));
-    const heading = el("h2", "", title(item)), body = el("div", "body", kind, heading);
+    const heading = el("h2", "", displayTitle(item)), body = el("div", "body", kind, heading);
     const foot = type === "mail" ? mailActions(main, true) : el("div", "foot");
     const project = ["Project", item.project], thread = ["Thread", item.thread];
     if (type === "flight") {
@@ -429,8 +427,9 @@
       if (button && detail.shown) actOn(type, item, button.dataset.act);
     };
     ctx.haptic("press");
-    detail.el.setAttribute("aria-label", title(item));
+    detail.el.setAttribute("aria-label", heading.textContent);
     detail.el.replaceChildren(el("div", "grab"), body, foot);
+    if (type === "flight") paintPlanets();
     detail.el.inert = false;
     detail.open();
     detail.from = from?.closest("button") || detail.from;
@@ -568,6 +567,7 @@
     summary = el("div", "summary");
     detail = new motion.Sheet(ctx.detailEl, { onmove: (v) => ctx.onSheet(v) });
     bindSwipes();
+    window.addEventListener("rook-portraits", paintPlanets);
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
     window.addEventListener("keydown", (e) => {
