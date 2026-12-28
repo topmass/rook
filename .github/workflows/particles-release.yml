@@ -90,7 +90,7 @@ jobs:
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           elif [ "$(printf '%s\n' "$changed" | wc -l)" -ge 300 ]; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
-          elif printf '%s\n' "$changed" | grep -Eq '^(scripts/particles/|scripts/package-particles\.sh$|themes/devs/manifest\.json$|\.github/workflows/particles-release\.yml$)'; then
+          elif printf '%s\n' "$changed" | grep -Eq '^(scripts/particles/|scripts/package-particles\.sh$|themes/[^/]+/manifest\.json$|\.github/workflows/particles-release\.yml$)'; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           else
             echo "should_build=false" >> "$GITHUB_OUTPUT"

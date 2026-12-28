@@ -159,6 +159,10 @@ run() {
     read -r _ <&3
     (
         scratch "$X/c/$name"
+        if [ "$name" = particles-parity ]; then
+            export CARGO_HOME="${CARGO_HOME:-$REAL_HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$REAL_HOME/.rustup}"
+            export PATH="$CARGO_HOME/bin:$PATH"
+        fi
         start=$(date +%s)
         py=$1 file=$2
         shift 2
@@ -256,6 +260,7 @@ run recall "$SYS_PY" desktop/recall.py --check
 run overlay-viewer "$SYS_PY" desktop/overlay.py --check-viewer
 run phone-forms "$SYS_PY" phone/forms.py --check
 run_pure mobile-static "$SYS_PY" mobile/check.py --static
+run_pure particles-web "$SYS_PY" scripts/particles-web/build.py --check
 run_pure journal "$SYS_PY" desktop/journal.py
 run codex-harness "$SYS_PY" desktop/codex_harness.py --check
 run work "$SYS_PY" desktop/work.py
@@ -279,6 +284,7 @@ named install-options bash install/test_install_options.sh
 named flights "$SYS_PY" desktop/flights_capture.py check
 named overlay-render "$SYS_PY" desktop/overlay.py --check-render
 named rust-engine "$SYS_PY" desktop/overlay.py --check-rust-engine
+named particles-parity "$SYS_PY" scripts/particles-web/build.py --parity
 named read-icons "$SYS_PY" desktop/icons_read.py
 named read-icons7 "$SYS_PY" desktop/icons_read7.py
 named git-icons4 "$SYS_PY" desktop/icons_git4.py

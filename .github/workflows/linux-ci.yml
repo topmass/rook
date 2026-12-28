@@ -267,7 +267,7 @@ jobs:
           log_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/rook-ci-tracks.XXXXXX")"
           trap 'rm -rf "$log_dir"' EXIT
 
-          echo "Spreading load across $cores cores: release-checks=$check_jobs workers, cargo=$cargo_jobs jobs, parity + install-options in parallel."
+          echo "Spreading load across $cores cores: release-checks=$check_jobs workers, cargo=$cargo_jobs jobs, parity + particles-parity + install-options in parallel."
 
           # Lightweight 1 Hz hardware telemetry sampler (CPU %, loadavg, RAM used & delta).
           wall_t0="$(date +%s)"
@@ -393,10 +393,27 @@ jobs:
           run_track install-options scripts/release-checks --no-cache install-options &
           pid_install=$!
 
+          # Track 5: keep the WebAssembly build separate from the native GPU crate.
+          run_track particles-parity bash -c '
+            set -euo pipefail
+            export CARGO_TARGET_DIR="$CI_CACHE_DIR/particles-web-target"
+            if command -v rustup >/dev/null 2>&1; then
+              rustup target list --installed | grep -qx wasm32-unknown-unknown || rustup target add wasm32-unknown-unknown
+            elif ! compgen -G "$(rustc --print target-libdir --target wasm32-unknown-unknown)/libstd-*.rlib" >/dev/null; then
+              echo "Install the wasm32-unknown-unknown Rust standard library or rustup." >&2
+              exit 1
+            fi
+            python3 scripts/particles-web/build.py --check
+            node scripts/particles-web/check-orrery.mjs
+            python3 scripts/particles-web/build.py --parity
+          ' &
+          pid_particles=$!
+
           wait "$pid_checks" || true
           wait "$pid_parity" || true
           [ -n "$pid_rust" ] && wait "$pid_rust" || true
           wait "$pid_install" || true
+          wait "$pid_particles" || true
 
           # If parity failed solely on its ±3% timing calibration while 40+ parallel threads ran, retry once now that the host is quiet.
           read -r parity_rc _ < "$log_dir/parity.res"
@@ -416,7 +433,7 @@ jobs:
             echo "|---|---|---:|"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          for track in release-checks parity rust-particles install-options; do
+          for track in release-checks parity rust-particles install-options particles-parity; do
             read -r rc secs _ < "$log_dir/${track}.res"
             if [ "$rc" = "SKIP" ]; then
               status="SKIPPED"

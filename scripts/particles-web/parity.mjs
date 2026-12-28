@@ -1,5 +1,5 @@
 // The WebAssembly side of `build.py --parity`. Modes:
-//   node parity.mjs requests <parity.wasm> <requests.txt>   one JSON answer per request line, as examples/parity.rs
+//   node parity.mjs requests <parity.wasm> [requests.txt]   one JSON answer per request line, as examples/parity.rs
 //   node parity.mjs ticks <dust-themes.wasm>                  tick cost of the shipped wasm through phone/dust-themes.js
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -13,11 +13,12 @@ const [mode, wasm, extra] = process.argv.slice(2);
 if (mode === "requests") {
   const { instance } = await WebAssembly.instantiate(readFileSync(wasm), {});
   const x = instance.exports;
-  for (const line of readFileSync(extra, "utf8").trim().split("\n")) {
+  for (const line of readFileSync(extra ?? 0, "utf8").trim().split("\n")) {
     const bytes = new TextEncoder().encode(line);
     const ptr = x.rook_alloc(bytes.length);
     new Uint8Array(x.memory.buffer).set(bytes, ptr);
     const out = x.rook_parity(ptr, bytes.length);
+    x.rook_free(ptr, bytes.length);
     const len = new DataView(x.memory.buffer).getUint32(out, true);
     console.log(new TextDecoder().decode(new Uint8Array(x.memory.buffer, out + 4, len)));
   }
@@ -25,7 +26,8 @@ if (mode === "requests") {
   const themes = createRequire(import.meta.url)(join(root, "phone", "dust-themes.js"));
   const engine = await themes.instantiate(readFileSync(wasm));
   const report = {};
-  for (const name of ["koi-pond", "neo"]) {
+  const { themes: names } = JSON.parse(readFileSync(join(root, "phone", "dust-themes.json"), "utf8"));
+  for (const [name, choreography] of Object.entries(names)) {
     const theme = engine.create();
     if (!theme.config(JSON.parse(readFileSync(join(root, "themes", name, "manifest.json"), "utf8")))) {
       throw new Error(`${name}: the wasm refused its manifest`);
@@ -37,6 +39,7 @@ if (mode === "requests") {
       children: i % 2, name_half: 40 })), fit: { scale: 0.9, rx: 150, ry: 160 }, hero_y: 0 });
     const ms = [];
     let bad = 0;
+    let rows = new Float32Array(0);
     for (const state of ["rest", "listening", "thinking", "speaking", "activity Read", "activity Bash", "waiting",
       "error", "rest"]) {
       theme.form(state);
@@ -44,12 +47,15 @@ if (mode === "requests") {
         if (k % 3 === 0 && (state === "listening" || state === "speaking")) {
           theme.form(`level ${(0.5 + 0.5 * Math.sin(k / 3)).toFixed(3)}`);
         }
-        if (k === 60 && name === "koi-pond") theme.effect({ kind: "send", id: "t2" });
+        if (k === 60 && choreography === "koi_pond") theme.effect({ kind: "send", id: "t2" });
         start = performance.now();
         theme.step([0, 0, 1, 0, 1, 1, 0, 1]);
         ms.push(performance.now() - start);
+        const size = theme.count * themes.STRIDE;
+        if (size > rows.length) rows = new Float32Array(size);
+        theme.rows(rows);
+        for (let i = 0; i < size; i++) if (!Number.isFinite(rows[i])) bad++;
       }
-      for (const v of theme.rows()) if (!Number.isFinite(v)) bad++;
     }
     ms.sort((a, b) => a - b);
     const at = (q) => ms[Math.min(ms.length - 1, Math.floor(q * ms.length))];
@@ -58,6 +64,6 @@ if (mode === "requests") {
   }
   console.log(JSON.stringify(report));
 } else {
-  console.error("usage: node parity.mjs requests <wasm> <file> | ticks <wasm>");
+  console.error("usage: node parity.mjs requests <wasm> [file] | ticks <wasm>");
   process.exit(2);
 }

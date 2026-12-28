@@ -23,7 +23,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent / "ci-dashboard"
-TRACKS = ("release-checks", "parity", "rust-particles", "install-options")
+TRACKS = ("release-checks", "parity", "rust-particles", "install-options", "particles-parity")
 KEEP = 500  # Records kept in history.jsonl. The page shows them all.
 
 
@@ -141,7 +141,8 @@ def summary(rec):
         mode = f"{rust['tests_passed']} wgpu tests + compile" if rust["gpu"] else "test compile only"
         lines.append(f"| Rust particles (`scripts/particles`) | `cargo test` ({mode}): **{rust['test_step_s']}s**, "
                      f"`cargo build --release`: **{rust['build_step_s']}s** |")
-    lines += [f"| Total parallel wall clock | **{rec['wall_s']}s** across {len(rec['checks'])} checks + 3 tracks |",
+    other = len(rec["tracks"].keys() - {"release-checks"})
+    lines += [f"| Total parallel wall clock | **{rec['wall_s']}s** across {len(rec['checks'])} checks + {other} tracks |",
               f"| Speedup vs serial / est. 4-core | **{rec['serial_s'] / wall:.1f}x** vs serial (~{rec['serial_s']}s), "
               f"**~{rec['four_core_s'] / wall:.1f}x** vs est. 4-core single-job (~{rec['four_core_s']}s) |"]
     size = rec["cache_bytes"]
@@ -164,6 +165,11 @@ def render(records, out):
     fonts = {name: base64.b64encode((HERE / f"martian-mono-{name}.woff2").read_bytes()).decode()
              for name in ("condensedregular", "condensedmedium", "medium")}
     page = (HERE / "dashboard.html").read_text()
+    if any("particles-parity" in r.get("tracks", {}) for r in records):
+        page = page.replace('  { id: "install-options",',
+                            '  { id: "particles-parity", short: "wasm", color: "var(--track-rust)" },\n'
+                            '  { id: "install-options",')
+        page = page.replace("checks + 3 tracks", 'checks + ${TRACKS.slice(1).filter(t => trackOf(r, t.id)).length} tracks')
     for name, data in fonts.items():
         page = page.replace(f"__FONT_{name.upper()}__", data)
     # "</" inside a script block would end it early, so it is escaped in the embedded JSON.

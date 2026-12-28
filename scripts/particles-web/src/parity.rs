@@ -1,5 +1,5 @@
 //! Particle-First Law measurements, built only with the `parity` feature (never into phone/dust-themes.wasm).
-//! check.mjs runs the same requests natively (examples/parity.rs) and in WebAssembly, then compares the numbers and
+//! build.py runs the same requests natively (examples/parity.rs) and in WebAssembly, then compares the numbers and
 //! applies the law's limits. The first two follow the desktop tests in scripts/particles/src/engine_tests.rs:
 //! `koi_pond_listening_drop_particle_first_invariants` and
 //! `koi_pond_speaking_motifs_are_moved_by_speech_without_jumps_or_scale_pumping`. The others run the full theme
@@ -109,18 +109,10 @@ fn koi_motif(name: &str, level: f64) -> String {
     format!(r#"{{"outline":{},"travel":{},"jump":{},"bounded":{bounded}}}"#, num(size), num(travel), num(jump))
 }
 
-fn manifest(name: &str, picks: &Json) -> Json {
-    let bytes: &[u8] = match name {
-        "neo" => include_bytes!("../../../themes/neo/manifest.json"),
-        _ => include_bytes!("../../../themes/koi-pond/manifest.json"),
-    };
-    let mut m = Json::parse(bytes).unwrap();
-    if *picks != Json::Null {
-        if let Json::Object(entries) = &mut m {
-            entries.push(("picks".into(), picks.clone()));
-        }
-    }
-    m
+fn configured(manifest: &Json) -> Theme {
+    let mut theme = Theme::new();
+    assert!(theme.config(manifest.clone()), "the engine refused the theme manifest");
+    theme
 }
 
 fn input(steps: f32) -> [f32; INPUTS] {
@@ -136,9 +128,8 @@ fn hero(theme: &Theme) -> Vec<[f32; 3]> {
 
 /// Rook speaking through the full theme: "level" readings every 50 ms as the phone sends them. `held` holds one
 /// level instead of syllables. Returns the outline of the outer 120 lit grains, travel and the largest jump.
-fn speech(theme_name: &str, picks: &Json, level: f64, held: bool) -> String {
-    let mut t = Theme::new();
-    t.config(manifest(theme_name, picks));
+fn speech(manifest: &Json, level: f64, held: bool) -> String {
+    let mut t = configured(manifest);
     t.form("speaking");
     let mut last: Option<Vec<[f32; 3]>> = None;
     let (mut size, mut travel, mut jump, mut lit_min) = (0.0, 0.0, 0.0_f64, usize::MAX);
@@ -170,42 +161,81 @@ fn speech(theme_name: &str, picks: &Json, level: f64, held: bool) -> String {
     format!(r#"{{"outline":{},"travel":{},"jump":{},"lit_min":{lit_min}}}"#, num(size), num(travel), num(jump))
 }
 
-/// The 50 ms motion audit: a day of states through the full theme, one step a tick. Reports the largest lit-grain
-/// step per tick at steady state (80 ticks after each change) and during changes, the darkest tick, and a digest of
-/// the rows so native and WebAssembly can be compared tick for tick.
-fn audit(theme_name: &str, picks: &Json) -> String {
-    let mut t = Theme::new();
-    t.config(manifest(theme_name, picks));
+/// Include the agent and stone rows in the measurements during pond effects.
+fn checkpoint(rows: &[[f32; 12]]) -> String {
+    let n = rows.len() as f64;
+    let cx = rows.iter().map(|p| f64::from(p[0])).sum::<f64>() / n;
+    let cy = rows.iter().map(|p| f64::from(p[1])).sum::<f64>() / n;
+    let points = rows.iter().map(|p| (f64::from(p[0]), f64::from(p[1]), f64::from(p[2])));
+    let radius = points.clone().map(|(x, y, _)| (x - cx).hypot(y - cy)).sum::<f64>() / n;
+    let lit = rows.iter().filter(|p| p[2] > 0.04).count();
+    let samples: Vec<_> = rows.iter().step_by(37).map(|p| {
+        format!("[{:.6},{:.6},{:.6}]", p[0], p[1], p[2])
+    }).collect();
+    format!(
+        r#"{{"cx":{cx:.6},"cy":{cy:.6},"radius":{radius:.6},"outline":{:.6},"lit":{lit},"rows":{},"samples":[{}]}}"#,
+        outline(points, cx, cy), rows.len(), samples.join(",")
+    )
+}
+
+/// Run the 50 ms speech audit and sample each change, including automatic thinking turns.
+fn audit(manifest: &Json, plan: &Json) -> String {
+    let mut t = configured(manifest);
     t.warm();
-    let plan: &[(&str, usize)] = &[
-        ("rest", 150),
-        ("listening", 240),
-        ("transcribing", 90),
-        ("thinking", 900),
-        ("speaking", 360),
-        ("activity Read", 240),
-        ("activity Bash", 240),
-        ("activity WebSearch", 240),
-        ("waiting", 180),
-        ("error", 200),
-        ("rest", 200),
-        ("listening", 120),
-        ("speaking", 120),
-        ("rest", 200),
-    ];
+    let mut checkpoints = Vec::new();
+    let mut input = input(1.);
+    let mut hero_min = usize::MAX;
+    // A handoff borrows the hero grains for the stone. Measure that flight with the pond visible.
+    let pond = |extra: &str| {
+        let roster = format!(r#"{{"agents":[{{"id":"first","seed":14}},{{"id":"second","seed":23}}{extra}]}}"#);
+        Json::parse(roster.as_bytes()).unwrap()
+    };
     let (mut steady, mut change, mut dark_lit) = (0.0_f64, 0.0_f64, usize::MAX);
-    let (mut worst_state, mut digest) = (String::new(), 0.0_f64);
+    let mut worst_state = String::new();
     // Per state: largest step, lit grain-steps over 9 px, all lit grain-steps.
     let mut per: Vec<(String, f64, usize, usize)> = Vec::new();
     let mut last: Option<Vec<[f32; 3]>> = None;
     let mut tick = 0usize;
-    for &(state, ticks) in plan {
-        t.form(state);
+    for entry in plan.list().unwrap() {
+        let [command, duration] = entry.list().unwrap() else { unreachable!() };
+        let state = command.text().unwrap();
+        let ticks = duration.uint().unwrap() as usize;
+        let handoff = t.pack.is_koi() && (state == "genesis" || state.starts_with("effect "));
+        if state == "genesis" && handoff {
+            t.roster(&pond(""));
+        }
+        input[2] = if handoff { 1. } else { 0. };
+        input[4] = input[2];
+        if let Some(kind) = state.strip_prefix("effect ") {
+            let event = format!(r#"{{"kind":"{kind}","id":"agent"}}"#);
+            assert!(t.effect(&Json::parse(event.as_bytes()).unwrap()));
+            if kind != "complete" {
+                assert!(t.koi.as_ref().unwrap().has_flight(), "{kind} did not start a flight");
+            }
+            if kind == "launch" {
+                t.roster(&pond(r#",{"id":"agent","seed":77,"family":1}"#));
+            }
+        } else {
+            t.form(state);
+            if state.starts_with("activity ") {
+                assert!(t.choice.thinking.is_none() && t.choice.neo_activity.is_some(), "unknown {state}");
+            }
+        }
+        let mut since = 0;
         for k in 0..ticks {
             if matches!(state, "listening" | "speaking") && tick % 3 == 0 {
                 t.form(&format!("level {:.4}", syllable(tick as f64 / 60.0, 0.7)));
             }
-            t.step(&input(1.));
+            let previous = t.choice.name;
+            t.step(&input);
+            assert!(t.rows().iter().flatten().all(|v| v.is_finite()), "{state} tick {k}: non-finite row");
+            if t.choice.name != previous {
+                since = k;
+            }
+            if matches!(k - since, 10 | 30 | 60 | 90 | 154 | 210) || k + 1 == ticks {
+                let key = crate::json::quote(&format!("{tick} {state} {} +{}", t.choice.name, k - since));
+                checkpoints.push(format!("{key}:{}", checkpoint(t.rows())));
+            }
             let now = hero(&t);
             if let Some(old) = &last {
                 let steps: Vec<f64> = old
@@ -232,10 +262,9 @@ fn audit(theme_name: &str, picks: &Json) -> String {
                     change = change.max(step);
                 }
             }
-            dark_lit = dark_lit.min(now.iter().filter(|p| p[2] > 0.04).count());
-            for (i, p) in now.iter().enumerate().step_by(37) {
-                digest += f64::from(p[0]) * (1.0 + i as f64 * 1e-3) + f64::from(p[1]) * 0.5 + f64::from(p[2]);
-            }
+            let lit = now.iter().filter(|p| p[2] > 0.04).count();
+            hero_min = hero_min.min(lit);
+            dark_lit = dark_lit.min(lit + t.rows()[HERO..].iter().filter(|p| p[2] > 0.04).count());
             last = Some(now);
             tick += 1;
         }
@@ -245,11 +274,11 @@ fn audit(theme_name: &str, picks: &Json) -> String {
         .map(|(k, max, over, all)| format!(r#"{}:[{},{over},{all}]"#, crate::json::quote(k), num(*max)))
         .collect();
     format!(
-        r#"{{"ticks":{tick},"steady_jump":{},"steady_state":{},"change_jump":{},"lit_min":{dark_lit},"digest":{},"states":{{{}}}}}"#,
+        r#"{{"ticks":{tick},"steady_jump":{},"steady_state":{},"change_jump":{},"lit_min":{dark_lit},"hero_min":{hero_min},"checkpoints":{{{}}},"states":{{{}}}}}"#,
         num(steady),
         crate::json::quote(&worst_state),
         num(change),
-        num(digest),
+        checkpoints.join(","),
         states.join(",")
     )
 }
@@ -258,12 +287,11 @@ fn audit(theme_name: &str, picks: &Json) -> String {
 pub fn run(request: &str) -> String {
     let Some(r) = Json::parse(request.as_bytes()) else { return "null".into() };
     let level = f64::from(r["level"].number().unwrap_or(0.));
-    let theme = r["theme"].text().unwrap_or("koi-pond");
     match r["test"].text() {
         Some("koi_listen") => koi_listen(),
         Some("koi_motif") => koi_motif(r["motif"].text().unwrap_or(""), level),
-        Some("speech") => speech(theme, &r["picks"], level, r["held"] == Json::Bool(true)),
-        Some("audit") => audit(theme, &r["picks"]),
+        Some("speech") => speech(&r["manifest"], level, r["held"] == Json::Bool(true)),
+        Some("audit") => audit(&r["manifest"], &r["plan"]),
         _ => "null".into(),
     }
 }
