@@ -2291,6 +2291,10 @@ SIMULATED_CAPACITOR = r"""
     getPlatform: () => "android",
     isNativePlatform: () => true,
     Plugins: {
+      RookAudio: {
+        async beginSpeaking() { return { granted: true }; },
+        async endSpeaking(options) { if (options?.immediate) mock.focusReleased = true; },
+      },
       RookDiscovery: {
         async addListener(event, fn) { mock.service = fn; return { remove() {} }; },
         async start() { mock.scans++; mock.service({ id: "nearby", name: "Nearby Rook" }); },
@@ -2375,6 +2379,7 @@ def check_native_bridge(phone):
     phone.js("""(() => {
         const raw = RookNative.rawFetch;
         RookNative.rawFetch = (path) => {
+            if (!rookCheckNative.focusReleased) throw new Error('WebView would interrupt the previous reply.');
             rookCheckNative.media = path;
             return raw(path.replace(/^\\/native-media/, ''));
         };

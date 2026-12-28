@@ -96,11 +96,15 @@ public final class RookAudio extends Plugin {
     public void endSpeaking(PluginCall call) {
         main.post(() -> {
             if ("speaking".equals(mode)) {
-                main.removeCallbacks(settle);
-                main.postDelayed(settle, 700);
+                if (call.getBoolean("immediate", false)) {
+                    release();
+                } else {
+                    main.removeCallbacks(settle);
+                    main.postDelayed(settle, 700);
+                }
             }
+            call.resolve();
         });
-        call.resolve();
     }
 
     @PluginMethod

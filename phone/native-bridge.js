@@ -15,6 +15,10 @@
     EventSource: window.EventSource,
     mediaUrl: (path) => String(path),
     async loadSpeech(el, path, current = () => true) {
+      // WebView takes focus when a new reply starts. Release the last reply's focus before it can interrupt this one.
+      if (platform === "android" && audio && path.startsWith("/speech/turn/")) {
+        await audio.endSpeaking({ immediate: true });
+      }
       const res = await bridge.rawFetch(bridge.mediaUrl(path));
       if (!res.ok) throw new Error("speech");
       const blob = await res.blob();
