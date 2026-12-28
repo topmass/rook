@@ -1,0 +1,10 @@
+/* Rook phone design tokens.
+ * Frozen seed stylesheet loaded before app.css.
+ * Track 3 populates the full visual, typography, surface, spacing, and motion tokens
+ * from the visual design specification while keeping dark-only defaults intact.
+ */
+:root {
+  --rook-bg: #0b0c0f;
+  --rook-fold-duration: 240ms;
+  --rook-fold-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}

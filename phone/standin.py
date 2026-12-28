@@ -37,7 +37,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
-FILES = {"/": "index.html", "/app.css": "app.css", "/app.js": "app.js", "/presence.js": "presence.js",
+FILES = {"/": "index.html", "/tokens.css": "tokens.css", "/app.css": "app.css",
+         "/native-bridge.js": "native-bridge.js", "/motion.js": "motion.js",
+         "/app.js": "app.js", "/presence.js": "presence.js",
          "/forms.json": "forms.json", "/icon.svg": "icon.svg", "/manifest.webmanifest": "manifest.webmanifest"}
 # The stage's own files, served from the repo's stage folder as the real server serves them.
 FILES.update({"/stage/stage.js": "../stage/stage.js", "/stage/stage.css": "../stage/stage.css",
