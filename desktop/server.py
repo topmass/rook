@@ -109,20 +109,24 @@ STATIC_FILES: dict[str, tuple[str, str]] = {
     "/motion.js": ("motion.js", "text/javascript; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/presence.js": ("presence.js", "text/javascript; charset=utf-8"),
+    "/flights.js": ("flights.js", "text/javascript; charset=utf-8"),
     "/forms.json": ("forms.json", "application/json; charset=utf-8"),
     "/icon.svg": ("icon.svg", "image/svg+xml"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/pwa.js": ("pwa.js", "text/javascript; charset=utf-8"),
     "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
 }
-# The desktop presence page. Served, like /themes/, only when a local presence token is set,
-# so Linux routes stay as they were: unpaired 401, paired 404.
+for _asset in ("command.js", "theme.js", "orrery.js", "dust-themes.js", "dust-worker.js",
+               "dust-themes.wasm", "dust-themes.json"):
+    if (DEFAULT_STATIC_DIR / _asset).is_file():
+        _mime = {"wasm": "application/wasm", "json": "application/json; charset=utf-8"}
+        STATIC_FILES[f"/{_asset}"] = (_asset, _mime.get(_asset.rsplit(".", 1)[1], "text/javascript; charset=utf-8"))
+# The desktop presence page is available only when a local presence token is set.
 PRESENCE_FILES: dict[str, tuple[str, str]] = {
     "/presence": ("presence.html", "text/html; charset=utf-8"),
     "/presence.css": ("presence.css", "text/css; charset=utf-8"),
     "/presence-host.js": ("presence-host.js", "text/javascript; charset=utf-8"),
     "/peek.js": ("peek.js", "text/javascript; charset=utf-8"),
-    "/flights.js": ("flights.js", "text/javascript; charset=utf-8"),
 }
 THEME_FILE_RE = re.compile(r"^/themes/([a-z0-9_-]+)/manifest\.json$")
 # The stage's own files, the same module the desktop's stage host loads, from the repo's stage folder. A fixed list.
@@ -153,8 +157,13 @@ STAGE_FILES: dict[str, tuple[str, str]] = {
 }
 if STAGE_DIR.is_dir():  # The public snapshot leaves the shelved stage out.
     STATIC_FILES.update(STAGE_FILES)
+CENTER_METHODS = {
+    "/center/flights": "GET", "/center/mailbox": "GET", "/center/mailbox/action": "POST",
+    "/center/prs": "GET", "/center/work": "GET",
+}
 ROUTE_METHODS: dict[str, str] = {
     **{path: "GET" for path in STATIC_FILES},
+    **CENTER_METHODS,
     "/pair": "POST",
     "/snapshot": "GET",
     "/events": "GET",
@@ -177,8 +186,8 @@ IMAGE_MAGIC: dict[str, Callable[[bytes], bool]] = {
 }
 SPEECH_CONTENT_TYPES = frozenset({"audio/ogg", "audio/wav", "audio/mpeg", "audio/mp4"})
 CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
-    "media-src 'self' data:; connect-src 'self'; manifest-src 'self'; "
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; "
+    "media-src 'self' data: blob:; worker-src 'self'; connect-src 'self'; manifest-src 'self'; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 PERMISSIONS_POLICY = "microphone=(self), camera=(), geolocation=(), display-capture=(), payment=(), usb=()"
@@ -794,6 +803,7 @@ class Server:
         pair_on_loopback: bool = False,
         local_token: str | None = None,
         themes_dir: str | Path = DEFAULT_THEMES_DIR,
+        user_themes_dir: str | Path | None = None,
         lan: str | None = None,
         lan_port: int | None = None,
         tls_port: int | None = None,
@@ -818,6 +828,7 @@ class Server:
         self._panel_files = getattr(session, "panel_media", {})
         self._media: dict[str, tuple[Path, os.stat_result, float]] = {}
         self.themes_dir = Path(themes_dir)
+        self.user_themes_dir = Path(user_themes_dir) if user_themes_dir else None
         # A device with no tailnet, such as a tablet at home, reaches Rook over the LAN in plain HTTP: the server
         # then listens on this IPv4 address too, or on every address with 0.0.0.0, on lan_port or else the loopback
         # port. A LAN connection is accepted only with the Host of the address and port it came to, and its http Origin.
@@ -1016,6 +1027,7 @@ class Server:
                 await self._close_writer(writer)
             return
         self._connections.add(task)
+        request = None
         try:
             # A connection that came to an address other than loopback came over the LAN, which only lan allows.
             is_tls = writer.get_extra_info("ssl_object") is not None
@@ -1026,18 +1038,24 @@ class Server:
                 return
             await self._dispatch(request, reader, writer)
         except _HttpError as err:
-            await self._send_json(writer, err.status, {"ok": False, "error": err.message}, headers=err.headers)
+            await self._send_request_error(request, writer, err.status, err.message, err.headers)
         except StoreUnavailable:
-            await self._send_json(writer, 503, {"ok": False, "error": "The device store is unavailable."})
+            await self._send_request_error(request, writer, 503, "The device store is unavailable.")
         except (ConnectionError, BrokenPipeError, TimeoutError, asyncio.TimeoutError):
             pass
         except asyncio.CancelledError:
             raise
         except Exception:
-            await self._send_json(writer, 500, {"ok": False, "error": "Rook hit an unexpected error."})
+            await self._send_request_error(request, writer, 500, "Rook hit an unexpected error.")
         finally:
             self._connections.discard(task)
             await self._close_writer(writer)
+
+    async def _send_request_error(self, request, writer, status, message, headers=()):
+        data = {"ok": False, "error": message}
+        if request and request.path in CENTER_METHODS:
+            data.update(at=time.time(), fresh="stale" if status >= 500 else "ok")
+        await self._send_json(writer, status, data, headers=headers)
 
     async def _close_writer(self, writer: asyncio.StreamWriter) -> None:
         if not writer.is_closing():
@@ -1509,7 +1527,8 @@ class Server:
                 extra_headers = (("Set-Cookie", cookie),)
             await self._handle_static(request.path, writer, extra_headers=extra_headers)
             return
-        if self.local_token and request.method == "GET" and request.path.startswith("/themes/"):
+        theme_route = request.path.startswith("/themes/")
+        if theme_route and request.method == "GET" and (local_presence or authenticated):
             await self._handle_theme_static(request.path, writer)
             return
         if request.method == "POST" and request.path == "/pair":
@@ -1532,6 +1551,8 @@ class Server:
                 raise _HttpError(405, "Use GET to read media.", headers=(("Allow", "GET"),))
             await self._handle_media(request, writer)
             return
+        if authenticated and request.path in CENTER_METHODS:
+            raise _HttpError(403, "Only paired devices can use the Command Center.")
         if local_presence:
             if request.path == "/presence-diagram" and request.method == "POST":
                 doc = await self._parse_json_post(request, reader)
@@ -1546,6 +1567,12 @@ class Server:
                 raise _HttpError(401, "This device is not paired.")
             if request.peer:
                 await self._note_peer(device.id, request.peer)
+
+        if theme_route:
+            if request.method != "GET":
+                raise _HttpError(405, "That method is not allowed here.", headers=(("Allow", "GET"),))
+            await self._handle_theme_static(request.path, writer)
+            return
 
         if request.path.startswith("/speech/turn/"):
             if request.method != "GET":
@@ -1588,6 +1615,33 @@ class Server:
             await self._handle_push_unsubscribe(request, device, reader, writer)
         elif request.path == "/push/latest":
             await self._handle_push_latest(device, writer)
+        elif request.path in CENTER_METHODS:
+            await self._handle_center(request, device, reader, writer)
+
+    async def _handle_center(self, request, device, reader, writer):
+        action = request.path == "/center/mailbox/action"
+        body = await self._parse_json_post(request, reader) if action else None
+        handler = getattr(self.session, "center_action" if action else "center", None)
+        if handler is None:
+            raise _HttpError(404, "The Command Center is unavailable.")
+        try:
+            if action:
+                revision = body.get("revision")
+                if type(revision) is not int or revision <= 0:
+                    raise _HttpError(400, "A mailbox action requires a positive integer revision.")
+                cmd_id = body.get("id")
+                if not isinstance(cmd_id, str) or not COMMAND_ID_RE.fullmatch(cmd_id):
+                    raise _HttpError(400, "A command needs a valid id.")
+                data = await _call_session(handler, device.id, body)
+            else:
+                params = {key: values[0] for key, values in parse_qs(request.query, keep_blank_values=True).items()}
+                data = await _call_session(handler, request.path.removeprefix("/center/"), params)
+        except CommandError as err:
+            raise _HttpError(err.status, err.message) from err
+        if data is None:
+            raise _HttpError(404, "There is nothing at that address.")
+        status = 409 if action and data.get("ok") is False and data.get("error") == "stale" else 200
+        await self._send_json(writer, status, {"at": time.time(), "fresh": "ok", **data})
 
     async def _handle_static(
         self,
@@ -1698,19 +1752,21 @@ class Server:
         match = THEME_FILE_RE.fullmatch(route)
         if not match:
             raise _HttpError(404, "There is nothing at that address.")
-        pack = match.group(1)
-        root = self.themes_dir.resolve()
-        candidate = (root / pack / "manifest.json").resolve()
+        def read_manifest():
+            for directory in (self.themes_dir, self.user_themes_dir):
+                if directory is None:
+                    continue
+                root = directory.resolve()
+                candidate = (root / match.group(1) / "manifest.json").resolve()
+                if candidate.is_relative_to(root) and candidate.is_file():
+                    return candidate.read_bytes()
+
         try:
-            candidate.relative_to(root)
-        except ValueError as exc:
-            raise _HttpError(404, "There is nothing at that address.") from exc
-        if not candidate.is_file():
-            raise _HttpError(404, "There is nothing at that address.")
-        try:
-            body = await asyncio.to_thread(candidate.read_bytes)
+            body = await asyncio.to_thread(read_manifest)
         except OSError as exc:
-            raise _HttpError(503, "That theme file is missing.") from exc
+            raise _HttpError(503, "That theme file is unavailable.") from exc
+        if body is None:
+            raise _HttpError(404, "There is nothing at that address.")
         await self._send_bytes(writer, 200, body, "application/json; charset=utf-8")
 
     async def _handle_pair(
@@ -2150,6 +2206,7 @@ class Server:
         self._streams_by_device.setdefault(device.id, set()).add(stream)
         self._stream_count += 1
         subscribed = False
+        paired_stream = getattr(self.session, "paired_stream", None) if device.id != "local-presence" else None
         eof_task: asyncio.Task[None] | None = None
 
         try:
@@ -2157,6 +2214,8 @@ class Server:
             try:
                 self.session.subscribe(stream.push)
                 subscribed = True
+                if paired_stream:
+                    paired_stream(stream.push, True)
             except Exception as exc:
                 print(f"rook: /events subscribe 503: {type(exc).__name__}: {exc}", file=sys.stderr)
                 await self._send_json(writer, 503, {"ok": False, "error": "Rook is not answering."})
@@ -2247,6 +2306,8 @@ class Server:
             if subscribed:
                 try:
                     self.session.unsubscribe(stream.push)
+                    if paired_stream:
+                        paired_stream(stream.push, False)
                 except Exception:
                     pass
             bucket = self._streams_by_device.get(device.id)
@@ -3433,17 +3494,32 @@ async def _run_check() -> str:
             assert st == 200 and "Secure" not in hdrs["set-cookie"][0] and "HttpOnly" in hdrs["set-cookie"][0]
 
             # 12. Shared presence page, theme player assets, and read-only loopback presence token.
-            # Without a local presence token (Linux), the presence page and themes are not served, as before.
-            for route in ("/presence", "/presence.css", "/presence-host.js", "/flights.js", "/peek.js", "/themes/koi-pond/manifest.json"):
+            for route in ("/presence", "/presence.css", "/presence-host.js", "/peek.js", "/themes/koi-pond/manifest.json"):
                 st, _, _ = await _raw_request(port, f"GET {route} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
                 assert st == 401, (route, st)
+            st, _, body = await _raw_request(
+                port, f"GET /themes/koi-pond/manifest.json HTTP/1.1\r\nHost: {host}\r\n"
+                f"Cookie: {COOKIE_NAME}={ts_token}\r\n\r\n".encode()
+            )
+            assert st == 200 and json.loads(body)["kind"] == "points", st
             server.local_token = "local-presence-check-token"
+            for auth, method, path, expected in (
+                ("", "GET", "/center/work", 401),
+                (f"Cookie: {COOKIE_NAME}={ts_token}\r\n", "GET", "/center/work", 404),
+                (f"Cookie: {COOKIE_NAME}={server.local_token}\r\n", "GET", "/center/work", 403),
+                (f"Cookie: {COOKIE_NAME}={ts_token}\r\n", "DELETE", "/center/work", 405),
+            ):
+                st, headers, body = await _raw_request(port, f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n{auth}\r\n".encode())
+                assert st == expected and {"at", "fresh"} <= json.loads(body).keys(), (st, body)
+                if st == 405:
+                    assert headers["allow"] == ["GET"], headers
             st, _, body = await _raw_request(port, f"GET /presence HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
             assert st == 200 and b"/presence.js" in body and b"/presence-host.js" in body, st
             st, _, body = await _raw_request(port, f"GET /flights.js HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
             assert st == 200 and b"RookFlights" in body, st
             st, _, body = await _raw_request(
-                port, f"GET /themes/koi-pond/manifest.json HTTP/1.1\r\nHost: {host}\r\n\r\n".encode()
+                port, f"GET /themes/koi-pond/manifest.json HTTP/1.1\r\nHost: {host}\r\n"
+                f"Cookie: {COOKIE_NAME}=local-presence-check-token\r\n\r\n".encode()
             )
             assert st == 200 and json.loads(body)["kind"] == "points", st
             st, _, _ = await _raw_request(
@@ -3451,7 +3527,8 @@ async def _run_check() -> str:
             )
             assert st in (400, 404), st
             st, _, _ = await _raw_request(
-                port, f"GET /themes/devs/presence.js HTTP/1.1\r\nHost: {host}\r\n\r\n".encode()
+                port, f"GET /themes/devs/presence.js HTTP/1.1\r\nHost: {host}\r\n"
+                f"Cookie: {COOKIE_NAME}=local-presence-check-token\r\n\r\n".encode()
             )
             assert st == 404, st
             st, _, body = await _raw_request(

@@ -548,37 +548,22 @@ def companion_screen_said(value):
 
 
 def save_presence_settings(updates):
-    # Read again after the desktop replies so unrelated changes survive the wait.
-    saved, previous = read_settings(strict=True)
     readers = {"quick_key": settings.quick_key_in_force, "presence_mode": settings.presence_mode_in_force,
                "companion_screen": settings.companion_screen_in_force,
                "companion_home": settings.companion_home_in_force}
-    merged = dict(saved)
-    for key, value in updates.items():
-        old = readers[key](saved)[0]
-        if old != value:
-            previous[key] = old
-        merged[key] = value
-    write_settings(merged, previous, updated=set(updates))
+
+    def change(saved, previous):
+        for key, value in updates.items():
+            old = readers[key](saved)[0]
+            if old != value:
+                previous[key] = old
+        return {**saved, **updates}, previous
+
+    settings.update_settings(change, updated=set(updates))
 
 
 def save_presence_setting(key, value):
     save_presence_settings({key: value})
-
-
-def save_icon(saved, previous, theme, category, choice):
-    """Save one icon choice into icons, or clear it with "default". The saved neo_speaking or koi_speaking for that
-    category goes, so icons alone holds the choice."""
-    icons = {t: dict(c) for t, c in (saved.get("icons") or {}).items()}
-    if choice == "default":
-        icons.get(theme, {}).pop(category, None)
-    else:
-        icons.setdefault(theme, {})[category] = choice
-    icons = {t: c for t, c in icons.items() if c}
-    shortcut = next((k for k, v in settings.ICON_SHORTCUTS.items() if v == (theme, category)), None)
-    kept = {k: v for k, v in saved.items() if k not in ("icons", shortcut)}
-    write_settings({**kept, **({"icons": icons} if icons else {})}, {**previous, "icons": saved.get("icons") or {}},
-                   updated={"icons", shortcut} - {None})
 
 
 def settings_command(argv):
@@ -694,8 +679,7 @@ def settings_command(argv):
         if not choice:
             leave(f"{theme} {category} takes default, rotate, random, {', '.join(variants)}. {said} is not one of them.")
         try:
-            saved, previous = read_settings(strict=True)
-            save_icon(saved, previous, theme, category, choice)
+            settings.save_icon(theme, category, choice)
         except (OSError, ValueError) as exc:
             leave(f"Could not save the icon choice in {CONFIG}: {str(exc).rstrip('.')}.")
         answer = ask_rook("overlay")
@@ -1297,7 +1281,6 @@ def settings_command(argv):
     if key in settings.ICON_SHORTCUTS:  # Shortcuts into icons. Only the overlay draws them: no voice reload.
         theme, category = settings.ICON_SHORTCUTS[key]
         variants = settings.icon_choices().get(theme, {}).get(category, ())
-        old = (settings.neo_speaking_in_force if key == "neo_speaking" else settings.koi_speaking_in_force)(saved)[0]
         if value.strip().lower() == "previous":
             if key not in previous:
                 leave(f"There is no previous {key} to go back to.")
@@ -1307,7 +1290,7 @@ def settings_command(argv):
             leave(f"{key} must be {', '.join(choices[:-1])} or {choices[-1]}. {value} is not one of them.")
         value = chosen
         try:
-            save_icon(saved, {**previous, key: old}, theme, category, value)
+            settings.save_icon(theme, category, value, remember_shortcut=True)
         except (OSError, ValueError) as exc:
             leave(f"Could not write {CONFIG}: {str(exc).rstrip('.')}.")
         answer = ask_rook("overlay")
@@ -1449,7 +1432,7 @@ def settings_command(argv):
         if not valid({key: value}):
             leave(f"{value!r} is not a name Rook can use. Give a name of up to 40 letters." if key != "owner_pronouns"
                      else f"owner_pronouns must be {', '.join(settings.OWNER_PRONOUNS)}, not {value!r}.")
-        write_settings({**saved, key: value}, {**previous, **({key: saved[key]} if key in saved else {})})
+        write_settings({**saved, key: value}, {**previous, **({key: saved[key]} if key in saved else {})}, updated={key})
         utter(f"Saved {key} = {value}. Rook uses it from its next start. Rook never restarts itself. "
               "The owner or the build thread restarts it with relay.py restart, or the daily restart at 04:30 does.")
         return
@@ -1457,7 +1440,7 @@ def settings_command(argv):
         value = value.strip().lower()
         if not valid({key: value}):
             leave(f"recogniser_model must be {' or '.join(settings.RECOGNISER_MODELS)}, not {value!r}.")
-        write_settings({**saved, key: value}, {**previous, **({key: saved[key]} if key in saved else {})})
+        write_settings({**saved, key: value}, {**previous, **({key: saved[key]} if key in saved else {})}, updated={key})
         try:
             desk.import_airtype()
             from airtype.asr import model_exists
@@ -1662,7 +1645,13 @@ def settings_command(argv):
         old = CONFIG.read_text()
     if key in in_force and in_force[key] is not None and in_force[key] != value:
         previous = {**previous, key: in_force[key]}
-    left = save_checked({**saved, key: value}, previous, updated={key})
+    if key == "theme":
+        try:
+            left = settings.save_theme(value, packs)
+        except (OSError, ValueError) as exc:
+            leave(f"Could not write {CONFIG}: {str(exc).rstrip('.')}.")
+    else:
+        left = save_checked({**saved, key: value}, previous, updated={key})
     left_note = f" (left alone: {', '.join(left)})" if left else ""
     screen, screen_note = companion_screen_said(value) if key in ("companion_screen", "companion_home") else (None, "")
     if key in ("companion_screen", "companion_home") and (running is None or key not in running["settings"]):
@@ -1712,10 +1701,7 @@ def settings_command(argv):
     if not answer or not answer.get("ok"):
         # The running voice stays, so the file goes back to what is running.
         try:
-            if old is None:
-                CONFIG.unlink(missing_ok=True)
-            else:
-                atomic_write_text(CONFIG, old, mode=old_mode)
+            settings.restore_setting(key, value, old, old_mode)
         except OSError as exc:
             leave(f"Rook could not apply {label} = {shown}, and could not restore {CONFIG}: {str(exc).rstrip('.')}.")
         leave(f"Rook could not apply {label} = {shown}: {(answer or {}).get('error', 'Rook stopped answering.')} "
@@ -3572,7 +3558,7 @@ def show_command(argv):
         if machine is None:
             path = os.path.abspath(os.path.expanduser(path))
         elif not posixpath.isabs(path) or "\n" in path:
-            sys.exit(f"Give the full path of the file on {options['machine']}, such as /home/user/picture.png.")
+            sys.exit(f"Give the full path of the file on {options['machine']}, such as /srv/media/picture.png.")
         # Who asks: Rook's own Claude shows at once, inside the owner's turn; a T3 thread's show waits for the owner. This
         # guards against mistakes, not attacks: everything runs as the owner's user.
         thread = os.environ.get("T3CODE_THREAD_ID", "").strip()

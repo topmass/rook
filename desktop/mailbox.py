@@ -27,6 +27,9 @@ import agent_inbox
 def tracked_pull_requests(work_entries=(), roster_rows=(), flights=()):
     """Return active open PRs linked to Rook's T3 or Herdr threads and work entries."""
     return agent_inbox.tracked_pull_requests(work_entries, roster_rows, flights)
+
+
+PullRequestCache = agent_inbox.PullRequestCache
 import watch
 import work
 import settings  # noqa: E402
@@ -842,6 +845,12 @@ def _is_permission(kind, request_data):
     return False
 
 
+def center_item(item):
+    fields = ("id", "kind", "state", "summary", "detail", "machine", "project", "thread", "pr", "work_id",
+              "created", "updated", "snoozed_until", "kept", "revision")
+    return {**{key: item[key] for key in fields}, "permission": _is_permission(item["kind"], item["request"])}
+
+
 def _observe_in_tx(
     conn,
     kind,
@@ -1295,6 +1304,13 @@ def answer(item_id, text, *, now=None, path=None):
             return _row_to_item(conn.execute("SELECT * FROM items WHERE id = ?", (row["id"],)).fetchone())
 
 
+def _check_revision(row, item_id, expected_revision, states=("open", "snoozed")):
+    if row is None:
+        raise NotFound(f"No mailbox item {item_id}.")
+    if expected_revision is not None and (row["state"] not in states or row["revision"] != expected_revision):
+        raise StaleRevision(item_id)
+
+
 def _set_closed(item_id, state, reason, now, path, expected_revision=None):
     ts = float(time.time() if now is None else now)
     clean_reason = _one_line(reason) if reason else None
@@ -1302,16 +1318,12 @@ def _set_closed(item_id, state, reason, now, path, expected_revision=None):
     with _connect(target) as conn:
         with _write_tx(conn, target):
             row = conn.execute("SELECT * FROM items WHERE id = ?", (str(item_id).strip(),)).fetchone()
-            if row is None:
-                raise NotFound(f"No mailbox item {item_id}.")
-            changed = conn.execute(
+            _check_revision(row, item_id, expected_revision)
+            conn.execute(
                 "UPDATE items SET revision = revision + 1, state = ?, resolution = ?, snoozed_until = NULL, "
-                "closed_at = ?, updated = ?, observed_at = ? WHERE id = ? "
-                "AND (? IS NULL OR (state IN ('open', 'snoozed') AND revision = ?))",
-                (state, clean_reason, ts, ts, max(row["observed_at"], ts), row["id"], expected_revision, expected_revision),
+                "closed_at = ?, updated = ?, observed_at = ? WHERE id = ?",
+                (state, clean_reason, ts, ts, max(row["observed_at"], ts), row["id"]),
             )
-            if not changed.rowcount:
-                raise StaleRevision(item_id)
             if state == "done" and row["work_id"]:
                 work.close_by_ids([row["work_id"]], conn=conn, path=target.with_name("work.json"), now=ts, waiting=True)
             return _row_to_item(conn.execute("SELECT * FROM items WHERE id = ?", (row["id"],)).fetchone())
@@ -1322,17 +1334,21 @@ def dismiss(item_id, reason=None, *, now=None, path=None, expected_revision=None
     return _set_closed(item_id, "dismissed", reason, now, path, expected_revision)
 
 
-def done(item_id, reason=None, *, now=None, path=None):
+def done(item_id, reason=None, *, now=None, path=None, expected_revision=None):
     """Mark an item done with an optional short reason."""
-    return _set_closed(item_id, "done", reason, now, path)
+    return _set_closed(item_id, "done", reason, now, path, expected_revision)
 
 
-def keep(item_id, *, path=None):
+def keep(item_id, *, path=None, expected_revision=None):
     """Keep an open item until the owner explicitly resolves it."""
     target = _db_path(path)
     with _connect(target) as conn, _write_tx(conn, target):
-        row = conn.execute("UPDATE items SET revision = revision + 1, kept = 1, updated = ? WHERE id = ? AND state = 'open' RETURNING *",
-                           (time.time(), str(item_id).strip())).fetchone()
+        item_id = str(item_id).strip()
+        if expected_revision is not None:
+            current = conn.execute("SELECT state, revision FROM items WHERE id = ?", (item_id,)).fetchone()
+            _check_revision(current, item_id, expected_revision, ("open",))
+        row = conn.execute("UPDATE items SET revision = revision + 1, kept = 1, updated = ? "
+                           "WHERE id = ? AND state = 'open' RETURNING *", (time.time(), item_id)).fetchone()
         if row is None:
             raise NotFound(f"No open mailbox item {item_id}.")
         return _row_to_item(row)
@@ -1475,16 +1491,12 @@ def snooze(item_id, until=None, *, now=None, path=None, expected_revision=None):
     with _connect(target) as conn:
         with _write_tx(conn, target):
             row = conn.execute("SELECT * FROM items WHERE id = ?", (str(item_id).strip(),)).fetchone()
-            if row is None:
-                raise NotFound(f"No mailbox item {item_id}.")
-            changed = conn.execute(
+            _check_revision(row, item_id, expected_revision)
+            conn.execute(
                 "UPDATE items SET revision = revision + 1, state = 'snoozed', snoozed_until = ?, resolution = NULL, closed_at = NULL, "
-                "updated = ?, observed_at = ? WHERE id = ? "
-                "AND (? IS NULL OR (state IN ('open', 'snoozed') AND revision = ?))",
-                (wake_at, ts, max(row["observed_at"], ts), row["id"], expected_revision, expected_revision),
+                "updated = ?, observed_at = ? WHERE id = ?",
+                (wake_at, ts, max(row["observed_at"], ts), row["id"]),
             )
-            if not changed.rowcount:
-                raise StaleRevision(item_id)
             return _row_to_item(conn.execute("SELECT * FROM items WHERE id = ?", (row["id"],)).fetchone())
 
 
@@ -2269,21 +2281,21 @@ def _run_check_body(root, now, relay_script):
         # Follow-up updates on the same work item or thread update in place and preserve original created time.
         dedup_db = linked.with_name("dedup.db")
         t0 = 1_700_000_000.0
-        u1 = observe("update", "Fix Pi Roam chat scroll", detail="First pass done.", machine="nobara-pc",
+        u1 = observe("update", "Fix Pi Roam chat scroll", detail="First pass done.", machine="desk",
                      thread="t-ui", run="run-1", work_id="1402", observed_at=t0, path=dedup_db)
-        u_newer = observe("update", "Fix CI runs", detail="CI green.", machine="nobara-pc",
+        u_newer = observe("update", "Fix CI runs", detail="CI green.", machine="desk",
                           thread="t-ci", run="run-1", work_id="1407", observed_at=t0 + 60, path=dedup_db)
         u1_followup = observe("update", "Fix Pi Roam chat scroll", detail="Follow-up nudge finished.",
-                              machine="nobara-pc", thread="t-ui", run="run-2", work_id="1402",
+                              machine="desk", thread="t-ui", run="run-2", work_id="1402",
                               observed_at=t0 + 120, path=dedup_db)
         assert u1_followup["id"] == u1["id"] and u1_followup["created"] == u1["created"] == t0, (u1, u1_followup)
         assert u1_followup["updated"] == t0 + 120 and u1_followup["detail"] == "Follow-up nudge finished."
         # Thread follow-up review without a work_id updates in place with stable created time, keeping show reviews distinct.
-        r1 = observe("review", "Designer finished pass 1", detail="Pass 1", machine="nobara-pc",
+        r1 = observe("review", "Designer finished pass 1", detail="Pass 1", machine="desk",
                      thread="t-rev", run="run-a", observed_at=t0 + 10, path=dedup_db)
-        r_show = observe("review", "Designer shows a picture: Chart.", detail="File: /x/chart.png", machine="nobara-pc",
+        r_show = observe("review", "Designer shows a picture: Chart.", detail="File: /x/chart.png", machine="desk",
                          thread="t-rev", run="show:1", observed_at=t0 + 20, path=dedup_db)
-        r2 = observe("review", "Designer finished pass 2", detail="Pass 2", machine="nobara-pc",
+        r2 = observe("review", "Designer finished pass 2", detail="Pass 2", machine="desk",
                      thread="t-rev", run="run-b", observed_at=t0 + 90, path=dedup_db)
         assert r2["id"] == r1["id"] and r2["created"] == r1["created"] == t0 + 10 and r2["summary"] == "Designer finished pass 2"
         assert r_show["id"] != r1["id"]
