@@ -285,6 +285,8 @@ def _serve_real(scratch, local_token=None):
             self.stream_starts = []
             self.command_ids = []
             self.card_answers = []
+            self.presence = None
+            self.command_bodies = []
 
         def emit(self, kind, data, seq=None, live=False):
             with self.lock:
@@ -307,7 +309,7 @@ def _serve_real(scratch, local_token=None):
                 reqs = sorted(self.requests.values(), key=lambda r: r["at"])[-20:]
                 return {"cursor": self.seq, "state": self.state, "requests": reqs, "card": self.card, "notices": [],
                         "work": standin.WORK, "mailbox": {"open": 0, "items": []}, "dark": False, "focus": None,
-                        "restart": None}
+                        "restart": None, "presence": self.presence}
 
         def high_water(self):
             with self.lock:
@@ -378,6 +380,11 @@ def _serve_real(scratch, local_token=None):
             return True
 
         def command(self, device_id, data):
+            self.command_bodies.append(data)
+            if data.get("kind") == "presence":
+                if self.presence is None:
+                    raise server_mod.CommandError(400, "The icon is unavailable.")
+                return {"ok": True, "presence": self.presence}
             if data.get("kind") == "card":
                 self.card_answers.append(data)
                 ok = self.resolve_card(data.get("card"))
@@ -435,7 +442,7 @@ def _serve_real(scratch, local_token=None):
         if do == "register_media":
             return srv.register_media(body["path"])
         if do == "set":
-            for key in ("answer_delay", "refuse_streams", "drop_next_reply"):
+            for key in ("answer_delay", "refuse_streams", "drop_next_reply", "presence"):
                 if key in body:
                     setattr(session, key, body[key])
         elif do == "emit":
@@ -455,6 +462,7 @@ def _serve_real(scratch, local_token=None):
             done.wait(timeout=5.0)
         elif do == "record":
             return {"stream_starts": list(session.stream_starts), "command_ids": list(session.command_ids),
+                    "command_bodies": list(session.command_bodies),
                     "card_answers": list(session.card_answers), "turns": sorted(session.requests)}
         return {}
 
@@ -2359,7 +2367,6 @@ SIMULATED_CAPACITOR = r"""
 
 def check_native_bridge(phone):
     assert phone.js("(async () => { await RookNative.ready(); return RookNative.profileId(); })()") == "mock-one"
-    phone.wait("rookCheckNative.stops === 1")
     phone.wait("$('rook-background-updates')?.getAttribute('aria-pressed') === 'true'")
     for enabled in ("false", "true"):
         phone.js("$('rook-background-updates').click()")
@@ -2428,17 +2435,97 @@ def check_native_bridge(phone):
         const key = RookNative.storageKey('rook.outbox');
         localStorage.setItem(key, 'first profile');
         const media = RookNative.mediaUrl('/speech/turn/t-101?format=wav&x=a%2Bb');
+        const registrations = await navigator.serviceWorker.getRegistrations();
         await RookNative.hosts.select('mock-two');
         const unknown = await RookNative.fetch('/not-a-rook-route').then(() => false, () => true);
         return [
             RookNative.profileId() === 'mock-two',
             localStorage.getItem(key) === 'first profile',
             localStorage.getItem(RookNative.storageKey('rook.outbox')) === null,
+            store.get('theme_sync') === null && store.get('local_presence') === null,
             media.startsWith('/native-media/speech/turn/t-101?format=wav&x=a%2Bb&'),
             unknown,
-            (await navigator.serviceWorker.getRegistrations()).length,
+            registrations.length,
         ];
-    })()""") == [True, True, True, True, True, 0]
+    })()""") == [True, True, True, True, True, True, 0]
+
+
+def check_theme_sync(phone, base, hook):
+    """The desktop owns the live flights even when the phone keeps its own look."""
+    def tap(selector):
+        phone.js(f"$('themes').querySelector('{selector}').click()")
+
+    def checked(selector):
+        return f"$('themes').querySelector('{selector}')?.getAttribute('aria-checked') === 'true'"
+
+    def theme(name):
+        return f"$('shell').dataset.theme === '{name}' && RookTheme.theme() === '{name}'"
+
+    sync, colors = '[data-toggle="sync"]', '[data-toggle="planet_colors"]'
+    halo, crescent = '[data-choice="horizon-halo"]', '[data-choice="mobius-crescent"]'
+    astrolabe, spinner = '[data-choice="astrolabe"]', '[data-choice="spinner"]'
+    phone.wait("!!RookTheme.orrery() && RookDust.theme() === 'neo'")
+    phone.js("$('themes-open').click()")
+    assert phone.js(f"{theme('neo')} && {checked(sync)} && {checked(halo)} && {checked(colors)}")
+    live(hook, "presence", overlay={"icons": {"neo": {"rest": "mobius-crescent"}}})
+    phone.wait(checked(crescent))
+    assert not phone.js(checked(halo))
+    live(hook, "presence", overlay={"theme": "koi-pond", "icons": {"koi-pond": {"thinking": "paper-orb"}}})
+    phone.wait(theme("koi-pond") + " && " + checked('[data-choice="paper-orb"]'))
+
+    desk = {"theme": "devs", "icons": {}, "planet_colors": True}
+    hook({"do": "set", "presence": desk})
+    tap('[data-theme="devs"]')
+    phone.wait("app.desktopPresence.theme === 'devs' && RookDust.theme() === 'devs' && !RookDust.changing()")
+    desk = {**desk, "icons": {"devs": {"thinking": "astrolabe"}}}
+    hook({"do": "set", "presence": desk})
+    tap(astrolabe)
+    phone.wait("app.desktopPresence.icons.devs?.thinking === 'astrolabe' && RookPresence.form() === 'astrolabe'")
+    hook({"do": "set", "presence": None})
+    assert phone.js(f"""(async () => {{
+        $('themes').querySelector('{spinner}').click();
+        await Promise.resolve();
+        return {checked(spinner)} && RookPresence.form() === 'spinner2_a';
+    }})()""")
+    phone.wait(checked(astrolabe) + " && RookPresence.form() === 'astrolabe'")
+    assert not phone.js(checked(spinner))
+    commands = hook({"do": "record"})["command_bodies"]
+    assert all(c["id"] and c["kind"] == "presence" for c in commands)
+    assert commands[0]["theme"] == "devs"
+    assert [c["icon"] for c in commands[1:]] == [
+        {"theme": "devs", "category": "thinking", "choice": choice} for choice in ("astrolabe", "spinner")]
+
+    tap(sync)
+    assert phone.js("store.get('local_presence')") == desk
+    tap('[data-theme="neo"]')
+    tap('[data-choice="halos"]')
+    assert phone.js("$('shell').dataset.mood === 'speaking'")
+    tap(crescent)
+    assert phone.js("$('shell').dataset.mood === 'resting'")
+    tap(colors)
+    local = f"{theme('neo')} && {checked(crescent)} && !({checked(sync)}) && !({checked(colors)})"
+    assert phone.js(local)
+    hook({"do": "set", "presence": desk})
+    phone.go(base)
+    phone.wait("app.connected && app.desktopPresence.theme === 'devs' && RookDust.theme() === 'neo' && !RookDust.changing()")
+    assert phone.js("getComputedStyle($('dust')).visibility === 'visible'")
+    phone.js("$('themes-open').click()")
+    assert phone.js(local)
+    live(hook, "presence", overlay={"theme": "koi-pond", "icons": {"koi-pond": {"speaking": "breath-pearls"}},
+                                   "planet_colors": True, "flights_view": "always", "flight_titles": "always",
+                                   "flights": [{"id": "live", "name": "Flight", "state": "running"}]})
+    phone.wait("RookTheme.orrery()?.roster()?.agents.some(a => a.id === 'live')")
+    assert phone.js(local)
+    tap(sync)
+    assert phone.js(f"{theme('koi-pond')} && {checked(sync)} && {checked(colors)}")
+    assert phone.js(checked('[data-choice="breath-pearls"]'))
+    phone.wait("RookDust.theme() === 'koi-pond' && !RookDust.changing()")
+    assert phone.js("RookDust.stats().errors === 0 && store.get('theme_sync') === true")
+    assert hook({"do": "record"})["command_bodies"] == commands
+    hook({"do": "set", "presence": {"planet_colors": False}})
+    tap(colors)
+    phone.wait("app.desktopPresence.planet_colors === false")
+    assert hook({"do": "record"})["command_bodies"][-1]["planet_colors"] is False
 
 
 def matrix(scratch, out=None):
@@ -2451,7 +2538,15 @@ def matrix(scratch, out=None):
         for width, height, agent, insets in SIZES:
             server_state = Path(scratch) / f"{mode}-{width}-server"
             server_state.mkdir()
-            base, _, shutdown = _serve_real(server_state)
+            base, hook, shutdown = _serve_real(server_state)
+            if width == 360:
+                presence = {"theme": "neo", "icons": {"neo": {"rest": "horizon-halo"}}, "planet_colors": True}
+                if native:  # Exercise both the desktop catalog and the fallback.
+                    themes = Path(__file__).resolve().parent.parent / "themes"
+                    presence["themes"] = [
+                        {"name": name, "choices": json.loads((themes / name / "manifest.json").read_text())["choices"]}
+                        for name in ("devs", "koi-pond", "neo")]
+                hook({"do": "set", "presence": presence})
             phone = None
             try:
                 phone = Phone(Path(scratch) / mode, width, height, agent, insets, quiet=out is None)
@@ -2473,6 +2568,8 @@ def matrix(scratch, out=None):
                     phone.shot(out / f"{mode}-{width}x{height}-pair.png")
                 phone.pair("418207")
                 phone.wait("app.connected && document.querySelectorAll('.turn').length >= 2")
+                if native:
+                    phone.wait("rookCheckNative.stops === 1")
                 assert phone.js("innerWidth") == width
                 assert phone.js("""(() => {
                     const box = document.getElementById('ask-form').getBoundingClientRect();
@@ -2480,6 +2577,8 @@ def matrix(scratch, out=None):
                 })()"""), f"The composer is clipped at {width}x{height} in {mode} mode."
                 if out is not None:
                     phone.shot(out / f"{mode}-{width}x{height}-chat.png")
+                if width == 360:
+                    check_theme_sync(phone, base, hook)
                 if native:
                     check_native_bridge(phone)
                 else:

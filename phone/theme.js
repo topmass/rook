@@ -16,7 +16,7 @@ window.RookTheme = (() => {
   let flightsVisible = true;
   let wanted = null;  // The theme last asked for.
   let icons = {};  // The owner's icon choices, by theme: {speaking: "rotate", thinking: "paper-orb"}.
-  let offered = {};  // Each theme's choices from the snapshot, by theme.
+  const offered = { devs: { thinking: ["lattice", "astrolabe", "spinner"] } };  // Devs has no fetched manifest.
   const manifests = new Map();  // Theme name: its manifest, fetched once.
   const picksCache = new Map();  // Theme name: [key, picks], so a random run is drawn once a choice.
   let unsubscribe = null;
@@ -64,12 +64,13 @@ window.RookTheme = (() => {
     const name = NAMES[value] ?? null;
     if (!name) return;
     wanted = name;
-    const manifest = name === "devs" ? null : await manifestOf(name);
-    if (wanted !== name) return;
-    const picks = name === "devs" ? null : picksFor(name, manifest);
     try {
+      const manifest = name === "devs" ? null : await manifestOf(name);
+      if (wanted !== name) return;
+      const picks = picksFor(name, manifest);
       await RookDust.setTheme(name, { transition: options.transition ?? "disperse", manifest, picks });
     } catch (error) {
+      if (wanted === name) wanted = null;
       console.warn("Rook theme:", error);
     }
   }
@@ -92,7 +93,7 @@ window.RookTheme = (() => {
   }
 
   // A snapshot's `presence`, or a live `presence` event's overlay: theme and icons, the flights and how they show.
-  function apply(o) {
+  function apply(o, options) {
     if (!o || typeof o !== "object") return;
     if (Array.isArray(o.themes)) {
       for (const t of o.themes) if (t && typeof t.name === "string" && t.choices) offered[t.name] = t.choices;
@@ -100,10 +101,10 @@ window.RookTheme = (() => {
     const iconsChanged = o.icons && typeof o.icons === "object" && JSON.stringify(o.icons) !== JSON.stringify(icons);
     if (iconsChanged) icons = o.icons;
     const theme = typeof o.theme === "string" ? NAMES[o.theme] : null;
-    if (theme && theme !== wanted) setTheme(theme);
-    else if (iconsChanged && wanted && wanted !== "devs") setTheme(wanted);  // New picks, in place.
+    const change = (theme && theme !== wanted) || iconsChanged
+      ? setTheme(theme || wanted || RookDust.theme(), options) : null;
     if (typeof o.planet_colors === "boolean") RookDust.setInputs({ family: o.planet_colors });
-    if (!orrery) return;
+    if (!orrery) return change;
     if (typeof o.flights_view === "string") {
       flightsVisible = o.flights_view !== "off";
       orrery.setView(o.flights_view);
@@ -119,6 +120,7 @@ window.RookTheme = (() => {
       RookDust.setInputs({ show_agents: show, open: show ? 1 : 0 });
     }
     if (o.flight_pulse && typeof o.flight_pulse === "object") orrery.pulse(o.flight_pulse.id, o.flight_pulse.way);
+    return change;
   }
 
   // The one camera: Rook, the ring and the names move together, and the canvas is never remounted or scaled by CSS.

@@ -842,7 +842,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .sheet .foot .main svg { inline-size: 21px; block-size: 21px; stroke-width: 1.9; }
 .sheet-title { padding-block: 4px 16px; font: 460 25px/32px var(--serif); letter-spacing: -.012em; color: var(--ivory); }
 
-/* Themes: three live-looking cards, the thinking and speaking choices, and agent colors. */
+/* Themes, icon choices, desktop sync and agent colors. */
 #themes .body { padding-block-end: calc(var(--safe-bottom) + 14px); }
 .theme-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding-block-start: 2px; }
 .theme { display: grid; gap: 9px; justify-items: center; font: 550 14px/20px var(--sans); color: var(--quiet); }
@@ -872,8 +872,8 @@ time, .num { font-variant-numeric: tabular-nums; }
 .theme:disabled { cursor: progress; }
 .picks { min-block-size: 124px; margin-block-start: 12px; }
 .pick { display: grid; grid-template-columns: 92px 1fr; align-items: center; min-block-size: 56px; }
-.pick + .pick, .toggle { border-block-start: 1px solid var(--hairline); }
-.pick h3, .toggle, .setting { font: 500 15px/20px var(--sans); color: var(--ink); }
+.pick + .pick, [data-toggle] { border-block-start: 1px solid var(--hairline); }
+.pick h3, [data-toggle], .setting { font: 500 15px/20px var(--sans); color: var(--ink); }
 .pick .chips {
   display: flex;
   gap: 6px;
@@ -882,6 +882,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   margin-inline-end: calc(var(--gutter) * -1);
   padding-block: 6px;
   padding-inline-end: var(--gutter);
+  scroll-padding-inline-end: var(--gutter);
 }
 .chip {
   position: relative;
@@ -896,18 +897,20 @@ time, .num { font-variant-numeric: tabular-nums; }
 .chip::after { content: ""; position: absolute; inset: -4px 0; }
 .chip[aria-checked="true"] { color: var(--gold-pale); background: oklch(82% .13 80 / .13); box-shadow: inset 0 0 0 1px oklch(82% .13 80 / .42); }
 .chip:active { background: var(--slab-press); }
-.toggle {
+[data-toggle] {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   inline-size: 100%;
   min-block-size: 56px;
+  text-align: start;
 }
-.toggle i { flex: none; inline-size: 50px; block-size: 30px; padding: 3px; border-radius: 15px; background: var(--slab-press); transition: background-color 200ms linear; }
-.toggle i::before { content: ""; display: block; inline-size: 24px; block-size: 24px; border-radius: 50%; background: var(--ivory); }
-.toggle[aria-checked="true"] i { background: var(--gold); }
-.toggle[aria-checked="true"] i::before { translate: 20px 0; }
+[data-toggle]:active { color: var(--gold-pale); }
+[data-toggle] i { flex: none; inline-size: 50px; block-size: 30px; padding: 3px; border-radius: 15px; background: var(--slab-press); transition: background-color 200ms linear; }
+[data-toggle] i::before { content: ""; display: block; inline-size: 24px; block-size: 24px; border-radius: 50%; background: var(--ivory); }
+[data-toggle][aria-checked="true"] i { background: var(--gold); }
+[data-toggle][aria-checked="true"] i::before { translate: 20px 0; }
 .sheet-note { padding-block: 10px 4px; font: 400 13.5px/20px var(--sans); color: var(--quiet); }
 
 /* Settings. */
@@ -1185,7 +1188,7 @@ body > .rook-pwa-alerts-btn { display: none; }
   .answer-pill:active, .act:active, .button:active, .chip:active, .theme:active .look, .send:active, .flight:active, .host:active { scale: .97; transition-duration: 90ms; }
   .slot .icon { transition: scale 260ms var(--ease-out); }
   .slot:active .icon { scale: .88; transition-duration: 90ms; }
-  .toggle i::before { transition: translate 320ms var(--ease-out); }
+  [data-toggle] i::before { transition: translate 320ms var(--ease-out); }
   .collapsed :is(.talk, .dock, .veil-bottom), .expand { transition: opacity 300ms linear, visibility 0s linear 300ms; }
   .collapsed .expand { transition: opacity 300ms linear 200ms, visibility 0s; }
   .step-now { animation: step-in 480ms var(--ease-out); }

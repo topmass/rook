@@ -31,6 +31,7 @@ const RookPresence = (() => {
   const turns = {};  // Each rotation's appearances, as the desktop's FORM_ROTATIONS counts them.
 
   let data = null;
+  let thinking = [];
   let N = 0;
   let canvas = null;
   let ctx = null;
@@ -57,7 +58,7 @@ const RookPresence = (() => {
   let allIdx = [];
 
   const view = {
-    form: "loop", prev: "loop", formAt: -Infinity, mood: "resting", kind: null, thinkingSince: null,
+    form: "loop", prev: "loop", formAt: -Infinity, mood: "resting", kind: null, thinkingSince: null, preview: false,
     loosen: 0, pace: 1, intensity: 0.85, share: 0.035, extra: 0, level: 0, heard: new Array(32).fill(0),
     voice: 0, dim: 0, err: 0, changedAt: 0, clock: 0, last: null, timer: null, frame: null, reduce: false,
     // Rook's voice while it speaks: the newest level and when it came, the envelope, and a wave for each syllable.
@@ -404,6 +405,13 @@ const RookPresence = (() => {
     }));
   }
 
+  function setPicks(picks) {
+    const forms = { lattice: "lattice", astrolabe: "astrolabe", spinner: "spinner2_a" };
+    const names = picks?.thinking;
+    thinking = (Array.isArray(names) ? names : [names]).map(name => forms[name]).filter(Boolean);
+    wake();
+  }
+
   // Which form a mood takes, as the overlay's Scene.step chooses it.
   function chooseForm(t) {
     const m = view.mood;
@@ -420,9 +428,11 @@ const RookPresence = (() => {
       return rotation[((turns[rotation.join(" ")] ?? -1) + 1) % rotation.length];  // enterForm counts it.
     }
     // Plain thinking alternates the rook with each of the theme's thinking forms, as the desktop does.
+    const [anchor, ...shipped] = data.thinkForms;
+    const others = thinking.length ? thinking : shipped;
+    if (view.preview) return others[0];  // The preview ends before the first rook turn would finish.
     if (view.thinkingSince === null) view.thinkingSince = t;
     const turn = Math.floor((t - view.thinkingSince) / data.thinkTurn);
-    const [anchor, ...others] = data.thinkForms;
     return turn % 2 === 0 ? anchor : others[Math.floor(turn / 2) % others.length];
   }
 
@@ -1073,8 +1083,10 @@ const RookPresence = (() => {
 
   // mood: resting, quiet, listening, transcribing, thinking, speaking, waiting, error, dark or away. kind: the newest
   // activity's kind while thinking.
-  function set(mood, kind = null) {
-    if (mood === view.mood && kind === view.kind) return;
+  function set(mood, kind = null, options) {
+    const preview = options?.preview === true;
+    if (mood === view.mood && kind === view.kind && preview === view.preview) return;
+    view.preview = preview;
     view.mood = mood;
     view.kind = kind;
     if (metal) sendState();
@@ -1183,7 +1195,7 @@ const RookPresence = (() => {
     return { label: data?.activityLabels[name], form: Boolean(data?.activities[name]) };
   }
 
-  return { load, set, setLevel, linux, setSpeech, setZoom, setLayer, setPeek, setSpatialMotion, form, stats, wake, halt,
+  return { load, set, setPicks, setLevel, linux, setSpeech, setZoom, setLayer, setPeek, setSpatialMotion, form, stats, wake, halt,
            setCamera, camera: balanced, setHero, setHeroSource, setDprCap, dprCap: () => dprCap, gl: () => dust,
            size: () => ({ width, height, scale }), mood: () => [view.mood, view.kind], reduced: () => view.reduce,
            sendCommand, setManifest, setLabels, labelScale: () => labelScale, _onMetalLayout: onMetalLayout, _metalFailed: metalFailed,
@@ -2161,7 +2173,8 @@ const RookDust = (() => {
   async function switchTo(to, options) {
     if (wanted !== to) return;  // A later choice is queued: go straight to it.
     attach();
-    if (to !== "devs") {
+    if (to === "devs") presence.setPicks(options.picks);
+    else {
       try {
         await prepare(to, options);
       } catch (error) {

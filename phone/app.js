@@ -47,7 +47,9 @@ const app = {
   machine: "",
   backoff: 1000,
   collapsed: false,  // Rook only: the text is tucked away on this phone. Read in start().
-  presence: null,  // The snapshot's presence: theme, themes, icons, planet_colors (and flights for the ring).
+  themeSync: true,
+  desktopPresence: { theme: "devs", icons: {}, planet_colors: true },
+  presence: null,  // The phone's current look and live flights.
 };
 // A request waits in the outbox at most this long: well inside the record's one-day memory of command ids, so a resend
 // can never run a request twice. The check compares the two windows.
@@ -551,7 +553,7 @@ function presenceMood() {
   const heard = app.exchanges.some((x) => x.state === "hearing"
     || (x.voice && x.cmd && (!x.text) && x.phase !== "failed" && (x.phase || IN_FLIGHT.has(x.state))));
   if (voice.phase === "recording" || voice.phase === "asking") return ["listening", null];
-  if (ui.preview && performance.now() < ui.preview.until) return [ui.preview.mood, null];
+  if (ui.preview && performance.now() < ui.preview.until) return [ui.preview.mood, null, true];
   if (voice.phase === "uploading" || heard) return ["transcribing", null];
   if (voice.playing) return ["speaking", null];
   if (app.card) return ["waiting", null];
@@ -566,7 +568,7 @@ function presenceMood() {
 const MOOD_LABELS = { listening: "Listening", transcribing: "Transcribing", thinking: "Thinking" };
 
 function renderPresence() {
-  const [mood, doing] = presenceMood();
+  const [mood, doing, preview] = presenceMood();
   const label = mood === "thinking" && doing ? KIND_WORDS[doing.kind] ?? "Thinking" : MOOD_LABELS[mood]
     ?? (mood === "speaking" && app.collapsed && !app.card ? "Speaking" : "");  // With no text to read, speech says so too.
   $("presence-label").textContent = label;
@@ -576,7 +578,7 @@ function renderPresence() {
   $("presence").setAttribute("aria-label", talkLabel);
   syncViews();
   if (voice.phase !== "recording") $("clock").textContent = "0:00";
-  if (typeof RookPresence !== "undefined") RookPresence.set(mood, doing?.kind ?? null, doing?.n ?? null);
+  if (typeof RookPresence !== "undefined") RookPresence.set(mood, doing?.kind ?? null, { preview });
   window.RookTheme?.orrery?.()?.setMood?.(mood, doing?.kind ?? null);
   renderNote();
 }
@@ -2297,16 +2299,17 @@ function scrimFor() {
   scrim.style.pointerEvents = open.some((v) => v > 0) ? "auto" : "none";
 }
 
-// Themes: three live-looking cards, then the chosen theme's thinking and speaking choices, then agent colors. A theme
-// applies when tapped; a choice plays on Rook for 3.6 s.
+// Each icon choice plays on Rook for 3.6 s.
 const THEME_FALLBACK = [
   { name: "devs", title: "Devs", choices: { thinking: ["lattice", "astrolabe", "spinner"] } },
   { name: "koi-pond", title: "Koi Pond", choices: { thinking: ["pagoda-lantern", "paper-orb"],
                                                     speaking: ["floating-ink", "breath-pearls"] } },
-  { name: "neo", title: "Neo", choices: { thinking: ["octahedron", "synthesis", "rosette"],
+  { name: "neo", title: "Neo", choices: { rest: ["horizon-halo", "mobius-crescent"],
+                                          thinking: ["octahedron", "synthesis", "rosette"],
                                           speaking: ["crown", "halos", "struck-plate"] } },
 ];
-const CATEGORY_ORDER = ["thinking", "speaking", "listening"];
+const CATEGORY_ORDER = ["rest", "thinking", "speaking", "listening"];
+const ICON_MODES = ["rotate", "random"];
 const words = (slug) => String(slug).replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 function themeCatalog() {
@@ -2318,12 +2321,13 @@ function chosenIcon(theme, category) {
   const t = themeCatalog().find((x) => x.name === theme);
   const picked = app.presence?.icons?.[theme]?.[category];
   const list = t?.choices?.[category] ?? [];
-  return list.includes(picked) ? picked : list[0];
+  return list.includes(picked) || ICON_MODES.includes(picked) ? picked : "default";
 }
 
 function picksFor(theme) {
   const box = make("div", "picks");
   const t = themeCatalog().find((x) => x.name === theme);
+  box.dataset.choices = JSON.stringify(t?.choices ?? {});
   const cats = Object.keys(t?.choices ?? {}).filter((c) => (t.choices[c] ?? []).length)
     .sort((a, b) => (CATEGORY_ORDER.indexOf(a) + 1 || 9) - (CATEGORY_ORDER.indexOf(b) + 1 || 9));
   for (const category of cats) {
@@ -2332,12 +2336,10 @@ function picksFor(theme) {
     row.setAttribute("aria-label", words(category));
     const chips = make("div", "chips");
     chips.dataset.pan = "";
-    const now = chosenIcon(theme, category);
-    for (const choice of t.choices[category]) {
+    for (const choice of ["default", ...t.choices[category], ...ICON_MODES]) {
       const chip = make("button", "chip", words(choice));
       chip.type = "button";
       chip.setAttribute("role", "radio");
-      chip.setAttribute("aria-checked", String(choice === now));
       chip.dataset.category = category;
       chip.dataset.choice = choice;
       chips.append(chip);
@@ -2368,14 +2370,18 @@ function drawThemes() {
     card.append(look, t.title || words(t.name));
     cards.append(card);
   }
-  const toggle = make("button", "toggle");
-  toggle.type = "button";
-  toggle.setAttribute("role", "switch");
-  toggle.setAttribute("aria-checked", String(app.presence?.planet_colors !== false));
-  toggle.append("Color each flight by its agent", make("i"));
   const body = make("div", "body");
-  body.append(cards, picksFor(now), toggle);
+  body.append(cards, picksFor(now));
+  for (const [key, label] of [["sync", "Sync with desktop"], ["planet_colors", "Color each flight by its agent"]]) {
+    const toggle = make("button", "toggle");
+    toggle.type = "button";
+    toggle.dataset.toggle = key;
+    toggle.setAttribute("role", "switch");
+    toggle.append(label, make("i"));
+    body.append(toggle);
+  }
   sheet.replaceChildren(make("div", "grab"), body);
+  refreshThemes();
 }
 
 async function presenceCommand(change) {
@@ -2393,23 +2399,30 @@ async function presenceCommand(change) {
   return false;
 }
 
+function appearance(p) {
+  return { theme: p?.theme ?? "devs", icons: p?.icons ?? {}, planet_colors: p?.planet_colors !== false };
+}
+
 function applyPresence(p) {
   if (!p || typeof p !== "object") return;
+  app.desktopPresence = { ...app.desktopPresence, ...p };
+  if (app.themeSync) return showPresence(p);
+  const { theme, icons, planet_colors, ...live } = p;
+  showPresence(live);
+}
+
+function showPresence(p) {
   app.presence = { ...(app.presence ?? {}), ...p };
-  if (p.theme && p.theme !== $("shell").dataset.theme) setTheme(p.theme, { quiet: true });
+  if (p.theme && p.theme !== $("shell").dataset.theme) setTheme(p.theme);
   try { window.RookTheme?.apply?.(p); } catch { /* The page keeps its look. */ }
-  if (ui.sheets.themes?.shown) refreshThemes();
+  if (ui.sheets.themes?.shown && (p.theme || p.icons || p.themes || p.planet_colors !== undefined)) refreshThemes();
   syncViews();
 }
 
 // A theme changes grain by grain (RookTheme.setTheme loads the manifest and runs RookDust's disperse transition).
-function setTheme(name, { quiet = false } = {}) {
+function setTheme(name) {
   $("shell").dataset.theme = name;
-  try {
-    if (typeof window.RookTheme?.setTheme === "function") window.RookTheme.setTheme(name, { transition: "disperse" });
-    else window.RookDust?.setTheme?.(name, { transition: "disperse" });
-  } catch { /* The page keeps its look. */ }
-  if (!quiet) haptic("theme");
+  if (!window.RookTheme) window.RookDust?.setTheme?.(name, { transition: "disperse" });
   ui.key = "";
   wake();
 }
@@ -2419,63 +2432,71 @@ function refreshThemes() {
   const now = $("shell").dataset.theme;
   for (const card of sheet.querySelectorAll(".theme")) card.setAttribute("aria-checked", String(card.dataset.theme === now));
   const old = sheet.querySelector(".picks");
-  const fresh = picksFor(now);
-  if (old && old.textContent + old.querySelectorAll('[aria-checked="true"]').length
-      !== fresh.textContent + fresh.querySelectorAll('[aria-checked="true"]').length) old.replaceWith(fresh);
-  sheet.querySelector(".toggle")?.setAttribute("aria-checked", String(app.presence?.planet_colors !== false));
+  const choices = themeCatalog().find((t) => t.name === now)?.choices;
+  if (old.dataset.choices !== JSON.stringify(choices ?? {})) {
+    old.replaceWith(picksFor(now));
+    measure();
+  }
+  for (const chips of sheet.querySelectorAll(".chips")) {
+    const choice = chosenIcon(now, chips.firstElementChild.dataset.category);
+    for (const chip of chips.children) {
+      const checked = chip.dataset.choice === choice;
+      if (chip.getAttribute("aria-checked") === String(checked)) continue;
+      chip.setAttribute("aria-checked", String(checked));
+      if (checked) chip.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }
+  sheet.querySelector('[data-toggle="sync"]').setAttribute("aria-checked", String(app.themeSync));
+  sheet.querySelector('[data-toggle="planet_colors"]').setAttribute("aria-checked", String(app.presence?.planet_colors !== false));
+}
+
+async function changeAppearance(change, command = change) {
+  showPresence(change);
+  if (!app.themeSync) {
+    store.set("local_presence", appearance(app.presence));
+    return;
+  }
+  const [key] = Object.keys(change);
+  if (!await presenceCommand(command) && app.themeSync && app.presence[key] === change[key]) {
+    showPresence({ [key]: app.desktopPresence[key] });
+  }
 }
 
 function setupThemes() {
   const sheet = $("themes");
-  sheet.addEventListener("click", async (e) => {
-    const card = e.target.closest(".theme"), chip = e.target.closest(".chip"), toggle = e.target.closest(".toggle");
-    if (card && card.dataset.theme !== $("shell").dataset.theme) {
-      const was = $("shell").dataset.theme;
-      setTheme(card.dataset.theme);
-      app.presence = { ...(app.presence ?? {}), theme: card.dataset.theme };
-      refreshThemes();
+  sheet.addEventListener("click", (e) => {
+    const card = e.target.closest(".theme"), chip = e.target.closest(".chip"), toggle = e.target.closest("[data-toggle]");
+    const theme = $("shell").dataset.theme;
+    if (card && card.dataset.theme !== theme) {
+      haptic("theme");
+      changeAppearance({ theme: card.dataset.theme });
       sheet.querySelectorAll(".pick").forEach((p, i) => RookMotion.animate(p,
         [{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "none" }], "settle", { delay: 60 + i * 40 }));
-      if (!await presenceCommand({ theme: card.dataset.theme })) {
-        setTheme(was, { quiet: true });
-        app.presence.theme = was;
-        refreshThemes();
-      }
-    }
-    if (chip) {
+    } else if (chip) {
       haptic("press");
-      const theme = $("shell").dataset.theme, { category, choice } = chip.dataset;
-      for (const c of chip.parentElement.children) c.setAttribute("aria-checked", String(c === chip));
+      const { category, choice } = chip.dataset;
       const icons = structuredClone(app.presence?.icons ?? {});
-      const before = icons[theme]?.[category];
-      (icons[theme] ??= {})[category] = choice;
-      app.presence = { ...(app.presence ?? {}), icons };
-      try { window.RookTheme?.apply?.({ icons: structuredClone(icons) }); } catch { /* Keeps current preview. */ }
+      if (choice === "default") delete icons[theme]?.[category];
+      else (icons[theme] ??= {})[category] = choice;
+      changeAppearance({ icons }, { icon: { theme, category, choice } });
       previewMood(category);
-      if (!await presenceCommand({ icon: { theme, category, choice } })) {
-        if (before) icons[theme][category] = before; else delete icons[theme][category];
-        try { window.RookTheme?.apply?.({ icons }); } catch { /* Reverts preview. */ }
-        refreshThemes();
-      }
-    }
-    if (toggle) {
+    } else if (toggle) {
       haptic("press");
-      const on = toggle.getAttribute("aria-checked") !== "true";
-      toggle.setAttribute("aria-checked", String(on));
-      app.presence = { ...(app.presence ?? {}), planet_colors: on };
-      try { window.RookTheme?.apply?.({ planet_colors: on }); } catch { /* Keeps current color mode. */ }
-      if (!await presenceCommand({ planet_colors: on })) {
-        app.presence.planet_colors = !on;
-        try { window.RookTheme?.apply?.({ planet_colors: !on }); } catch { /* Reverts color mode. */ }
-        refreshThemes();
+      if (toggle.dataset.toggle === "sync") {
+        app.themeSync = !app.themeSync;
+        if (!app.themeSync) store.set("local_presence", appearance(app.presence));
+        store.set("theme_sync", app.themeSync);
+        if (app.themeSync) showPresence(appearance(app.desktopPresence));
+        else refreshThemes();
+      } else {
+        changeAppearance({ planet_colors: toggle.getAttribute("aria-checked") !== "true" });
       }
     }
   });
 }
 
-// A thinking or speaking choice shows on Rook at once, for 3.6 s, then Rook goes back to rest.
 function previewMood(category) {
-  const mood = { thinking: "thinking", speaking: "speaking", listening: "listening" }[category];
+  const mood = { rest: "resting", thinking: "thinking", speaking: "speaking", listening: "listening" }[category];
   if (!mood) return;
   ui.preview = { mood, until: performance.now() + 3600 };
   renderPresence();
@@ -2874,6 +2895,14 @@ function fitViewport() {
 
 async function start() {
   try { await native.ready(); } catch { /* A browser has nothing to wait for. */ }
+  app.themeSync = store.get("theme_sync") !== false;
+  if (!app.themeSync) {
+    app.presence = appearance(store.get("local_presence"));
+    $("shell").dataset.theme = app.presence.theme;
+    $("dust").style.visibility = "hidden";
+    Promise.resolve(window.RookTheme?.apply?.(app.presence, { transition: "none" }))
+      .finally(() => { $("dust").style.visibility = ""; });
+  }
   app.outbox = store.get("rook.outbox") ?? [];
   app.collapsed = store.get("rook.collapsed") === true;
   addEventListener("pointerdown", () => { document.documentElement.dataset.input = "touch"; }, true);
