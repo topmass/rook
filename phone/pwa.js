@@ -584,7 +584,7 @@
     const pairView = document.querySelector("#pair, [data-view='pair'], .pair");
     if (!pairView || pairView.hidden) return;
     const tip = document.createElement("div");
-    tip.className = "rook-pwa-banner dock-banner";
+    tip.className = "rook-pwa-banner";
     const msg = document.createElement("span");
     msg.textContent = "iPhone/iPad tip: tap Share → Add to Home Screen first, then open Rook from your Home Screen so you only pair once.";
     const close = document.createElement("button");
