@@ -976,8 +976,7 @@ function pumpSpeech() {
   const el = voice.els[voice.cur];
   if (!voice.playing && piece) {
     voice.playing = true;
-    loadPiece(el, piece).then(() => voice.queue === q && native.audio.releaseSpeaking?.())
-      .then(() => voice.queue === q && el.play()).then(() => {
+    loadPiece(el, piece).then(() => voice.queue === q && el.play()).then(() => {
       if (voice.queue !== q) return;
       voice.played.push(piece.id);
       speaking(true);

@@ -38,10 +38,17 @@ public final class RookAudio extends Plugin {
         }
     };
 
+    private final AudioManager.OnModeChangedListener calls = Build.VERSION.SDK_INT >= 31 ? change -> {
+        if ("speaking".equals(mode) && (change == AudioManager.MODE_RINGTONE || change == AudioManager.MODE_IN_CALL)) {
+            interrupted("call");
+        }
+    } : null;
+
     @Override
     public void load() {
         audio = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
         audio.registerAudioDeviceCallback(devices, main);
+        if (Build.VERSION.SDK_INT >= 31) audio.addOnModeChangedListener(getContext().getMainExecutor(), calls);
     }
 
     @PluginMethod
@@ -49,9 +56,18 @@ public final class RookAudio extends Plugin {
         begin(call, "recording", AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE);
     }
 
+    // WebView's own AudioFocusDelegate takes focus each time a clip starts, and a second request here always loses
+    // to it. So Rook only notes that it speaks, and hears a call from the audio mode or a headset from the route.
     @PluginMethod
     public void beginSpeaking(PluginCall call) {
-        begin(call, "speaking", AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+        main.post(() -> {
+            main.removeCallbacks(settle);
+            if (!"speaking".equals(mode)) {
+                release();
+                mode = "speaking";
+            }
+            call.resolve(new JSObject().put("granted", true));
+        });
     }
 
     private void begin(PluginCall call, String next, int gain) {
@@ -132,6 +148,7 @@ public final class RookAudio extends Plugin {
     @Override
     protected void handleOnDestroy() {
         audio.unregisterAudioDeviceCallback(devices);
+        if (Build.VERSION.SDK_INT >= 31) audio.removeOnModeChangedListener(calls);
         main.post(this::release);
     }
 }

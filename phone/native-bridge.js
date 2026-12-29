@@ -15,10 +15,6 @@
     EventSource: window.EventSource,
     mediaUrl: (path) => String(path),
     async loadSpeech(el, path, current = () => true) {
-      // WebView takes focus when a new reply starts. Release the last reply's focus before it can interrupt this one.
-      if (platform === "android" && audio && path.startsWith("/speech/turn/")) {
-        await audio.endSpeaking({ immediate: true });
-      }
       const res = await bridge.rawFetch(bridge.mediaUrl(path));
       if (!res.ok) throw new Error("speech");
       const blob = await res.blob();
@@ -422,8 +418,6 @@
       endRecording: () => quiet(audio, "endRecording"),
       beginSpeaking: async () => Boolean((await audio.beginSpeaking()).granted),
       endSpeaking: () => quiet(audio, "endSpeaking"),
-      // WebView takes focus each time a clip starts. Release Rook's focus first, or the next clip reads as a call.
-      releaseSpeaking: () => platform === "android" && invoke(audio, "endSpeaking", { immediate: true }).catch(noop),
       onInterrupted: (callback) => listen(audio, "interrupted", callback),
     };
   }
