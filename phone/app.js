@@ -1547,7 +1547,7 @@ function renderCollapse() {
   if (shell.classList.contains("collapsed") !== on) {
     if (on) document.activeElement?.blur();  // The keyboard closes; the words typed so far stay in the field.
     shell.classList.toggle("collapsed", on);
-    for (const el of [$("collapse"), $("talk"), document.querySelector(".dock")]) el.inert = on;
+    for (const el of [$("collapse"), $("talk")]) el.inert = on;
     $("expand").inert = !on;
     for (const el of [$("collapse"), $("expand")]) el.setAttribute("aria-expanded", String(!on));
     if (on && typeOpen()) closeType();
@@ -1699,70 +1699,87 @@ function spokenFrame() {
 }
 
 function setupCollapse() {
-  const handle = $("collapse");
-  let from = null;
-  let dragged = false;
-  handle.addEventListener("pointerdown", (e) => {
-    from = e.clientY;
-    dragged = false;
-    handle.setPointerCapture(e.pointerId);
-  });
-  handle.addEventListener("pointermove", (e) => {  // A pull down on the handle tucks the text away too.
-    if (from === null || e.clientY - from < 28) return;
-    from = null;
-    dragged = true;
+  $("collapse").addEventListener("click", () => {
+    ui.peeking = false;
     setCollapsed(true);
   });
-  for (const kind of ["pointerup", "pointercancel"]) handle.addEventListener(kind, () => { from = null; });
-  handle.addEventListener("click", () => {
-    if (dragged) dragged = false;
-    else setCollapsed(true);
-  });
   $("expand").addEventListener("click", () => {
-    dragged = false;
+    ui.peeking = ui.view.listen.target === 1;
     setCollapsed(false);
   });
   setupPull();
 }
 
-// Rook only: a pull down on Rook tucks everything else away, and a push up anywhere brings it back. Rook follows the
-// finger a little as a hint, and the text fades with the pull. The view changes at PULL_PX. A pull that moves Rook
-// is not a tap, so it never starts a recording. The presence takes no browser gesture (touch-action: none), so the
-// page's own scroll and pull-to-refresh stay as they were everywhere else.
-const PULL_PX = 56;
+// Pull down to leave Rook alone. Swipe up or down to read, even while talking.
+// The camera follows the finger and keeps its speed on release.
 const PULL_SLOP = 10;
 
 function setupPull() {
   const shell = $("shell");
-  let pull = null;  // {id, x, y}
+  let pull = null;
   let swallow = false;  // The click that ends a pull is not a tap.
-  const end = () => {
-    pull = null;
-    shell.classList.remove("pulling");
-    shell.style.removeProperty("--pull");
-  };
   shell.addEventListener("pointerdown", (e) => {
-    swallow = false;
     if (pull || !e.isPrimary || e.button > 0) return;
-    if (!shell.classList.contains("collapsed") && !e.target.closest("#presence")) return;
-    pull = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    const collapsed = shell.classList.contains("collapsed"), listening = ui.view.listen.target === 1;
+    // Send acts on pointerup. The arrow can move under the finger before the click arrives.
+    swallow = collapsed && Boolean(e.target.closest("#ask-mic"));
+    if (shell.dataset.view === "center") return;
+    if (e.target.closest(".dock, .sheet, .composer, .scrim, .toast, input, textarea, .card, [data-pan], [data-swipe]")) return;
+    const reveal = collapsed || (listening && !ui.peeking);
+    if (!reveal && !e.target.closest("#presence, #collapse") && (!e.target.closest("#talk") || $("talk").scrollTop > 0)) return;
+    const alone = reveal ? 0 : 1, peek = reveal && listening ? 1 : 0;
+    const driven = [[ui.view.alone, Number(collapsed), alone], [ui.view.peek, Number(ui.peeking), peek]]
+      .filter(([, from, to]) => from !== to);
+    pull = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, last: 0, v: 0,
+      reveal, alone, peek, driven, travel: clamp(ui.H * 0.32, 200, 320) };
   });
   shell.addEventListener("pointermove", (e) => {
     if (!pull || e.pointerId !== pull.id) return;
-    const dx = e.clientX - pull.x;
-    const dy = e.clientY - pull.y;
-    const tucked = shell.classList.contains("collapsed");
-    const way = tucked ? -dy : dy;  // The way that changes the view: down to tuck, up to bring the text back.
-    if (Math.abs(dx) > PULL_SLOP && Math.abs(dx) > Math.abs(dy)) return end();  // Sideways is not a pull.
-    if (way < PULL_SLOP && !shell.classList.contains("pulling")) return;
-    swallow = true;
-    shell.classList.add("pulling");
-    shell.style.setProperty("--pull", String(Math.max(0, Math.min(1, way / PULL_PX))));
-    if (way >= PULL_PX) {
-      end();
-      setCollapsed(!tucked);
+    const dx = Math.abs(e.clientX - pull.x), dy = e.clientY - pull.y;
+    const way = pull.reveal ? Math.abs(dy) : dy;
+    if (!pull.on) {
+      if (way < 0 || (dx > PULL_SLOP && dx > way)) { pull = null; return; }
+      if (way < PULL_SLOP) return;
+      pull.on = swallow = true;
+      if (pull.reveal) shell.classList.add("revealing");
+      try { shell.setPointerCapture(e.pointerId); } catch { /* Already gone. */ }
+    }
+    pull.v = mix(pull.v, (way - pull.last) / Math.max(1, e.timeStamp - pull.t), 0.6);
+    pull.last = way;
+    pull.t = e.timeStamp;
+    const { travel } = pull;
+    pull.g = way > travel ? 1 + rubber(way - travel, 80) / travel : Math.max(0, way / travel);
+    for (const [spring, from, to] of pull.driven) {
+      spring.jump(mix(from, to, pull.g));
+      spring.held = true;
     }
   });
+  // The browser cancels the pointer when it starts scrolling. Leave the words free to scroll up.
+  let start = null;
+  shell.addEventListener("touchstart", (e) => { start = e.touches[0]; }, { passive: true });
+  shell.addEventListener("touchmove", (e) => {
+    if (!pull || !start || !e.cancelable) return;
+    const dx = e.touches[0].clientX - start.clientX, dy = e.touches[0].clientY - start.clientY;
+    if (pull.on || (Math.abs(dy) > Math.abs(dx) && (pull.reveal || dy > 0))) e.preventDefault();
+  }, { passive: false });
+  const end = (e) => {
+    if (!pull || e.pointerId !== pull.id) return;
+    const p = pull;
+    pull = null;
+    if (!p.on) return;
+    shell.classList.remove("revealing");
+    // A short nudge on Rook should settle back even if the finger moved quickly.
+    const vg = p.last > 3 * PULL_SLOP ? p.v * 1000 / p.travel : 0;
+    for (const [spring, from, to] of p.driven) {
+      spring.held = false;
+      spring.velocity = vg * (to - from);
+    }
+    if (p.g + project(vg) > 0.5) {
+      ui.peeking = Boolean(p.peek);
+      if (app.collapsed !== Boolean(p.alone)) setCollapsed(Boolean(p.alone));
+    }
+    syncViews();
+  };
   for (const kind of ["pointerup", "pointercancel"]) shell.addEventListener(kind, end);
   shell.addEventListener("click", (e) => {
     if (!swallow) return;
@@ -2314,8 +2331,9 @@ const ui = {
   view: {
     command: new Spring(0, "camera"), listen: new Spring(0, "camera"), themes: new Spring(0, "camera"),
     alone: new Spring(0, "camera"), type: new Spring(0, "sheet"),
-    press: new Spring(0, "press"),
+    press: new Spring(0, "press"), peek: new Spring(0, "camera"),
   },
+  peeking: false,
   poses: {}, W: 390, H: 844, SAFE: 0, level: 0, ringLevel: 0, top: 0, last: 0, key: "", pressAt: 0, zoom: 1,
   airAt: 0, landed: false, preview: null, previewVoice: null, sheets: {}, guard: false, ignorePop: false,
 };
@@ -2390,19 +2408,20 @@ let parts = null;  // The page's own elements that frame() moves. They are never
 function frame(dt) {
   const v = ui.view;
   for (const s of Object.values(v)) s.step(dt);
-  parts ??= Object.assign(Object.fromEntries(["shell", "talk", "command", "presence", "presence-label", "live", "back", "link", "ask-mic", "ask-form", "aloft", "presence-note"].map((id) => [id, $(id)])),
+  parts ??= Object.assign(Object.fromEntries(["shell", "talk", "command", "presence", "presence-label", "back", "link", "ask-mic", "ask-form", "aloft", "presence-note"].map((id) => [id, $(id)])),
     Object.fromEntries(["ember", "veil-top", "stage-face", "command-face", "listen-face", "dock"].map((name) => [name, document.querySelector("." + name)])));
   const { shell, talk, command } = parts;
   const stageFace = parts["stage-face"], commandFace = parts["command-face"];
   parts.stageSlots ??= [...stageFace.querySelectorAll(".slot")];
   parts.commandSlots ??= [...commandFace.querySelectorAll(".slot")];
   const c = clamp(v.command.value), l = v.listen.value, t = v.themes.value, k = clamp(v.type.value), a = v.alone.value;
+  const lc = l * (1 - clamp(v.peek.value));  // The camera can leave the listening view while Talk stays open.
   const p = ui.poses;
   const read = clamp(ui.top / Math.max(1, readingScroll()));
-  let pose = blend(p.home, p.read, read * (1 - l) * (1 - a));
+  let pose = blend(p.home, p.read, read * (1 - lc) * (1 - a));
   pose = blend(pose, p.alone, a);
   // Rook clears the way first. Command Center words show only where Rook has already passed.
-  pose = blend(blend(blend(pose, p.listen, l), p.themes, t), p.command, smooth(0, 0.68, c));
+  pose = blend(blend(blend(pose, p.listen, lc), p.themes, t), p.command, smooth(0, 0.68, c));
   pose = { ...pose, cx: ui.W / 2 };
   ui.pose = pose;
 
@@ -2410,7 +2429,7 @@ function frame(dt) {
   ui.ringLevel = mix(ui.ringLevel, voice.phase === "recording" ? ui.level : 0, 1 - Math.exp(-dt * 16));
   parts.talkArt ??= parts["ask-mic"].querySelector(".art");
   if (l > 0.01) RookGlyphs.wave(parts.talkArt, ui.ringLevel, RookMotion.reduced() ? 0 : performance.now() / 1000);
-  const key = [pose.s, pose.cy, pose.rx, pose.ry, c, l, t, k, a, read, v.press.value, ui.ringLevel, ui.W, ui.H]
+  const key = [pose.s, pose.cy, pose.rx, pose.ry, c, l, t, k, a, v.peek.value, read, v.press.value, ui.ringLevel, ui.W, ui.H]
     .map((n) => n === 0 || n === 1 ? n : n.toFixed(3)).join(" ");
   if (key === ui.key) return false;
   ui.key = key;
@@ -2422,8 +2441,8 @@ function frame(dt) {
   move(parts["presence-label"], 0, pose.cy + 70 * pose.s * ZOOM.devs, (1 - c) * (1 - t));
 
   const veil = Math.max(mix(0, p.readEnd + 4, read * (1 - a)), mix(0, p.commandEnd + 8, c));
-  put(parts["veil-top"], "transform", `translate3d(0,${(mix(veil, 0, l * (1 - c)) - 300).toFixed(2)}px,0)`);
-  move(talk, -0.3 * ui.W * c, 26 * Math.max(l, a), (1 - smooth(0, 0.7, c)) * (1 - smooth(0, 0.6, l)) * (1 - 0.75 * t) * (1 - smooth(0, 0.6, a)));
+  put(parts["veil-top"], "transform", `translate3d(0,${(mix(veil, 0, lc * (1 - c)) - 300).toFixed(2)}px,0)`);
+  move(talk, -0.3 * ui.W * c, 26 * Math.max(lc, a), (1 - smooth(0, 0.7, c)) * (1 - smooth(0, 0.6, lc)) * (1 - 0.75 * t) * (1 - smooth(0, 0.6, a)));
   put(command, "visibility", c > 0.001 ? "visible" : "hidden");
   const away = c > 0.5 || shell.classList.contains("collapsed"), view = c > 0.5 ? "center" : "chat";
   if (command.inert !== c < 0.5) command.inert = c < 0.5;
@@ -2449,17 +2468,16 @@ function frame(dt) {
     const here = smooth(0.34 + 0.06 * i, 0.76 + 0.06 * i, c);
     move(slot, 0, 16 * (1 - here), here);
   });
-  move(parts["listen-face"], 0, 0, smooth(0.5, 1, l) * (1 - smooth(0, 0.4, a)), true);
-  move(parts.live, 0, 18 * (1 - l), smooth(0.4, 1, l));
+  move(parts["listen-face"], 0, 0, smooth(0.5, 1, l), true);
   move(parts.back, -10 * (1 - c), 0, smooth(0.5, 1, c), true);
   put(parts.link, "opacity", (1 - smooth(0, 0.4, c)).toFixed(3));
   put(parts["presence-note"], "opacity", (1 - smooth(0, 0.4, c)).toFixed(3));
-  move(parts.aloft, 0, -8 * smooth(0, 0.5, c), (1 - smooth(0, 0.3, c)) * (1 - smooth(0, 0.5, l)), true);
+  move(parts.aloft, 0, -8 * smooth(0, 0.5, c), (1 - smooth(0, 0.3, c)) * (1 - smooth(0, 0.5, lc)), true);
   const talkKey = parts["ask-mic"];
   put(talkKey, "transform", `scale(${(1 - 0.05 * v.press.value).toFixed(4)})`);
   put(talkKey, "--wide", l.toFixed(3));
   move(parts["ask-form"], 0, 10 * (1 - k), k, true);
-  put(parts.dock, "opacity", (1 - smooth(0, 0.6, k)).toFixed(3));
+  put(parts.dock, "opacity", ((1 - smooth(0, 0.6, k)) * (1 - smooth(0, 0.6, a * (1 - l)))).toFixed(3));
   put(parts.dock, "pointer-events", k > 0.5 ? "none" : "");
   return true;
 }
@@ -2546,6 +2564,7 @@ function firstTurn() {
 }
 
 function clearDock() {
+  if (ui.view.alone.held || ui.view.peek.held) return;
   const actions = firstTurn()?.querySelector(".answer-actions");
   if (!actions || !ui.poses.home || $("shell").hidden) return;
   const banner = document.querySelector(".reconnect:not(.hidden)");
@@ -2588,14 +2607,19 @@ function go(where) {
 
 function syncViews() {
   const listening = voice.phase === "recording" || voice.phase === "asking";
+  const shell = $("shell"), collapsed = shell.classList.contains("collapsed");
+  shell.classList.toggle("recording", listening);
+  document.querySelector(".dock").inert = collapsed && !listening;
   if (listening && ui.view.listen.target !== 1) {
     haptic("state");
     ui.view.command.to(0);
     $("live").textContent = "Go ahead";
   }
   ui.view.listen.to(listening ? 1 : 0);
+  if (!listening) ui.peeking = false;
+  ui.view.peek.to(ui.peeking ? 1 : 0);
   if (voice.playing || listening) wake();
-  ui.view.alone.to($("shell").classList.contains("collapsed") ? 1 : 0);
+  ui.view.alone.to(collapsed ? 1 : 0);
   const talk = $("ask-mic");
   const stop = listening || voice.playing;
   RookGlyphs.face(talk.querySelector(".art"), listening ? "wave" : stop ? "stop" : "mic");

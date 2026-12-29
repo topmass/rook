@@ -315,7 +315,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 [data-link="down"] .presence-note { color: var(--asking); }
 
-/* Rook only: the newest words under Rook. While listening: the live caption above the dock. */
+/* Rook only: the newest words under Rook. The listening prompt is for screen readers. */
 .caption, .live-caption {
   position: absolute;
   inset-inline: 32px;
@@ -328,7 +328,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .caption { inset-block-end: calc(var(--dock-top) + 72px); font-size: 20px; line-height: 30px; color: var(--ink); }
 .cap-word { display: inline-block; }
-.live-caption { min-block-size: 96px; display: flex; flex-direction: column; justify-content: end; opacity: 0; }
+.live-caption { clip-path: inset(50%); }
 
 /* The conversation. Newest first, right under Rook. */
 .turn { padding-inline: var(--gutter); }
@@ -864,8 +864,10 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 
 .collapsed { touch-action: none; }
-.collapsed :is(.talk, .dock, .topbar #gear, .veil-bottom) { visibility: hidden; opacity: 0; pointer-events: none; }
+.collapsed :is(.talk, .topbar #gear, .veil-bottom), .collapsed:not(.recording) .dock { visibility: hidden; opacity: 0; pointer-events: none; }
+.collapsed.revealing :is(#talk, .dock) { visibility: visible; transition: none; }
 .collapsed .expand { visibility: visible; opacity: 1; }
+.collapsed.recording .expand { inset-block-end: var(--dock-top); }
 .collapsed .composer { visibility: hidden; }
 
 /* Typing: the composer opens over the dock. The field grows to 8 lines. */
@@ -1415,7 +1417,7 @@ body > .rook-pwa-alerts-btn { display: none; }
   .topbar .icon-button::before { transition: scale 260ms var(--ease-out); }
   .topbar .icon-button:active::before { scale: .92; transition-duration: 90ms; }
   [data-toggle] i::before { transition: translate 320ms var(--ease-out); }
-  .collapsed :is(.talk, .dock, .veil-bottom), .expand { transition: opacity 300ms linear, visibility 0s linear 300ms; }
+  .collapsed :is(.talk, .veil-bottom), .collapsed:not(.recording) .dock, .expand { transition: opacity 300ms linear, visibility 0s linear 300ms; }
   .collapsed .expand { transition: opacity 300ms linear 200ms, visibility 0s; }
   .step-now { animation: step-in 480ms var(--ease-out); }
   .step-now .icon, .ticker-line .icon, .pending-grains, .draft-grain { animation: glimmer 1.6s linear 480ms infinite alternate; }
