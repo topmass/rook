@@ -1146,6 +1146,13 @@ time, .num { font-variant-numeric: tabular-nums; }
 .prose code { font: 550 .92em/1 var(--mono); color: var(--gold-pale); overflow-wrap: anywhere; }
 .prose pre { padding: 12px 14px; border-radius: 14px; background: var(--slab); box-shadow: inset 0 0 0 1px var(--hairline); overflow-x: auto; font: 450 13.5px/20px var(--mono); }
 .prose pre code { font: inherit; color: var(--ink); }
+:is(.answer, .prose) .table { overflow-x: auto; overscroll-behavior-x: contain; border-radius: 14px; box-shadow: inset 0 0 0 1px var(--hairline); }
+:is(.answer, .prose) table { inline-size: max-content; min-inline-size: 100%; border-collapse: collapse; font: 400 14px/20px var(--sans); white-space: normal; }
+:is(.answer, .prose) :is(th, td) { padding: 9px 12px; text-align: start; vertical-align: top; max-inline-size: 16rem; }
+:is(.answer, .prose) th { font-weight: 600; color: var(--ivory); background: var(--slab); }
+:is(.answer, .prose) tr + tr td { border-block-start: 1px solid var(--hairline); }
+:is(.answer, .prose) blockquote { margin: 0; padding-inline-start: 14px; border-inline-start: 2px solid oklch(82% .13 80 / .45); color: var(--quiet); }
+:is(.answer, .prose) hr { block-size: 1px; border: 0; background: var(--hairline); }
 .about { margin-block-start: 24px; font: 400 15px/22px var(--sans); }
 .about div { display: flex; justify-content: space-between; gap: 20px; padding-block: 12px; border-block-start: 1px solid var(--hairline); }
 .about dt { color: var(--quiet); flex: none; }

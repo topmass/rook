@@ -15,7 +15,7 @@
   let ctx, root, detail, summary, focused = null, scope = "open", query = "", presenceTimer;
   const now = () => Date.now() / 1000;
   const title = (item) => item.title || item.wish || item.summary || item.name || "";
-  const displayTitle = (item) => title(item).replace(/\.$/, "");
+  const displayTitle = (item) => title(item).replace(/^\s*#{1,6}\s+/, "").replace(/\.$/, "");
   const preview = (item) => item.preview || item.news || "";
   const words = (s) => String(s || "").replaceAll("_", " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
   const count = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];

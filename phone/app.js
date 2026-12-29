@@ -93,9 +93,10 @@ function make(tag, cls, text) {
 
 // Answers are text with a little markdown: paragraphs, lists, fenced code, headings, and inline code, links, bold and
 // italics. Code and links are set aside first, so emphasis never reaches inside them. Every part is a DOM node made
-// from text, and only an http or https address becomes a link. With links off, a link keeps only its words.
+// from text, and only an http or https address becomes a link. With links off, a link keeps only its words, and so
+// do a picture and a link to a file or path. Tables, quotes and rules are drawn as blocks.
 const INLINE = new RegExp([
-  /(`[^`\n]+`)/, /\[([^\]\n]+)\]\((https?:\/\/[^\s()]+)\)/, /(https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]])/,
+  /(`[^`\n]+`)/, /(!?)\[([^\]\n]+)\]\(([^\s()]+)\)/, /(https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]])/,
   /\*\*(\S(?:.*?\S)?)\*\*/,
   // Underscores and single stars need no letter before them, so snake_case stays as it is. The letter before is kept.
   /(^|[^\w*])(?:__(\S(?:.*?\S)?)__(?!\w)|\*([^\s*](?:.*?[^\s*])?)\*(?![\w*])|_([^\s_](?:.*?[^\s_])?)_(?!\w))/,
@@ -106,15 +107,17 @@ function spans(text, links = true) {
   const out = [];
   let at = 0;
   for (const m of text.matchAll(INLINE)) {
-    const [whole, code, label, href, bare, bold, before, ...emphasis] = m;
+    const [whole, code, image, label, target, bare, bold, before, ...emphasis] = m;
     if (m.index > at) out.push(text.slice(at, m.index));
     at = m.index + whole.length;
     if (code) out.push(make("code", null, code.slice(1, -1)));
-    else if (href || bare) {
-      const words = label ? spans(label, false) : [bare.replace(/^https?:\/\/(?:www\.)?/, "")];
-      if (!links) { out.push(...words); continue; }
+    else if (label !== undefined || bare) {
+      // A picture, or a link to a file or path, keeps only its words.
+      const href = bare || (!image && /^https?:\/\//.test(target) ? target : "");
+      const words = label !== undefined ? spans(label, false) : [bare.replace(/^https?:\/\/(?:www\.)?/, "")];
+      if (!links || !href) { out.push(...words); continue; }
       const a = make("a");
-      a.href = href || bare;
+      a.href = href;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       a.append(...words);
@@ -136,12 +139,57 @@ function inline(tag, text, cls) {
   return el;
 }
 
-function renderAnswer(text, root, markLead = true, breaks = false) {
-  const lines = String(text).replace(/\r\n?/g, "\n").split("\n");
+// A thread's report can reach the mailbox on one line, its line breaks folded into spaces. This puts a break back
+// before each heading, list item, quote and rule that sits inside a line, and lays a folded table out row by row.
+// Code spans are set aside first, so nothing inside one moves.
+function unfold(line) {
+  const kept = [];
+  const text = line.replace(/`[^`]*`/g, (code) => `\0${kept.push(code) - 1}\0`);
+  return mend(text).replace(/\0(\d+)\0/g, (_, k) => kept[Number(k)]);
+}
+
+function mend(line) {
+  // A report cut at a bold or heading "For Rook:" leaves a lone ** or a bare ### behind. Neither marks anything.
+  line = line.replace(/(^|\s)\*\*(?=\s|$)/g, "$1").replace(/(^|\s)#{1,6}\s*$/, "");
+  // A table: the |---|---| row gives its width, the header is the row just before it, and body rows follow.
+  const sep = /\|(?:\s*:?-{3,}:?\s*\|)+/.exec(line);
+  if (sep) {
+    const n = sep[0].split("|").length - 2;
+    let start = sep.index, found = 0;
+    while (found <= n && start > 0 && (start = line.lastIndexOf("|", start - 1)) >= 0) found++;
+    if (found === n + 1) {
+      const row = new RegExp(`^\\s*(\\|(?:[^|]*\\|){${n}})`);
+      const rows = [line.slice(start, sep.index).trim(), sep[0]];
+      let rest = line.slice(sep.index + sep[0].length), m;
+      while ((m = row.exec(rest))) {
+        rows.push(m[1]);
+        rest = rest.slice(m[0].length);
+      }
+      return [mend(line.slice(0, start)), ...rows, mend(rest.trim())].filter((s) => s.trim()).join("\n");
+    }
+  }
+  return line
+    .replace(/\s+(#{2,6}\s)/g, "\n$1")
+    .replace(/([.:!?)*"])\s+(-{3,}|\*{3,})(?:\s+|$)/g, "$1\n$2\n")
+    .replace(/([.:!?)*"])\s+([-*•]|\d{1,2}[.)])\s+(?=\S)/g, "$1\n$2 ")
+    .replace(/(\S)\s+-\s+(?=\*\*|\[|\0)/g, "$1\n- ")
+    .replace(/([.:!?)"])\s+>\s+/g, "$1\n> ");
+}
+
+function renderAnswer(text, root, markLead = true, prose = false) {
+  let lines = String(text).replace(/\r\n?/g, "\n").split("\n");
+  if (prose) {
+    let fenced = false;
+    lines = lines.flatMap((line) => {
+      if (line.trimStart().startsWith("```")) fenced = !fenced;
+      return fenced || line.trimStart().startsWith("```") ? [line] : unfold(line).split("\n");
+    });
+  }
   const item = /^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/;
+  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
   let para = [];
   const endPara = () => {
-    if (para.length) root.append(inline("p", para.join(breaks ? "\n" : " ")));
+    if (para.length) root.append(inline("p", para.join(prose ? "\n" : " ")));
     para = [];
   };
   for (let i = 0; i < lines.length;) {
@@ -161,7 +209,32 @@ function renderAnswer(text, root, markLead = true, breaks = false) {
       root.append(list);
     } else if (/^#{1,6}\s/.test(line)) {
       endPara();
-      root.append(inline("h3", line.replace(/^#+\s+/, "")));
+      // A heading that runs on is a heading whose paragraph was folded into it: it reads as a paragraph.
+      const words = line.replace(/^#+\s+/, "");
+      root.append(inline(words.length > 80 ? "p" : "h3", words));
+      i++;
+    } else if (/^\s*\|/.test(line) && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1] ?? "")) {
+      endPara();
+      const table = make("table"), head = make("tr");
+      head.append(...cells(line).map((c) => inline("th", c)));
+      table.append(head);
+      for (i += 2; i < lines.length && /^\s*\|/.test(lines[i]); i++) {
+        const tr = make("tr");
+        tr.append(...cells(lines[i]).map((c) => inline("td", c)));
+        table.append(tr);
+      }
+      const wrap = make("div", "table");
+      wrap.dataset.pan = "";  // A wide table scrolls sideways under the finger, not the view.
+      wrap.append(table);
+      root.append(wrap);
+    } else if (/^\s*>/.test(line)) {
+      endPara();
+      const quote = make("blockquote");
+      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) quote.append(inline("p", lines[i].replace(/^\s*>\s?/, "")));
+      root.append(quote);
+    } else if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      endPara();
+      root.append(make("hr"));
       i++;
     } else {
       if (line.trim()) para.push(line.trim());
