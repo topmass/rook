@@ -8,6 +8,7 @@
 
   const PLAYED_TURNS_KEY = "rook.playedTurnIDs";
   const BACKGROUND_UPDATES_KEY = "rook.backgroundUpdates";
+  const NATIVE_BACKGROUND_KEY = "rook.nativeBackground";  // The owner's own choice in the Android app.
   const MAX_PLAYED_TURNS = 200;
   const HUMAN_SOURCES = new Set(["", "spoken", "typed"]);
 
@@ -131,8 +132,13 @@
     function markSpeechStreamTurn(turnId) {
       const id = String(turnId || "").trim();
       if (!id) return;
-      speechStreamTurns.add(id);
-      markTurnPlayed(id);
+      speechStreamTurns.add(id);  // Played only once a piece really sounds: a hidden app gets chunks but plays nothing.
+    }
+
+    function resetTurnAudio(turnId) {
+      const id = String(turnId || "").trim();
+      speechStreamTurns.delete(id);
+      inFlightSpeechTurns.delete(id);
     }
 
     function canStartTurnAudio(turnId) {
@@ -157,8 +163,8 @@
 
     function canPlayNotificationTap(turnId, { hidden = false, isPlaying = false } = {}) {
       const id = String(turnId || "").trim();
-      if (!id || hidden || isPlaying) return false;
-      return !playedTurnIDs.has(id) && !speechStreamTurns.has(id) && !inFlightSpeechTurns.has(id);
+      if (!id || hidden) return false;
+      return !playedTurnIDs.has(id);  // Tapped and not heard yet: it plays, even over a stalled stream or other speech.
     }
 
     function hasNotifiedTurn(turnId) {
@@ -187,6 +193,7 @@
       beginTurnAudio,
       finishTurnAudio,
       canPlayNotificationTap,
+      resetTurnAudio,
       hasNotifiedTurn,
       markTurnNotified,
       shouldAutoDeliverRequest,
@@ -417,8 +424,11 @@
   async function initWalkawayToggle() {
     if (native) {
       let enabled = await native.background.get().catch(() => false);
-      // The app stays linked, notifies and talks in the background unless the owner turned that off here.
-      if (!enabled && !controller.hasExplicitPreference()) enabled = await native.background.set(true).catch(() => false);
+      // The app stays linked, notifies and talks in the background unless the owner turned that off here. A choice an
+      // older build saved does not count: it was made before the app could talk in the background.
+      let off = false;
+      try { off = localStorage.getItem(NATIVE_BACKGROUND_KEY) === "0"; } catch {}
+      if (!enabled && !off) enabled = await native.background.set(true).catch(() => false);
       controller.setEnabled(enabled, { explicit: false });
       // The native app serves its own files: a worker left from an older build is taken away.
       try {
@@ -457,6 +467,7 @@
         btn.disabled = true;
         try {
           controller.setEnabled(await native.background.set(next));
+          try { localStorage.setItem(NATIVE_BACKGROUND_KEY, controller.isEnabled() ? "1" : "0"); } catch {}
         } catch {
           controller.setEnabled(await native.background.get().catch(() => false), { explicit: false });
         } finally {
@@ -564,6 +575,9 @@
     }
 
     if (typeof appHooks.playTurn === "function") {
+      document.getElementById("rook-audio-unlock")?.remove();
+      appHooks.stopSpeech?.();
+      controller.resetTurnAudio(turn);
       await appHooks.playTurn(turn);
       return;
     }

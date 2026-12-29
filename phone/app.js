@@ -979,6 +979,8 @@ function pumpSpeech() {
     loadPiece(el, piece).then(() => voice.queue === q && el.play()).then(() => {
       if (voice.queue !== q) return;
       voice.played.push(piece.id);
+      // Heard only on screen: a hidden app can resolve play() and still make no sound, so its notification plays it.
+      if (document.visibilityState === "visible") window.RookWalkaway?.markTurnPlayed?.(q.turn);
       speaking(true);
       if (typeof RookPresence !== "undefined") speechLevels(el);
     }).catch((err) => {
@@ -1064,6 +1066,7 @@ function showAudioUnlockPrompt(el, piece, turn) {
     voice.playing = true;
     el.play().then(() => {
       voice.played.push(piece.id);
+      window.RookWalkaway?.markTurnPlayed?.(turn);
       speaking(true);
       if (typeof RookPresence !== "undefined") speechLevels(el);
     }).catch(() => speechFailed(turn));
@@ -1194,7 +1197,7 @@ async function playTurnAudio(turnId) {
     }
     return played;
   } finally {
-    walkaway.finishTurnAudio(turnId, { played });
+    walkaway.finishTurnAudio(turnId, { played: played && document.visibilityState === "visible" });
   }
 }
 
@@ -3070,6 +3073,7 @@ async function start() {
   window.RookWalkaway?.registerAppHooks({
     unlockAudio,
     playTurn: playTurnAudio,
+    stopSpeech: () => stopSpeech(false),
     isPlaying: () => voice.playing,
     refreshSnapshot: async () => {
       try {

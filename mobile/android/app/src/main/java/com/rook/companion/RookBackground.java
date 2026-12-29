@@ -194,9 +194,15 @@ public final class RookBackground extends Service {
         Notification note = new NotificationCompat.Builder(context, UPDATES).setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("Rook").setContentText(text).setStyle(new NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setSilent(RookAudio.speaking).setGroup(UPDATES)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build();
+        // Rook's own summary for the stack: the system's automatic one opens the app with no update, so nothing plays.
+        Notification summary = new NotificationCompat.Builder(context, UPDATES).setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Rook").setContentText(text).setContentIntent(open).setAutoCancel(true)
+            .setGroup(UPDATES).setGroupSummary(true).setSilent(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build();
         try {
             NotificationManagerCompat.from(context).notify(turn.isEmpty() ? "notice" : turn, UPDATE, note);
+            NotificationManagerCompat.from(context).notify("summary", UPDATE, summary);
         } catch (SecurityException ignored) { /* The owner took the notification permission away. */ }
     }
 

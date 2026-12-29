@@ -23,6 +23,7 @@ public final class RookAudio extends Plugin {
     private AudioFocusRequest focus;
     private AudioManager.OnAudioFocusChangeListener listener;
     private String mode;
+    static volatile boolean speaking;  // Read by RookBackground: an update's chime would duck Rook's own speech.
     private final AudioDeviceCallback devices = new AudioDeviceCallback() {
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
             for (AudioDeviceInfo device : removed) {
@@ -65,6 +66,7 @@ public final class RookAudio extends Plugin {
             if (!"speaking".equals(mode)) {
                 release();
                 mode = "speaking";
+                speaking = true;
             }
             call.resolve(new JSObject().put("granted", true));
         });
@@ -139,6 +141,7 @@ public final class RookAudio extends Plugin {
     private void release() {
         main.removeCallbacks(settle);
         mode = null;
+        speaking = false;
         if (Build.VERSION.SDK_INT >= 26 && focus != null) audio.abandonAudioFocusRequest(focus);
         else if (listener != null) audio.abandonAudioFocus(listener);
         listener = null;
