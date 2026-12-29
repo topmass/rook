@@ -8748,12 +8748,26 @@ class Companion:
         """Private runtime folder for uploaded phone recordings."""
         return AUDIO_DIR
 
+    def _phone_can_deliver_away(self):
+        """Whether a paired mobile client can receive proactive turns (open SSE, Web Push, or recent phone session)."""
+        if not self.phone:
+            return False
+        fn = getattr(self.phone, "can_deliver_away", None)
+        if callable(fn):
+            return bool(fn())
+        fn = getattr(self.phone, "has_connected_client", None)
+        return bool(callable(fn) and fn())
+
     def _away_routed_proactive(self):
-        """True when a proactive/unprompted turn should stay quiet on Mac speakers and play on a connected phone."""
+        """True when a proactive/unprompted turn should stay quiet on desktop speakers and deliver to a paired phone."""
         return bool(
             self.phone
             and self.turn_source not in ("spoken", "typed", "test")
-            and (self.latest_turn in self.reach_turns or self.phone.is_away_routed())
+            and (
+                self.latest_turn in self.reach_turns
+                or self.phone.is_away_routed()
+                or (self._phone_can_deliver_away() and not self.matt_here(None))
+            )
         )
 
     def can_speak_stream(self):
@@ -11436,7 +11450,12 @@ class Companion:
 
     def _speak_timer_line(self, line, alarm=True):
         """Speak one timer announcement line, or show it as a caption when the voice is off. Return spoken bool."""
-        away_routed = bool(self.phone and self.phone.is_away_routed())
+        away_routed = bool(
+            self.phone and (
+                self.phone.is_away_routed()
+                or (self._phone_can_deliver_away() and not self.matt_here(None))
+            )
+        )
         spoken = bool(self.voice) and self.voice.returncode is None and not away_routed
         if spoken:
             # Its own id, not voice_id, so the line queues behind any speech and leaves the turn's state alone.
@@ -17295,11 +17314,11 @@ class Companion:
     def reach(self, locked):
         """Where Rook can reach the owner now for an unprompted turn: "desk", "phone", or None, so the turn waits.
         The one presence-routing seam. The desk comes first while the owner is there (matt_here). Else a paired phone
-        with an open link reaches them, so a locked or idle desk stays quiet and the update goes to the phone. Later
-        sources, such as room sensors and speakers, belong here too."""
+        reachable via open SSE, Web Push, or an active phone session takes it so a locked or idle desk stays quiet.
+        Later sources, such as room sensors and speakers, belong here too."""
         if self.matt_here(locked):
             return "desk"
-        if self.phone and self.phone.has_connected_client():
+        if self._phone_can_deliver_away():
             return "phone"
         return None
 
