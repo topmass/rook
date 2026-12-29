@@ -67,7 +67,7 @@ CENTER_METHODS = {"/center/flights": "GET", "/center/mailbox": "GET", "/center/m
 THEMES_DIR = HERE.parent / "themes"
 THEMES = ("devs", "koi-pond", "neo")
 AUDIO_TYPES = ("audio/webm", "audio/ogg", "audio/mp4")
-AUDIO_MAX = 4 * 1024 * 1024
+AUDIO_MAX = 25 * 1024 * 1024
 PROTOCOL = 4
 IMAGE_MAGIC = {"image/jpeg": lambda b: b[:3] == b"\xff\xd8\xff", "image/png": lambda b: b[:8] == b"\x89PNG\r\n\x1a\n",
                "image/webp": lambda b: b[:4] == b"RIFF" and b[8:12] == b"WEBP"}

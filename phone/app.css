@@ -327,6 +327,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   pointer-events: none;
 }
 .caption { inset-block-end: calc(var(--dock-top) + 72px); font-size: 20px; line-height: 30px; color: var(--ink); }
+.cap-word { display: inline-block; }
 .live-caption { min-block-size: 96px; display: flex; flex-direction: column; justify-content: end; opacity: 0; }
 
 /* The conversation. Newest first, right under Rook. */
@@ -416,7 +417,10 @@ time, .num { font-variant-numeric: tabular-nums; }
 .word { transition: color 260ms linear; }
 .playing .word:not(.said) { color: var(--quiet); }
 .narration { overflow-wrap: anywhere; }
-.narration[data-state] .word:not(.said), .word.unheard { color: var(--quiet); }
+.word.unheard { color: var(--quiet); }
+/* The sentence being said comes in with the voice: each word appears as the voice reaches it. */
+.narration[data-state] .word { transition: color 260ms linear, opacity 260ms ease-out; }
+.narration[data-state] .word:not(.said) { opacity: 0; }
 .word.said { color: var(--ivory); }
 .word.middle { color: var(--gold-pale); }
 .cut-mark {

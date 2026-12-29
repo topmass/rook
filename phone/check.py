@@ -2068,7 +2068,7 @@ def check_voice(phone, base, hook):
     phone.js("voice.maxSeconds = 1")
     phone.js("document.getElementById('presence').click()")
     phone.wait("voice.phase === 'uploading' || voice.phase === 'idle'", timeout=5, why="A long recording did not end.")
-    phone.wait("document.getElementById('presence-note').textContent.includes('five minutes')")
+    phone.wait("document.getElementById('presence-note').textContent.includes('longest recording')")
     phone.js("voice.maxSeconds = RECORD_MAX_SECONDS")
 
     # A refused microphone: one plain sentence, and typing still works.
@@ -2585,11 +2585,11 @@ def check_narration(phone, base, hook):
     assert phone.js(text_of(line)) == piece["text"]
     piece.update(state="paused", elapsed=1.5)
     live(hook, "narration", turn=turn, active_id="now", paused=True, pieces=[piece, waiting])
-    phone.wait(f"{text_of(line + ' .cut-mark')} === 'Paused' && {said}.length === 6")
+    phone.wait(f"{text_of(line + ' .cut-mark')} === 'Paused' && {said}.length === 7")
     phone.go(base)
     phone.wait(f"app.connected && {text_of(line + ' .cut-mark')} === 'Paused'")
     time.sleep(0.35)
-    assert phone.js(f"{said}.length") == 6
+    assert phone.js(f"{said}.length") == 7
     piece.update(state="cut", heard="The phone build", middle="is on its branch", unheard="and its check passes.")
     live(hook, "narration", turn=turn, active_id=None, paused=False, pieces=[piece, waiting])
     for reload in (False, True):

@@ -752,7 +752,8 @@ RENDER_TEXT_LIMIT = 2000  # Characters after spoken_lead's SPOKEN_SENTENCES cap.
 RENDER_SPEECH_SECONDS = 60  # Bound on one render_speech() wait.
 # Phone audio transcription through the live recogniser: bounds on size, decoded length, chunk, and total wait.
 TRANSCRIBE_MAX_BYTES = 25 * 1024 * 1024
-TRANSCRIBE_MAX_SECONDS = 300  # Five minutes.
+TRANSCRIBE_MAX_SECONDS = 3660  # One hour plus a minute of recording slack.
+TRANSCRIBE_DECODE_SECONDS = 120
 TRANSCRIBE_CHUNK_SECONDS = 15  # Long clips release the recogniser lock between chunks so the desk comes first.
 TRANSCRIBE_DEADLINE_SECONDS = 90
 # Antigravity's session files, screenshots included, from a Rook that was killed. Every start removes them, whichever
@@ -1696,7 +1697,7 @@ AUDIO_FORMATS = {
 
 
 def prepare_audio_chunks(path, max_bytes=TRANSCRIBE_MAX_BYTES, max_seconds=TRANSCRIBE_MAX_SECONDS,
-                         chunk_seconds=TRANSCRIBE_CHUNK_SECONDS, timeout=30.0, content_type=None):
+                         chunk_seconds=TRANSCRIBE_CHUNK_SECONDS, timeout=TRANSCRIBE_DECODE_SECONDS, content_type=None):
     """Decode and validate an audio file to 16 kHz mono WAV chunks in a private temp folder inside AUDIO_DIR,
     outside asr_lock. Raise ValueError on missing, oversize, unsupported, damaged, or over-length files."""
     source = Path(path)
@@ -14083,11 +14084,11 @@ class Companion:
         try:
             tmpdir, chunks = await asyncio.wait_for(
                 asyncio.to_thread(prepare_audio_chunks, path, TRANSCRIBE_MAX_BYTES, TRANSCRIBE_MAX_SECONDS,
-                                  TRANSCRIBE_CHUNK_SECONDS, 30.0, content_type),
-                30.0,
+                                  TRANSCRIBE_CHUNK_SECONDS, content_type=content_type),
+                TRANSCRIBE_DECODE_SECONDS + 15,  # Allow time to split the decoded WAV.
             )
             parts = []
-            budget = float(TRANSCRIBE_DEADLINE_SECONDS)
+            budget = TRANSCRIBE_DEADLINE_SECONDS * max(1.0, len(chunks) * TRANSCRIBE_CHUNK_SECONDS / 300)
             for chunk in chunks:
                 if budget <= 0:
                     print("rook: transcription timed out", file=sys.stderr)

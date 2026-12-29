@@ -59,8 +59,8 @@ MAX_REQUEST_LINE = 1024
 MAX_HEADER_BYTES = 8192
 MAX_HEADER_COUNT = 32
 MAX_BODY_BYTES = 16384
-MAX_AUDIO_BYTES = 4 * 1024 * 1024
-MAX_AUDIO_IN_FLIGHT = 8 * 1024 * 1024
+MAX_AUDIO_BYTES = 25 * 1024 * 1024
+MAX_AUDIO_IN_FLIGHT = 2 * MAX_AUDIO_BYTES
 MAX_SPEECH_BYTES = 2 * 1024 * 1024
 HEADER_TIMEOUT = 5.0
 BODY_TIMEOUT = 5.0
@@ -1916,7 +1916,8 @@ class Server:
         self._audio_devices.add(device.id)
         self._audio_in_flight += request.content_length
         try:
-            deadline = request.start + self.audio_read_timeout
+            # A long recording may come over a slow phone link: it gets extra time at 64 KiB/s.
+            deadline = request.start + self.audio_read_timeout + request.content_length / (64 * 1024)
             body = await self._read_body(reader, request.extra, request.content_length, deadline)
             try:
                 result = await _call_session(audio_fn, device.id, command_id, content_type, body, images)

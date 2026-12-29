@@ -453,6 +453,15 @@ function drawBody(x, draft, steps) {
     return [make("p", "turn-note turn-error",
                  x.old ? x.error : `Rook did not take this request. ${x.error ?? ""}`.trim())];
   }
+  // While this phone speaks the reply, the text follows the voice: the sentences said so far, and the one being said,
+  // word by word. The written answer settles in once the voice is done.
+  const mine = x.turn ? phoneSpeech(x.turn) : null;
+  if (mine) {
+    const answer = make("div", "answer");
+    answer.append(...mine.said.map((text) => narrationLine({ text, state: "played" })));
+    if (mine.now) answer.append(narrationLine({ text: mine.now.text, state: "speaking", clock: phoneClock }));
+    return [answer];
+  }
   const spoken = app.narration.get(x.turn)?.pieces.filter((p) =>
     ["played", "speaking", "paused", "cut"].includes(p.state)) ?? [];
   if (spoken.length && (!x.answer || IN_FLIGHT.has(x.state) || spoken.some((p) => ["speaking", "paused"].includes(p.state)))) {
@@ -653,12 +662,14 @@ function drawExchange(x) {
   }
   const steps = (x.turn && app.activity.get(x.turn)) || [];
   const done = !(x.phase || IN_FLIGHT.has(x.state)) || Boolean(x.answer);
-  const draft = x.turn && !x.answer ? app.drafts.get(x.turn) ?? null : null;
+  const draft = x.turn && !x.answer && !awaitsVoice(x) ? app.drafts.get(x.turn) ?? null : null;
+  const mine = x.turn ? phoneSpeech(x.turn) : null;
   const sigs = {
     head: JSON.stringify([x.text, x.at, x.client, x.source, Boolean(x.cmd), Boolean(x.voice), x.images ?? 0]),
     trail: JSON.stringify([steps.length, steps.at(-1)?.n, done]),
     // The details' fold is left out: its toggle opens it in place, and a redraw reads openDetails.
-    body: JSON.stringify([x.state, x.answer, x.phase, x.error, draft, steps.length > 0, isPlayingTurn(x.turn)]),
+    body: JSON.stringify([x.state, x.answer, x.phase, x.error, draft, steps.length > 0, isPlayingTurn(x.turn),
+                          mine && [mine.said.length, mine.now?.id]]),
   };
   if (slot.sigs.head !== sigs.head) {
     slot.head.replaceChildren(...drawAskHead(x));
@@ -689,7 +700,8 @@ function render() {
     if (slot && slot.narration !== narration) slot.sigs.body = null;
     const el = drawExchange(x);
     drawn.get(x.key).narration = narration;
-    const active = narration?.pieces.find((p) => p.state === "speaking");
+    const active = x.turn && phoneSpeech(x.turn)?.now ? { clock: phoneClock }
+      : narration?.pieces.find((p) => p.state === "speaking");
     const line = active && el.querySelector('.narration[data-state="speaking"]');
     if (line) speakingLines.set(line, active);
     if (last.nextElementSibling !== el) last.after(el);  // Moves only what is out of order.
@@ -779,8 +791,8 @@ function renderNote() {
 
 // Voice in: a tap on the presence starts a recording, a second tap sends it. A tap while Rook speaks on the phone
 // stops the speech at once and starts a recording, as a talk key does at the desk.
-const RECORD_MAX_SECONDS = 290;  // Under five minutes: about 1.2 MB of Opus, well inside the server's 4 MiB.
-const RECORD_MAX_BYTES = 3.5 * 1024 * 1024;
+const RECORD_MAX_SECONDS = 3600;  // One hour: about 14 MB of Opus at 32 kbps, inside the server's 25 MiB.
+const RECORD_MAX_BYTES = 24 * 1024 * 1024;
 const RECORD_MIN_SECONDS = 0.5;
 const voice = {
   phase: "idle",  // idle, asking (the microphone is opening), recording, uploading
@@ -947,7 +959,7 @@ async function recorded() {
     renderPresence();
     return;
   }
-  if (voice.why === "long") note("That ran close to five minutes, so Rook took what you said so far.", 10);
+  if (voice.why === "long") note("That reached the longest recording Rook takes, so Rook took what you said so far.", 10);
   const id = newId();
   // The photos in the tray go with what was said, those still being prepared too, as a typed request waits for them.
   while (photos.busy) await new Promise((done) => setTimeout(done, 50));
@@ -1090,10 +1102,39 @@ function hearSpeech(d) {
   if (!voice.queue || voice.queue.turn !== d.turn) {
     if (voice.queue) voice.old.add(voice.queue.turn);
     stopSpeech(false);
-    voice.queue = { turn: d.turn, next: 0, pieces: new Map() };
+    voice.queue = { turn: d.turn, next: 0, pieces: new Map(), said: [], now: null, endedAt: 0 };
   }
   if (Number.isInteger(d.index) && d.index >= voice.queue.next) voice.queue.pieces.set(d.index, d);
   pumpSpeech();
+}
+
+// This phone's own voice for a turn, piece by piece: the texts it has said and the piece playing (q.now). Null for a
+// whole-turn replay, which keeps the written answer, and once the voice is done with the turn: the turn has ended and
+// nothing plays or waits, and either the answer's spoken part is all said or SPEECH_SETTLE_MS have passed in silence.
+const SPEECH_SETTLE_MS = 4000;
+function phoneSpeech(turn) {
+  const q = voice.queue;
+  if (!q || q.whole || q.turn !== turn || !(q.said.length || q.now)) return null;
+  if (q.now || q.pieces.size) return q;
+  const x = app.exchanges.find((e) => e.turn === turn);
+  if (!x || IN_FLIGHT.has(x.state)) return q;
+  if (!x.answer) return null;
+  const said = q.said.join(" ").split(/\s+/).filter(Boolean).length;
+  const lead = plainWords(splitAnswer(x.answer).lead).split(" ").filter(Boolean).length;
+  return said < lead && performance.now() - q.endedAt < SPEECH_SETTLE_MS ? q : null;
+}
+
+// A reply this phone will speak: its draft stays hidden, so the words come in with the voice, not ahead of it.
+function awaitsVoice(x) {
+  return Boolean(x.voice && x.turn && IN_FLIGHT.has(x.state) && !voice.muted.has(x.turn) && voice.failedTurn !== x.turn
+    && !(voice.queue?.turn === x.turn && voice.queue.whole));
+}
+
+// How far the phone's voice is into the clip playing, in seconds, and the clip's length (0 while unknown).
+function phoneClock() {
+  const el = voice.els[voice.cur];
+  const known = el && Number.isFinite(el.duration) && el.duration > 0;
+  return { at: known ? el.currentTime : 0, seconds: known ? el.duration : 0 };
 }
 
 function pumpSpeech() {
@@ -1103,6 +1144,7 @@ function pumpSpeech() {
   const el = voice.els[voice.cur];
   if (!voice.playing && piece) {
     voice.playing = true;
+    q.now = piece;
     loadPiece(el, piece).then(() => voice.queue === q && el.play()).then(() => {
       if (voice.queue !== q) return;
       voice.played.push(piece.id);
@@ -1150,11 +1192,17 @@ function pieceEnded(event) {
   const q = voice.queue;
   voice.playing = false;
   if (!q) return speaking(false);
+  if (q.now && !q.whole) q.said.push(q.now.text);
+  q.now = null;
+  q.endedAt = performance.now();
   q.pieces.delete(q.next);
   q.next += 1;
   voice.cur ^= 1;
   pumpSpeech();
+  renderSoon();
   if (!voice.playing) {
+    clearTimeout(voice.settle);
+    voice.settle = setTimeout(renderSoon, SPEECH_SETTLE_MS + 50);
     // Speech may still be on its way; the sphere settles after a short pause with nothing to play,
     // and we release finished <audio> sources so iOS drops the stale Now Playing lock-screen widget.
     clearTimeout(voice.quiet);
@@ -1277,7 +1325,9 @@ async function startTurnAudioStream(turnId) {
   stopSpeech(false);
   const el = voice.els[voice.cur];
   if (!el) return { ok: false, url };
-  const q = { turn: turnId, next: 0, pieces: new Map() };
+  const x = app.exchanges.find((e) => e.turn === turnId);
+  const q = { turn: turnId, next: 0, pieces: new Map(), whole: true, said: [], endedAt: 0,
+              now: { id: `turn:${turnId}`, text: plainWords(splitAnswer(x?.answer).lead) } };
   voice.queue = q;
   el.dataset.piece = `turn:${turnId}`;
   voice.playing = true;
@@ -1533,10 +1583,13 @@ function plainWords(text) {
 }
 
 function renderCaption() {
+  if (spoken.key !== null) return;  // Rook's voice draws the caption itself (spokenFrame).
   const line = $("caption");
   const x = app.exchanges[0];  // render sorts the newest first.
   const draft = x?.turn && !x.answer ? app.drafts.get(x.turn) : null;
   let words = x ? plainWords(x.answer ?? draft ?? "") : "";
+  // What the voice says, or will say, shows only as it is said, never ahead of it or again after it.
+  if (x && (awaitsVoice(x) || spoken.turn === x.turn)) words = "";
   const live = voice.playing || app.rook === "speaking" || Date.now() - captionAt < CAPTION_SECONDS * 1000;
   line.hidden = !words || !live || !$("shell").classList.contains("collapsed");
   if (line.hidden) return;
@@ -1545,6 +1598,104 @@ function renderCaption() {
       : `${words.slice(0, CAPTION_CHARACTERS).replace(/\s\S*$/, "")}…`;
   }
   line.textContent = words;
+}
+
+// With the text tucked away, the caption follows Rook's voice as the desk's captions do (phone/presence-host.js,
+// newCaption): the sentence being said, in pages of at most two lines, each word rising in as the voice reaches it.
+// The voice is this phone's own, or the desk's (the narration ledger). Between two sentences of one reply the last
+// page stays, and once the voice is done it fades.
+const WORD_IN = 0.26, WORD_RISE = 6, SPOKEN_HOLD_MS = 600, SPOKEN_OUT_MS = 600;
+const spoken = { key: null, turn: null, pages: [], page: -1, heldAt: 0 };
+
+function voiceNow() {
+  const q = voice.queue;
+  if (q?.now && voice.playing) return { key: q.now.id, turn: q.turn, text: q.now.text, ...phoneClock() };
+  for (const [turn, n] of app.narration) {
+    const p = n.pieces.find((piece) => piece.state === "speaking" || piece.state === "paused");
+    if (!p?.text) continue;
+    const at = p.state === "speaking" ? (performance.now() - p.from) / 1000 : p.elapsed || 0;
+    if (p.duration > 0 && at > p.duration + 1) continue;  // The desk's word that it ended is still on its way.
+    return { key: p.id, turn, text: p.text, seconds: p.duration > 0 ? p.duration : 0, at };
+  }
+  return null;
+}
+
+function spokenPages(words, line) {
+  const lines = parseFloat(getComputedStyle(line).lineHeight);
+  const fill = (part) => line.replaceChildren(...part.flatMap((w, k) => [...(k ? [" "] : []), make("span", "cap-word", w)]));
+  const fits = (part) => { fill(part); return line.offsetHeight <= 2 * lines + 1; };
+  const pages = [];
+  while (words.length) {
+    let n = 1;
+    while (n < words.length && fits(words.slice(0, n + 1))) n++;
+    // A page ends at the last clause break in the second half of what fits, so a thought stays whole.
+    let cut = n;
+    if (n < words.length) for (let k = n; k > Math.floor(n / 2); k--) if (/[,;:]$/.test(words[k - 1])) { cut = k; break; }
+    pages.push(words.slice(0, cut));
+    words = words.slice(cut);
+  }
+  return pages;
+}
+
+function spokenFrame() {
+  const line = $("caption");
+  const tucked = $("shell").classList.contains("collapsed");
+  const v = tucked ? voiceNow() : null;
+  const now = performance.now();
+  if (!v) {
+    if (spoken.key === null) return;
+    const q = voice.queue;
+    const between = tucked && (q && q.turn === spoken.turn && phoneSpeech(q.turn) || app.rook === "speaking");
+    if (between) spoken.heldAt = now;
+    const out = tucked ? (now - spoken.heldAt - SPOKEN_HOLD_MS) / SPOKEN_OUT_MS : 1;
+    line.style.opacity = out > 0 ? Math.max(0, 1 - out).toFixed(3) : "";
+    if (out < 1) return;
+    spoken.key = null;
+    spoken.pages = [];
+    line.style.opacity = "";
+    line.hidden = true;
+    line.replaceChildren();
+    renderCaption();
+    return;
+  }
+  if (v.key !== spoken.key) {
+    line.hidden = false;
+    line.style.opacity = "";
+    line.style.visibility = "hidden";
+    const words = v.text.split(/\s+/).filter(Boolean);
+    const starts = wordStarts(words);
+    const sentences = [[]];  // A page never runs from one sentence into the next.
+    for (const w of words) {
+      sentences.at(-1).push(w);
+      if (/[.!?]$/.test(w)) sentences.push([]);
+    }
+    let i = 0;
+    spoken.pages = sentences.filter((part) => part.length).flatMap((part) => spokenPages(part, line))
+      .map((page) => page.map((w) => ({ w, start: starts[i++] })));
+    line.style.visibility = "";
+    Object.assign(spoken, { key: v.key, turn: v.turn, page: -1 });
+  }
+  spoken.heldAt = now;
+  const seconds = v.seconds || v.text.length * 0.053;  // Until the clip's length is known, the desk's reading pace.
+  const at = v.seconds ? v.at : 0;
+  let page = 0;
+  while (page + 1 < spoken.pages.length && spoken.pages[page + 1][0].start * seconds <= at) page++;
+  if (page !== spoken.page) {
+    spoken.page = page;
+    const words = spoken.pages[page] ?? [];
+    line.replaceChildren(...words.flatMap((word, k) => {
+      word.el = make("span", "cap-word", word.w);
+      word.shown = -1;
+      return [...(k ? [" "] : []), word.el];
+    }));
+  }
+  for (const word of spoken.pages[page] ?? []) {
+    const e = Math.round(100 * (1 - (1 - Math.min(1, Math.max(0, (at - word.start * seconds) / WORD_IN))) ** 3)) / 100;
+    if (e === word.shown) continue;
+    word.shown = e;
+    word.el.style.opacity = e;
+    word.el.style.transform = e < 1 ? `translateY(${(WORD_RISE * (1 - e)).toFixed(2)}px)` : "";
+  }
 }
 
 function setupCollapse() {
@@ -2317,13 +2468,29 @@ function frame(dt) {
 // length; pieces of a live answer are timed at the usual speaking rate.
 const speakingLines = new Map();
 function lightNarration(line, piece) {
-  const elapsed = piece.state === "speaking" ? (performance.now() - piece.from) / 1000 : piece.elapsed || 0;
-  const words = line.children;
-  const n = piece.duration > 0 ? Math.ceil(words.length * Math.min(1, elapsed / piece.duration)) : 0;
+  const { at, seconds } = piece.clock ? piece.clock() : {
+    at: piece.state === "speaking" ? (performance.now() - piece.from) / 1000 : piece.elapsed || 0,
+    seconds: piece.duration };
+  const words = line.querySelectorAll(".word");
+  line.starts ??= wordStarts([...words].map((w) => w.textContent));
+  const n = seconds > 0 ? line.starts.filter((start) => start * seconds <= at).length : 0;
   if (line.dataset.said !== String(n)) {
     line.dataset.said = n;
-    Array.from(words).forEach((word, i) => word.classList.toggle("said", i < n));
+    words.forEach((word, i) => word.classList.toggle("said", i < n));
   }
+}
+
+// When each word starts, as a share of the clip: by its letters, with a pause after a clause or a sentence, as the
+// desk times its captions (phone/presence-host.js, weight).
+function wordStarts(words) {
+  const weight = (w) => w.length + 1 + (/[.!?]$/.test(w) ? 8 : /[,;:]$/.test(w) ? 4 : 0);
+  const total = words.reduce((sum, w) => sum + weight(w), 0) || 1;
+  let at = 0;
+  return words.map((w) => {
+    const start = at / total;
+    at += weight(w);
+    return start;
+  });
 }
 
 let lit = { turn: null, n: -1 };
@@ -2366,7 +2533,9 @@ function loop(now) {
   ui.last = now;
   const changed = frame(dt);
   lightWords(now);
+  spokenFrame();
   const busy = changed || Object.values(ui.view).some((s) => s.moving) || voice.playing || speakingLines.size
+    || spoken.key !== null
     || voice.phase === "recording" || ui.ringLevel > 0.002;
   if (busy) requestAnimationFrame(loop);
   else looping = false;

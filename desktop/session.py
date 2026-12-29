@@ -1455,7 +1455,7 @@ class PhoneSession:
             self.c.journal_write("empty_audio", turn, "failed")
             self.c.journal_write("command_done", device_id, command_id, "failed")
             return
-        cleaned = text.strip()[:TEXT_LIMIT]
+        cleaned = text.strip()
         if not cleaned:
             self.release_images(device_id, command_id)
             self.c.journal_write("empty_audio", turn, "empty")

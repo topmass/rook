@@ -18683,7 +18683,7 @@ def check_phone_voice():
                 assert await c.transcribe_file(bad_file) is None
             assert err.getvalue().count("rook: transcription failed:") == 1, err.getvalue()
 
-            # Over 5-minute duration cap -> None + one stderr line.
+            # Over the duration cap -> None + one stderr line.
             long_file = scratch / "too_long.ogg"
             subprocess.run(
                 ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
