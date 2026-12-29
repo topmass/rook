@@ -422,6 +422,8 @@
       endRecording: () => quiet(audio, "endRecording"),
       beginSpeaking: async () => Boolean((await audio.beginSpeaking()).granted),
       endSpeaking: () => quiet(audio, "endSpeaking"),
+      // WebView takes focus each time a clip starts. Release Rook's focus first, or the next clip reads as a call.
+      releaseSpeaking: () => platform === "android" && invoke(audio, "endSpeaking", { immediate: true }).catch(noop),
       onInterrupted: (callback) => listen(audio, "interrupted", callback),
     };
   }
