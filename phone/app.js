@@ -2072,7 +2072,7 @@ const ui = {
     press: new Spring(0, "press"),
   },
   poses: {}, W: 390, H: 844, SAFE: 0, level: 0, ringLevel: 0, last: 0, key: "", pressAt: 0, zoom: 1,
-  airAt: 0, landed: false, crossed: false, preview: null, sheets: {}, guard: false, ignorePop: false,
+  airAt: 0, landed: false, crossed: false, preview: null, previewVoice: null, sheets: {}, guard: false, ignorePop: false,
 };
 
 function measure() {
@@ -2651,8 +2651,33 @@ function previewMood(category) {
   const mood = { rest: "resting", thinking: "thinking", speaking: "speaking", listening: "listening" }[category];
   if (!mood) return;
   ui.preview = { mood, until: performance.now() + 3600 };
+  previewVoice(mood === "speaking");
   renderPresence();
   setTimeout(renderPresence, 3650);
+}
+
+// A Speaking preview moves as if Rook said one sentence, without sound: [seconds, loudness] for each syllable, with
+// a comma's pause and a breath at the end. Loudness 0 is a pause.
+const PREVIEW_SENTENCE = [[0.2, 0.7], [0.15, 0.45], [0.14, 0.6], [0.32, 0.9], [0.34, 0], [0.18, 0.55], [0.14, 0.4],
+  [0.26, 0.85], [0.17, 0.5], [0.13, 0.45], [0.36, 0.75], [0.6, 0]];
+const SENTENCE_SECONDS = PREVIEW_SENTENCE.reduce((sum, [len]) => sum + len, 0);
+
+// Sends the sentence's level every 50 ms, as the speech meter does, until the preview ends. Real speech sends its own.
+function previewVoice(on) {
+  clearInterval(ui.previewVoice);
+  ui.previewVoice = null;
+  if (!on) return;
+  const from = performance.now();
+  const lift = PREVIEW_SENTENCE.map(() => 0.85 + 0.3 * Math.random());
+  ui.previewVoice = setInterval(() => {
+    if (ui.preview?.mood !== "speaking" || performance.now() >= ui.preview.until) return previewVoice(false);
+    if (voice.playing) return;
+    let at = ((performance.now() - from) / 1000) % SENTENCE_SECONDS, i = 0;
+    while (at >= PREVIEW_SENTENCE[i][0]) at -= PREVIEW_SENTENCE[i++][0];
+    const [len, loud] = PREVIEW_SENTENCE[i];
+    const phase = at / (len * 0.8);  // Each syllable sounds for 80% of its time, then a short gap.
+    RookPresence.setSpeech(phase < 1 ? Math.min(1, loud * lift[i]) * Math.sin(Math.PI * phase) : 0);
+  }, 50);
 }
 
 function openThemes() {
@@ -2804,7 +2829,12 @@ function setupSwipe() {
 function setupStage() {
   ui.sheets.themes = new RookMotion.Sheet($("themes"), {
     onmove: scrimFor,
-    onclose: () => { ui.view.themes.to(0); RookMotion.play($("themes-open").querySelector(".art")); settleBackGuard(); },
+    onclose: () => {
+      if (ui.preview) { ui.preview = null; previewVoice(false); renderPresence(); }
+      ui.view.themes.to(0);
+      RookMotion.play($("themes-open").querySelector(".art"));
+      settleBackGuard();
+    },
   });
   ui.sheets.settings = new RookMotion.Sheet($("settings"), { onmove: scrimFor, onclose: settleBackGuard });
   document.querySelector(".scrim").addEventListener("click", () => {
