@@ -359,8 +359,7 @@ function drawTrail(slot, x, steps, done) {
     chevron.replaceChildren(chevronPath());
     if (shape === "live") {
       slot.ticker = make("span", "ticker");
-      slot.tally = make("span", "trail-tally");
-      summary.append(slot.ticker, slot.tally, chevron);
+      summary.append(slot.ticker, chevron);
     } else {
       const marks = make("span", "trail-marks");
       for (const name of [...new Set(steps.map(stepIcon))].slice(0, 3)) marks.append(icon(name));
@@ -379,16 +378,15 @@ function drawTrail(slot, x, steps, done) {
   slot.list.querySelector(".step-now")?.classList.remove("step-now");
   if (shape === "live") {
     slot.list.lastElementChild?.classList.add("step-now");
-    tick(slot, steps.at(-1), steps.length);
+    tick(slot, steps.at(-1));
   }
 }
 
 // The ticker holds one line. A new step glides up into it while the line before leaves upward, inside a box of one
 // fixed height, so nothing around it moves. Quick steps cut a leaving line short.
-function tick(slot, step, n) {
+function tick(slot, step) {
   if (slot.ticker.dataset.step === String(step.n)) return;
   slot.ticker.dataset.step = step.n;
-  slot.tally.textContent = n > 1 ? `${n} steps` : "";
   const line = make("span", "ticker-line");
   line.append(icon(stepIcon(step)), make("span", "ticker-label", step.label ?? ""));
   for (const old of [...slot.ticker.children]) {

@@ -537,14 +537,13 @@ time, .num { font-variant-numeric: tabular-nums; }
 .trail::details-content { block-size: 0; overflow: clip; }
 .trail[open]::details-content { block-size: auto; }
 
-/* The live line: the step glides through one clipped box of fixed height. The count and chevron hold the far end. */
+/* The live line: the step glides through one clipped box of fixed height. The chevron holds the far end. */
 .trail-live summary { display: flex; }
 .ticker { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; block-size: 24px; overflow: clip; }
 .ticker-line { grid-area: 1 / 1; display: flex; align-items: center; gap: 10px; min-inline-size: 0; }
 .ticker-line .icon { flex: none; inline-size: 20px; block-size: 20px; color: var(--gold); }
 .ticker-label { min-inline-size: 0; overflow: clip; white-space: nowrap; text-overflow: ellipsis; font: 450 16px/24px var(--sans); color: var(--ivory); }
 .ticker-line.leaving { opacity: 0; }
-.trail-tally { flex: none; font-variant-numeric: tabular-nums; }
 
 /* Empty: Rook, the ring, and one line. */
 .talk .empty {
