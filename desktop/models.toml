@@ -46,6 +46,9 @@ plan_review       = ["astra:high", "neon:high", "opus:high", "sol:high"]
 # Optional zoomed-out coordinator when orchestrating BOTH Opus and Neon together
 orchestrate_mixed = ["fable:high", "opus:high", "neon:high"]
 
+# Background Rook orchestrator threads that handle multi-step tasks end to end
+background        = ["opus:high", "neon:high", "sol:high"]
+
 # Standing starter threads, started only when the owner asks (relay.py starter new)
 lead              = ["opus:high", "neon:high", "sol:high"]
 architect         = ["neon:high", "opus:high", "astra:high"]

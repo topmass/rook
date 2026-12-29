@@ -1248,6 +1248,9 @@ def check():
     assert got({"claudeAgent", "codex"}, "checker", against="sol") == ("terra", "high")
     assert got({"claudeAgent", "codex"}, "pr_review", against="opus") == ("astra", "high")
     assert got(set(), "build") is None
+    assert got(every, "background") == ("opus", "high")
+    assert got({"antigravity", "codex"}, "background") == ("neon", "high")
+    assert got({"codex"}, "background") == ("sol", "high")
     # pick: a role, a family, a family at an effort, a role at an effort, and refusals with their reasons.
     assert (lookup(data, "sol", every)["id"], lookup(data, "sol", every)["effort"]) == ("gpt-6.2-sol", "high")
     assert lookup(data, "Sol:xhigh", every)["effort"] == "xhigh" and lookup(data, "build:medium", every)["effort"] == "medium"
@@ -1321,6 +1324,8 @@ def check():
         assert "pr_review = [\"neon:high\"]  # since Monday\n" in own.read_text()
         assert load(own)["roles"]["pr_review"] == ["neon:high"] and load(own)["roles"]["build"] == data["roles"]["build"]
         assert load(own)["providers"]["codex"]["available"] is False
+        set_role("background", "neon:medium", own)
+        assert load(own)["roles"]["background"] == ["neon:medium"]
         own.write_text("# Only a comment.\n")
         set_role("build", "neon", own)
         assert own.read_text() == "# Only a comment.\n\n[roles]\nbuild = [\"neon:high\"]\n", own.read_text()

@@ -1612,6 +1612,9 @@ class RealtimeFront:
         if name == "launch_t3_thread":
             if not isinstance(args.get("verbatim_words"), str) or not args["verbatim_words"].strip():
                 return {"error": "Supply the exact words."}
+            if str(args.get("role", "")).strip().casefold() == "background":
+                return {"ok": False, "use_handoff": True,
+                        "reason": "Use the background role and the full brief in the rook:delegate skill's background.md."}
             if not self.t3_launch_cb:
                 return {"ok": False, "use_handoff": True, "reason": "Direct T3 thread launch is unavailable."}
             res = self.t3_launch_cb(
@@ -2268,7 +2271,7 @@ async def _check_companion():
                     "realtime_list_timers", "realtime_set_voice_setting", "is_listening",
                     "realtime_speak", "realtime_speak_chunk", "realtime_drain_main_delta",
                     "launch_realtime_front", "_realtime_task_done", "handle_realtime_front"})
-    helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_is_turn_output"]  # read_stream's.
+    helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_is_turn_output", "strip_pass_lead")]
     tree.body = helpers + [n for n in cls.body if getattr(n, "name", None) in methods]
     env = dict(mailbox=Mock(), asyncio=asyncio, os=os, uuid4=uuid4, realtime_front=sys.modules[__name__], time=time, Path=Path,
                re=re, watch=Mock(), t3_state=Mock(), t3_bridge=t3_bridge, journal=journal, models=models, work=work,
@@ -3370,6 +3373,17 @@ async def _check():
             await asyncio.gather(*list(front.active_handoffs), return_exceptions=True)
             assert r_img["ok"] and r_img["telemetry"]["rounds"] == 1 and "handoff_to_rook" in r_img["tools"]
             assert dispatched_extra and dispatched_extra[-1][1].get("extra_shots") == (b"PNGDATA",)
+            front.t3_launch_cb.reset_mock()
+            background = call("launch_t3_thread", role="background", model="sol:high", project="Example",
+                              machine="remote", verbatim_words=words)
+            replies.extend([{"tool_calls": [background]}, {"content": "PASS"}])
+            result = await front.handle_turn(words)
+            await asyncio.gather(*front.active_handoffs)
+            front.t3_launch_cb.assert_not_called()
+            assert result["tools"] == ["launch_t3_thread", "handoff_to_rook"]
+            instruction, details = dispatched_extra[-1]
+            assert instruction == words
+            assert all(s in details["context"] for s in ("background role", "sol:high", "Example", "remote"))
             front.dispatch_backend = orig_dispatch
 
             ready.clear()

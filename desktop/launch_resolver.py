@@ -87,6 +87,8 @@ def parse_prefs_rows(markdown, today):
     heading = ""
     # Rook's own build thread is no project build: its setup row never steers the build role of other projects.
     work_names = {"rook's build thread": "rook_build", "build thread": "build", "builders": "build",
+                  "background": "background", "background agent": "background",
+                  "background orchestrator": "background", "background tasks": "background",
                   "build thread subagents": "build_subagents", "ui design": "design_ui", "3d design": "design_3d",
                   "machine learning": "ml", "planning": "plan_lead", "plan review": "plan_review",
                   "pr review": "pr_review", "research swarms": "research_swarm"}
@@ -235,7 +237,7 @@ def resolve_runtime_mode(explicit, *, config, machine, permission_mode, link_acc
 
 
 def resolve_standing_thread(role, explicit_model, new_thread, project, machine, roster_rows, config):
-    if explicit_model or new_thread or role in ("research", "research_swarm"):
+    if explicit_model or new_thread or role in ("research", "research_swarm", "background"):
         return None
     template = config.get("launch", {}).get("standing", {}).get(role)
     starter = {"plan_lead": "architect", "design_ui": "designer", "design_3d": "designer", "lead": "build"}.get(role, role)
@@ -552,6 +554,9 @@ def check():
     assert not plan(role="architect")["redirected"] and lifecycle({})["thread_reuse"] == "topic"
     facts["thread_reuse"] = "standing"
     assert plan(role="architect")["thread_id"] == "t"
+    config["launch"]["standing"]["background"] = "Architect: {project}"
+    config["projects"]["Example"]["background_thread"] = "t"
+    assert not plan(role="background")["redirected"]
     assert plan(project="Example", machine="second", model="sole")["project_id"] == "p2"
     assert plan(project="sample", machine="Other", new_thread=True)["runtimeMode"] == "auto"
     assert plan(role="architect", new_thread=True)["generateTitle"]
@@ -589,6 +594,8 @@ def check():
     assert [r["family"] for r in prefs] == ["sol", "sol", "opus", "terra"] and prefs[0]["temporary"]
     # Rook's own build thread row stays apart from the build role of ordinary projects.
     assert [r["role"] for r in prefs] == ["build", "rook_build", "build_subagents", "backend"], prefs
+    for work in ("background", "background agent", "background orchestrator", "background tasks"):
+        assert parse_prefs_rows(f"| {work} | astra | high |", date.today())[0]["role"] == "background"
     for text, level in (("soul extra high", "xhigh"), ("small sol", "medium"), ("sol:quick", "medium"),
                         ("fabel max", "max"), ("sol ultra", "ultra"), ("opus ultrathink", "ultrathink")):
         assert parse_model_spec(text, config, data["families"], data["roles"], [])["effort"] == level

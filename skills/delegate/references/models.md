@@ -42,6 +42,7 @@ Pick the role that fits the work. The pick depends on the providers installed on
 | Role | Work |
 |---|---|
 | `build` | Most work: frontend, implementation, taste, agentic architecture, orchestration |
+| `background` | Background Rook orchestrator threads that handle multi-step jobs end to end while Rook stays free |
 | `design_ui`, `design_3d` | UI design, and 3D design |
 | `writing`, `ml` | Warmer, friendlier prose, and machine learning |
 | `backend` | Deterministic backend work with no AI in it |

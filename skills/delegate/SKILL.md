@@ -18,6 +18,7 @@ Keep the workspace character count and the 14,000-character reference. Size alon
 
 - **Answer it yourself** when it is a question or a lookup that takes you a few seconds, a quick script, or one small, safe change, such as a desktop change, that you can check with one command.
 - **Research** that takes longer goes to a new thread in the research project that the workspace skill names. Research means finding out, comparing, or checking something, with nothing built or changed. Follow [references/research.md](references/research.md), not the steps under New work.
+- **Background orchestrator** when ⟦owner⟧ asks to handle non-trivial, multi-step, or multi-thread work in the background while you stay free. Follow [references/background.md](references/background.md).
 - **Delegate it** when it is coding work, a diagnosis of a system, a change to more than one file, or work that takes more than a minute or two.
 - **Always delegate** when ⟦owner⟧ names another agent, thread, or model. Do not do that work yourself, even when you could.
 - **Changes to Rook's own code, prompt, voice, look, or service** go to a build thread, as your system prompt says. Never send to any other thread in the rook project.
@@ -91,6 +92,7 @@ For "what needs me", ⟦his⟧ answer to an item, "remember this", and "stay on 
 | "what is everyone doing", "catch me up", "is it live?", "what changed today?" | [references/work.md](references/work.md) |
 | "what PRs are open", "is CI green", "get it reviewed", "merge it" | [references/pull-requests.md](references/pull-requests.md) |
 | "find out", "look into", "compare", "check whether", a dive, or a research thread's result | [references/research.md](references/research.md) |
+| "handle this in the background", "start a background agent", multi-step end-to-end background work | [references/background.md](references/background.md) |
 
 ## Report-back command for threads on this machine
 

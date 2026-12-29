@@ -22,6 +22,7 @@ Pass a long message on stdin with `-` and a quoted heredoc. Write a first prompt
 ## A hand-off
 
 1. **Find the agent.** Use the agent the owner names, or the agent already handling the work the owner wants to steer. For new work, follow `thread_reuse`.
+   For a new background Rook orchestrator job, always start a fresh agent regardless of `thread_reuse`.
 
    - `topic` is the default. Use `relay.py herdr agents` and reuse a done or idle agent working on the same task.
    - With `always_new`, start a new agent for every new task.
@@ -29,6 +30,7 @@ Pass a long message on stdin with `-` and a quoted heredoc. Write a first prompt
 
    If no agent fits, use `start` with an explicit short `--name` for the task.
 2. **Choose the kind** ⟦owner⟧ names, such as claude, codex, or pi. With none named, pass the work's role, such as `--role build`, as the rook:delegate skill's models.md says. When ⟦verb:he names|they name⟧ a model, pass its family, such as `--role sol:xhigh`.
+   For a background Rook orchestrator job, pass `--role background` and follow the rook:delegate skill's background.md.
 3. **Tell ⟦owner⟧** in one spoken sentence which agent has it, on which machine.
 
 ## States

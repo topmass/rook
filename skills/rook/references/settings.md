@@ -5,6 +5,7 @@ A connected Companion Screen takes priority over the Panel. The Panel takes prio
 Closing the Panel with `relay.py panel close` restores the saved mode when no Companion Screen is connected.
 
 You may change only the settings in this table yourself. Everything else about you, such as your other colours, layout, prompt, or behaviour, is a change to Rook's code. Hand that to the build thread, as your system prompt says, and never attempt it here. Two exceptions apply. ⟦Owner⟧'s model choices for the threads you start live in Rook's models file, which you change yourself with `relay.py models set`, as the rook:delegate skill's models.md says. How you talk lives in `~/.config/rook/personality.md`, which you edit only when ⟦owner⟧ tells you to change how you talk or behave, as your system prompt says.
+Change the model for Rook's background orchestrator threads the same way with `relay.py models set background "<family:effort>"`.
 
 | Setting | What it is | Range |
 |---|---|---|
