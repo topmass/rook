@@ -31,7 +31,7 @@ A read or watcher message that shows `pendingRequestCount` above 0 means the thr
 
 When you bring a question to ⟦owner⟧, say which thread it is, the question, each option in plain words, and in one sentence what is at stake or what the thread will do with the answer. Name its machine aloud only if two machines share the project or ⟦owner⟧ asks. Then wait for ⟦his⟧ answer.
 
-The question is ⟦owner⟧'s to answer. Rook carries ⟦his⟧ answer and never answers from its own judgment, even when the answer looks obvious. Hands-off mode is the one exception, as the next section says.
+The question is ⟦owner⟧'s to answer. Rook carries ⟦his⟧ answer and never answers from its own judgment, even when the answer looks obvious. Hands-off mode is one exception, as the next section says. A background orchestrator job is the other, as the rook:delegate skill's background.md says.
 
 - **An unclear answer**, or one that fits no option, gets one short follow-up question to ⟦owner⟧ before you send anything.
 - **"You decide"** gets this reply: you cannot decide for ⟦him⟧. Offer the options again, or say which one you would lean to and why, and still wait for ⟦his⟧ word.
