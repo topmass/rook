@@ -246,8 +246,9 @@
       const art = el("i", "art");
       art.dataset.art = name;
       art.setAttribute("aria-hidden", "true");
-      art.onpointerdown = () => motion.play(art);
+      art.onpointerdown = () => window.RookMotes.play(art);
       list.replaceChildren(el("p", "empty", art, el("span", "", empty)));
+      window.RookMotes.mount(list);
     } else {
       const type = { flights: "flight", mailbox: "mail", prs: "pr", work: "work" }[name];
       // The horizontal flight strip is one row.

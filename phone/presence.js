@@ -1014,6 +1014,7 @@ const RookPresence = (() => {
     draw(idx);
     if (document.hidden) return halt();
     stats.frameMs = dt * 1000;
+    stats.paced = view.timed;  // This frame waited on the rest timer, so its length says nothing about the device.
     stats.workMs = performance.now() - workStart;
     hero?.paced?.(dt);
     // The Orrery's layer keeps the frames coming while it shows. Koi Pond and Neo swim at the full rate at rest,
@@ -1022,6 +1023,7 @@ const RookPresence = (() => {
     const rest = !animateAtRest && !live && settled(t);
     if (!live && rest && t - view.changedAt > REST_FLOW_SECONDS) return halt();
     if (hero && !live && !animateAtRest && view.mood === "resting" && t - view.changedAt > REST_FLOW_SECONDS) return halt();
+    view.timed = QUIET || (rest && (!hero || hero.devs));
     const fps = QUIET ? QUIET_FPS : rest && (!hero || hero.devs) ? REST_FPS : 0;
     if (fps) view.timer = setTimeout(() => { view.frame = requestAnimationFrame(tick); }, 1000 / fps);
     else view.frame = requestAnimationFrame(tick);
@@ -1931,6 +1933,19 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
     gl.disable(gl.BLEND);
     const tone = s.tone || devsTone;
 
+    // On the phone the passes below cover only the rows of the screen that hold light. An empty pixel comes out
+    // empty, so the picture is the same, and Rook in Command Center costs a fifth of a full screen.
+    const lit = s.cameraDpr && !s.strands.length ? litRows(s, origin[1], extraN, heroSets) : null;
+    function pass(t, w, h, k) {
+      if (t) target(t, w, h);
+      else { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); }
+      if (!lit) return;
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const from = Math.max(0, Math.floor((H - lit[1]) / 2 ** k)), to = Math.min(h, Math.ceil((H - lit[0]) / 2 ** k));
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, from, w, Math.max(0, to - from));
+    }
+
     // The glow: the brightest parts only, blurred down to a quarter and back up to a half.
     gl.bindVertexArray(empty);
     gl.activeTexture(gl.TEXTURE0);
@@ -1938,17 +1953,18 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
     gl.useProgram(down.p);
     gl.uniform1i(down.u.src_tex, 0);
     for (let k = 1; k <= levels; k++) {  // The first step down keeps only the brightest parts.
-      target(tex[k], ...dims[k]);
+      pass(tex[k], ...dims[k], k);
       gl.bindTexture(gl.TEXTURE_2D, tex[k - 1]);
       gl.uniform2f(down.u.half_px, spread / dims[k - 1][0], spread / dims[k - 1][1]);
       gl.uniform1i(down.u.soft_knee, k === 1 ? 1 : 0);
       gl.uniform2f(down.u.u_knee, tone.knee[0], tone.knee[1]);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.disable(gl.SCISSOR_TEST);
     }
     const up = progs.up;
     const [uw, uh] = dims[levels - 1];
     gl.useProgram(up.p);
-    target(tex[levels + 1], uw, uh);
+    pass(tex[levels + 1], uw, uh, levels - 1);
     gl.bindTexture(gl.TEXTURE_2D, tex[levels]);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, tex[levels - 1]);
@@ -1957,10 +1973,10 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
     gl.uniform2f(up.u.pixel, 1 / uw, 1 / uh);
     gl.uniform2f(up.u.half_px, spread / uw, spread / uh);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disable(gl.SCISSOR_TEST);
 
     // The tone curve, onto the page.
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, W, H);
+    pass(null, W, H, 0);
     const toneProg = progs.tone;
     gl.useProgram(toneProg.p);
     gl.activeTexture(gl.TEXTURE0);
@@ -1974,7 +1990,25 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
     gl.uniform3fv(toneProg.u.u_bloom_tint, tone.tint);
     gl.uniform3fv(toneProg.u.u_htarget, tone.target);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disable(gl.SCISSOR_TEST);
     gl.activeTexture(gl.TEXTURE0);
+  }
+
+  // The first and last canvas rows that a grain can light, its glow included, counted from the top.
+  function litRows(s, originY, extraN, heroSets) {
+    let top = Infinity, bottom = -Infinity;
+    const see = (list, count, stride) => {
+      for (let k = 0; k < count * stride; k += stride) {
+        if (!list[k + 2]) continue;
+        const y = list[k + 1];
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+    };
+    see(rows, s.N + extraN, 6);
+    for (const set of heroSets) if (set.rows) see(set.rows, set.count, 12);
+    const room = 16 * s.scale + 48;  // The largest stretched grain, and the reach of the blur.
+    return top > bottom ? [0, 0] : [originY + top * s.scale - room, originY + bottom * s.scale + room];
   }
 
   // The helix's two strands, as mitred ribbons of light, under its grains.
@@ -2029,7 +2063,8 @@ const RookDust = (() => {
   const ALIASES = { koi: "koi-pond", koi_pond: "koi-pond" };
   const VEIL = 1;  // Seconds a change takes.
   const PRIME = 120;  // Ticks of a theme's opening played out of sight before it shows: two seconds.
-  const SLOW_MS = 14;  // A frame's work past this for a second steps the canvas down a density.
+  const SLOW_MS = 14;  // A frame's work past this for a second steps the canvas down a density,
+  const LATE_MS = 21;  // and so do frames that arrive this far apart: the graphics chip is behind, not the script.
   const DENSITIES = [3, 2, 1.5];
   const presence = RookPresence;
 
@@ -2051,7 +2086,7 @@ const RookDust = (() => {
   const inputs = { rest_y: presence.restY, form_y: 0, open: 0, closing: false, show_agents: false, family: false,
                    reduced: false };
   const listeners = new Set();
-  const seen = { fps: 0, frames: 0, windowAt: 0, slowFor: 0, still: 0, cameraKey: "", p50: 0, p99: 0, memory: 0,
+  const seen = { fps: 0, frames: 0, windowAt: 0, slowFor: 0, gap: 0, trial: null, settled: false, still: 0, cameraKey: "", p50: 0, p99: 0, memory: 0,
                  errors: 0, error: null, warm: {} };
 
   function attach() {
@@ -2252,10 +2287,23 @@ const RookDust = (() => {
     const key = camera ? `${camera.s.toFixed(4)},${camera.cy.toFixed(1)}` : "";
     seen.still = key === seen.cameraKey ? seen.still + dt : 0;
     seen.cameraKey = key;
-    seen.slowFor = (presence.stats.workMs ?? 0) > SLOW_MS ? seen.slowFor + dt : 0;
+    if (!presence.stats.paced) seen.gap += (Math.min(100, dt * 1000) - seen.gap) * 0.05;
+    // A density that did not bring the frames closer was not the cause (a phone saving power draws 30 a second), so
+    // the sharper one comes back for good.
+    if (seen.trial && !presence.stats.paced && !change && (seen.trial.age += dt) >= 2 && seen.still >= 0.5) {
+      if (seen.gap > 0.85 * seen.trial.gap) {
+        presence.setDprCap(seen.trial.from);
+        seen.settled = true;
+      }
+      seen.trial = null;
+    }
+    const heavy = (presence.stats.workMs ?? 0) > SLOW_MS;
+    const late = !presence.stats.paced && !seen.settled && !seen.trial && presence.dprCap() > 2 && seen.gap > LATE_MS;
+    seen.slowFor = heavy || late ? seen.slowFor + dt : 0;
     // A lower density only between moves, so the grains never change size mid-flight.
     const next = DENSITIES[DENSITIES.indexOf(presence.dprCap()) + 1];
     if (next && seen.slowFor >= 1 && seen.still >= 0.5 && !change) {
+      if (!heavy) seen.trial = { from: presence.dprCap(), gap: seen.gap, age: 0 };
       presence.setDprCap(next);
       seen.slowFor = 0;
     }

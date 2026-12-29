@@ -2071,7 +2071,7 @@ const ui = {
     alone: new Spring(0, "camera"), ring: new Spring(0, "camera"), type: new Spring(0, "sheet"),
     press: new Spring(0, "press"),
   },
-  poses: {}, W: 390, H: 844, SAFE: 0, level: 0, ringLevel: 0, last: 0, key: "", pressAt: 0, zoom: 1,
+  poses: {}, W: 390, H: 844, SAFE: 0, level: 0, ringLevel: 0, top: 0, last: 0, key: "", pressAt: 0, zoom: 1,
   airAt: 0, landed: false, crossed: false, preview: null, previewVoice: null, sheets: {}, guard: false, ignorePop: false,
 };
 
@@ -2105,10 +2105,19 @@ const homePose = () => blend(ui.poses.bare, ui.poses.home, clamp(ui.view.ring.va
 const homeEnd = () => { const h = homePose(); return h.cy + h.ry + 88; };
 const readingScroll = () => Math.max(0, homeEnd() - ui.poses.readEnd);
 
+// A style is written only when it changes, so a frame costs what moves in it and nothing else.
+const written = new WeakMap();
+function put(el, name, value) {
+  let had = written.get(el);
+  if (!had) written.set(el, had = {});
+  if (had[name] === value) return;
+  had[name] = value;
+  el.style.setProperty(name, value);
+}
 function move(el, x, y, opacity, hide) {
-  el.style.transform = `translate3d(${x.toFixed(2)}px,${y.toFixed(2)}px,0)`;
-  el.style.opacity = opacity.toFixed(3);
-  if (hide) el.style.visibility = opacity > 0.01 ? "visible" : "hidden";
+  put(el, "transform", `translate3d(${x.toFixed(2)}px,${y.toFixed(2)}px,0)`);
+  put(el, "opacity", opacity.toFixed(3));
+  if (hide) put(el, "visibility", opacity > 0.01 ? "visible" : "hidden");
 }
 
 // The engine takes the camera when it can (Track 2's RookTheme.setCamera draws Rook, the ring, and labels on one
@@ -2136,10 +2145,16 @@ function applyCamera(pose) {
 }
 
 let commandKids = [];
+let parts = null;  // The page's own elements that frame() moves. They are never replaced.
 function frame(dt) {
   const v = ui.view;
   for (const s of Object.values(v)) s.step(dt);
-  const talk = $("talk"), command = $("command");
+  parts ??= Object.assign(Object.fromEntries(["shell", "talk", "command", "presence", "presence-label", "live", "back", "link", "ask-mic", "ask-form", "labels"].map((id) => [id, $(id)])),
+    Object.fromEntries(["ember", "veil-top", "stage-face", "command-face", "listen-face", "dock"].map((name) => [name, document.querySelector("." + name)])));
+  const { shell, talk, command } = parts;
+  const stageFace = parts["stage-face"], commandFace = parts["command-face"];
+  parts.stageSlots ??= [...stageFace.querySelectorAll(".slot")];
+  parts.commandSlots ??= [...commandFace.querySelectorAll(".slot")];
   const c = clamp(v.command.value), l = v.listen.value, t = v.themes.value, k = clamp(v.type.value), a = v.alone.value;
   const p = ui.poses;
   const home = homePose(), end = home.cy + home.ry + 88;
@@ -2147,7 +2162,7 @@ function frame(dt) {
     ui.airAt = end;
     talk.style.setProperty("--air", `${end}px`);
   }
-  const read = clamp(talk.scrollTop / Math.max(1, end - p.readEnd));
+  const read = clamp(ui.top / Math.max(1, end - p.readEnd));
   let pose = blend(home, p.read, read * (1 - l) * (1 - a));
   pose = blend(pose, p.alone, a);
   // Rook and the ring clear the way first. Command Center words show only where the ring has already passed.
@@ -2155,7 +2170,7 @@ function frame(dt) {
   pose = { ...pose, cx: ui.W / 2 };
   ui.pose = pose;
 
-  // The voice level: the bars in Talk rise with it, smoothed at 16 per second.
+  // The voice level: the grains in Talk rise with it, smoothed at 16 per second.
   ui.ringLevel = mix(ui.ringLevel, voice.phase === "recording" ? ui.level : 0, 1 - Math.exp(-dt * 16));
   const key = [pose.s, pose.cy, pose.rx, pose.ry, c, l, t, k, a, read, v.press.value, ui.ringLevel, ui.W, ui.H]
     .map((n) => n === 0 || n === 1 ? n : n.toFixed(3)).join(" ");
@@ -2164,17 +2179,18 @@ function frame(dt) {
 
   applyCamera(pose);
   const ember = `translate3d(${pose.cx.toFixed(2)}px,${pose.cy.toFixed(2)}px,0) scale(${pose.s.toFixed(4)})`;
-  document.querySelector(".ember").style.transform = ember;
-  $("presence").style.transform = ember;
-  move($("presence-label"), 0, pose.cy + 70 * pose.s * ZOOM.devs, (1 - c) * (1 - t));
+  put(parts.ember, "transform", ember);
+  put(parts.presence, "transform", ember);
+  move(parts["presence-label"], 0, pose.cy + 70 * pose.s * ZOOM.devs, (1 - c) * (1 - t));
 
   const veil = Math.max(mix(0, p.readEnd + 4, read * (1 - a)), mix(0, p.commandEnd + 8, c));
-  document.querySelector(".veil-top").style.transform = `translate3d(0,${(mix(veil, 0, l * (1 - c)) - 300).toFixed(2)}px,0)`;
+  put(parts["veil-top"], "transform", `translate3d(0,${(mix(veil, 0, l * (1 - c)) - 300).toFixed(2)}px,0)`);
   move(talk, -0.3 * ui.W * c, 26 * Math.max(l, a), (1 - smooth(0, 0.7, c)) * (1 - smooth(0, 0.6, l)) * (1 - 0.75 * t) * (1 - smooth(0, 0.6, a)));
-  command.style.visibility = c > 0.001 ? "visible" : "hidden";
-  command.inert = c < 0.5;
-  talk.inert = c > 0.5 || $("shell").classList.contains("collapsed");
-  $("shell").dataset.view = c > 0.5 ? "center" : "chat";
+  put(command, "visibility", c > 0.001 ? "visible" : "hidden");
+  const away = c > 0.5 || shell.classList.contains("collapsed"), view = c > 0.5 ? "center" : "chat";
+  if (command.inert !== c < 0.5) command.inert = c < 0.5;
+  if (talk.inert !== away) talk.inert = away;
+  if (shell.dataset.view !== view) shell.dataset.view = view;
   if (c > 0.001 && c < 0.999 || !commandKids.length) commandKids = [...command.children];
   // Sections slide in from the right, each 10% further out. Lower sections show first and the headline last.
   commandKids.forEach((el, i) => move(el, (1 - c) * ui.W * (1 + 0.1 * i), 0,
@@ -2183,40 +2199,37 @@ function frame(dt) {
   if (c < 0.5) ui.landed = false;
 
   // The faces set their own visibility, so they also fade out with the collapse, as the dock around them does. Between
-  // the two views the icons change over one after another, and those of the view that opens play as they rise.
-  const away = (1 - smooth(0, 0.5, l)) * (1 - smooth(0, 0.4, a));
-  const faces = { stage: document.querySelector(".stage-face"), command: document.querySelector(".command-face") };
-  move(faces.stage, 0, 0, (c < 0.7 ? 1 : 0) * away, true);
-  move(faces.command, 0, 0, (c > 0.3 ? 1 : 0) * away, true);
-  faces.stage.querySelectorAll(".slot").forEach((slot, i) => {
+  // the two views the icons change over one after another, and those of the view that opens gather out of loose grains.
+  const shown = (1 - smooth(0, 0.5, l)) * (1 - smooth(0, 0.4, a));
+  move(stageFace, 0, 0, (c < 0.7 ? 1 : 0) * shown, true);
+  move(commandFace, 0, 0, (c > 0.3 ? 1 : 0) * shown, true);
+  parts.stageSlots.forEach((slot, i) => {
     const gone = smooth(0.06 * i, 0.4 + 0.06 * i, c);
     move(slot, 0, 12 * gone, 1 - gone);
   });
-  faces.command.querySelectorAll(".slot").forEach((slot, i) => {
+  parts.commandSlots.forEach((slot, i) => {
     const here = smooth(0.34 + 0.06 * i, 0.76 + 0.06 * i, c);
     move(slot, 0, 16 * (1 - here), here);
   });
   if (c > 0.4 !== ui.crossed) {
     ui.crossed = c > 0.4;
-    const arts = faces[ui.crossed ? "command" : "stage"].querySelectorAll(".art");
-    if (ui.crossed) arts.forEach((art, i) => RookMotion.play(art, i * 70));
-    else RookMotion.play($("command-open").querySelector(".art"));
+    parts[ui.crossed ? "commandSlots" : "stageSlots"].forEach((slot, i) => RookMotes.play(slot.querySelector(".art"), i * 45, true));
   }
-  move(document.querySelector(".listen-face"), 0, 0, smooth(0.5, 1, l) * (1 - smooth(0, 0.4, a)), true);
-  move($("live"), 0, 18 * (1 - l), smooth(0.4, 1, l));
-  move($("back"), -10 * (1 - c), 0, smooth(0.5, 1, c), true);
-  $("link").style.opacity = (1 - smooth(0, 0.4, c)).toFixed(3);
-  const talkKey = $("ask-mic").style;
-  talkKey.transform = `scale(${(1 - 0.05 * v.press.value).toFixed(4)})`;
-  talkKey.setProperty("--wide", l.toFixed(3));
-  talkKey.setProperty("--level", ui.ringLevel.toFixed(3));
-  move($("ask-form"), 0, 10 * (1 - k), k, true);
-  const dock = document.querySelector(".dock");
-  dock.style.opacity = (1 - smooth(0, 0.6, k)).toFixed(3);
-  dock.style.pointerEvents = k > 0.5 ? "none" : "";
+  move(parts["listen-face"], 0, 0, smooth(0.5, 1, l) * (1 - smooth(0, 0.4, a)), true);
+  move(parts.live, 0, 18 * (1 - l), smooth(0.4, 1, l));
+  move(parts.back, -10 * (1 - c), 0, smooth(0.5, 1, c), true);
+  put(parts.link, "opacity", (1 - smooth(0, 0.4, c)).toFixed(3));
+  const talkKey = parts["ask-mic"];
+  put(talkKey, "transform", `scale(${(1 - 0.05 * v.press.value).toFixed(4)})`);
+  put(talkKey, "--wide", l.toFixed(3));
+  parts.talkArt ??= talkKey.querySelector(".art");
+  RookMotes.level(parts.talkArt, ui.ringLevel);
+  move(parts["ask-form"], 0, 10 * (1 - k), k, true);
+  put(parts.dock, "opacity", (1 - smooth(0, 0.6, k)).toFixed(3));
+  put(parts.dock, "pointer-events", k > 0.5 ? "none" : "");
   const named = (1 - smooth(0.35, 0.7, read)) * (1 - smooth(0, 0.35, c)) * (1 - smooth(0, 0.5, l)) * (1 - smooth(0.2, 0.8, t));
-  $("labels").style.opacity = named.toFixed(3);
-  $("labels").style.visibility = named > 0.02 ? "visible" : "hidden";
+  put(parts.labels, "opacity", named.toFixed(3));
+  put(parts.labels, "visibility", named > 0.02 ? "visible" : "hidden");
   return true;
 }
 
@@ -2337,7 +2350,7 @@ function syncViews() {
   ui.view.ring.to((app.presence?.flights?.length ?? 0) > 0 ? 1 : 0);
   const talk = $("ask-mic");
   const stop = listening || voice.playing;
-  if (!stop && talk.dataset.face === "stop") RookMotion.play(talk.querySelector(".art"));
+  RookMotes.form(talk.querySelector(".art"), listening ? "wave" : stop ? "stop" : "");
   talk.dataset.face = stop ? "stop" : "talk";
   talk.setAttribute("aria-label", listening ? "Send" : voice.playing ? "Stop Rook speaking and talk" : "Talk to Rook");
   talk.setAttribute("aria-pressed", String(listening));
@@ -2400,7 +2413,7 @@ function openType({ subject = null, text = null } = {}) {
     field.dispatchEvent(new Event("input"));
   }
   ui.view.type.to(1);
-  $("ask-form").style.visibility = "visible";
+  put($("ask-form"), "visibility", "visible");
   field.focus({ preventScroll: true });
   const at = field.value.length;
   try { field.setSelectionRange(at, at); } catch { /* Not every field takes a selection. */ }
@@ -2409,7 +2422,7 @@ function openType({ subject = null, text = null } = {}) {
 
 function closeType() {
   ui.view.type.to(0);
-  RookMotion.play($("type-open").querySelector(".art"));
+  RookMotes.play($("type-open").querySelector(".art"));
   $("ask-text").blur();
   settleBackGuard();
 }
@@ -2832,7 +2845,7 @@ function setupStage() {
     onclose: () => {
       if (ui.preview) { ui.preview = null; previewVoice(false); renderPresence(); }
       ui.view.themes.to(0);
-      RookMotion.play($("themes-open").querySelector(".art"));
+      RookMotes.play($("themes-open").querySelector(".art"));
       settleBackGuard();
     },
   });
@@ -2842,7 +2855,7 @@ function setupStage() {
   });
   // An icon answers the finger at once, before the tap ends.
   document.querySelector(".dock").addEventListener("pointerdown", (e) => {
-    RookMotion.play(e.target.closest("button")?.querySelector(".art"));
+    RookMotes.play(e.target.closest("button")?.querySelector(".art"));
   });
   document.querySelector(".stage-face").addEventListener("click", (e) => {
     const what = e.target.closest("[data-do]")?.dataset.do;
@@ -2878,9 +2891,11 @@ function setupStage() {
     spring.to = (...args) => { to(...args); wake(); };
     spring.jump = (...args) => { jump(...args); wake(); };
   }
+  RookMotes.mount();
   measure();
   new ResizeObserver(() => { measure(); wake(); }).observe($("shell"));
-  $("talk").addEventListener("scroll", wake, { passive: true });
+  // The scroll place is kept here, so no frame has to ask for it and make the page work out its styles early.
+  $("talk").addEventListener("scroll", () => { ui.top = $("talk").scrollTop; wake(); }, { passive: true });
   document.addEventListener("visibilitychange", wake);
   if (window.RookCommand) {
     $("detail").removeAttribute("inert");
@@ -2894,7 +2909,7 @@ function setupStage() {
           const more = count > Number(badge.textContent);
           badge.textContent = count ? String(count) : "";
           if (!more) continue;
-          RookMotion.play(badge.parentElement.querySelector(".art"));
+          RookMotes.play(badge.parentElement.querySelector(".art"));
           RookMotion.animate(badge, [{ transform: "scale(.4)" }, { transform: "scale(1.18)", offset: 0.45 }, { transform: "none" }]);
         }
       },
@@ -2904,9 +2919,10 @@ function setupStage() {
         lit.toggleAttribute("data-slide", Boolean(document.querySelector('.command-face [aria-pressed="true"]')));
         for (const b of document.querySelectorAll(".command-face [data-focus]")) {
           b.setAttribute("aria-pressed", String(b.dataset.focus === section));
+          RookMotes.light(b.querySelector(".art"), b.dataset.focus === section);
           if (b.dataset.focus !== section) continue;
           lit.dataset.at = section;
-          RookMotion.play(b.querySelector(".art"));
+          RookMotes.play(b.querySelector(".art"));
         }
         commandKids = [...$("command").children];
         ui.key = "";

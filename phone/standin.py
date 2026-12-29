@@ -41,7 +41,7 @@ from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 FILES = {"/": "index.html", "/tokens.css": "tokens.css", "/app.css": "app.css",
-         "/native-bridge.js": "native-bridge.js", "/motion.js": "motion.js",
+         "/native-bridge.js": "native-bridge.js", "/motion.js": "motion.js", "/motes.js": "motes.js",
          "/app.js": "app.js", "/presence.js": "presence.js", "/pwa.js": "pwa.js",
          "/forms.json": "forms.json", "/icon.svg": "icon.svg", "/manifest.webmanifest": "manifest.webmanifest"}
 for asset in ("fonts/hanken-grotesk-latin-wght-normal.woff2", "fonts/literata-latin-opsz-normal.woff2",
@@ -52,9 +52,6 @@ for asset in ("flights.js", "command.js", "theme.js", "orrery.js", "dust-themes.
               "dust-themes.wasm", "dust-themes.json"):
     if (HERE / asset).is_file():
         FILES[f"/{asset}"] = asset
-for asset in ("command", "flights", "flights-lit", "mailbox", "mailbox-lit", "photo", "prs", "prs-lit", "talk",
-          "themes", "type", "work", "work-lit"):
-    FILES[f"/assets/icons/{asset}.webp"] = f"assets/icons/{asset}.webp"
 # The stage's own files, served from the repo's stage folder as the real server serves them.
 FILES.update({"/stage/stage.js": "../stage/stage.js", "/stage/stage.css": "../stage/stage.css",
               "/stage/art/rook-dust.js": "../stage/art/rook-dust.js"})

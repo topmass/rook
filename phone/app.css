@@ -22,7 +22,7 @@ body { margin: 0; min-block-size: 100dvh; background: var(--obsidian); overscrol
 
 [hidden] { display: none !important; }
 
-::selection { background: oklch(82% .13 80 / .32); color: var(--ivory); }
+::selection { background: oklch(80% .13 74 / .32); color: var(--ivory); }
 
 :focus-visible { outline: 2px solid var(--gold-pale); outline-offset: 3px; }
 [data-input="touch"] :focus-visible { outline-color: transparent; }
@@ -157,7 +157,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .host strong { font: 550 15.5px/21px var(--sans); color: var(--ivory); }
 .host small { display: block; font: 400 13px/18px var(--sans); color: var(--quiet); overflow-wrap: anywhere; }
-.host[aria-current="true"] { box-shadow: inset 0 1px 0 var(--highlight), inset 0 0 0 1px oklch(82% .13 80 / .42); }
+.host[aria-current="true"] { box-shadow: inset 0 1px 0 var(--highlight), inset 0 0 0 1px oklch(80% .13 74 / .42); }
 .host:active { background: var(--slab-press); }
 
 /* Buttons: quiet slabs; the one main action is gold. */
@@ -409,7 +409,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .answer pre code { font: inherit; color: var(--ink); }
 .answer li + li { margin-block-start: 6px; }
 .answer li::marker { color: var(--gold); }
-.answer a, .prose a { color: var(--gold-pale); text-decoration: underline; text-decoration-color: oklch(82% .13 80 / .45); text-underline-offset: 3px; overflow-wrap: anywhere; }
+.answer a, .prose a { color: var(--gold-pale); text-decoration: underline; text-decoration-color: oklch(80% .13 74 / .45); text-underline-offset: 3px; overflow-wrap: anywhere; }
 .answer a:active, .prose a:active { color: var(--ivory); }
 /* No italic face ships, so emphasis takes the browser's slant. */
 :is(.answer, .prose, #command, #detail) em { font-synthesis: style; }
@@ -507,7 +507,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   inset-inline-start: 9px;
   inset-block: 30px -3px;
   inline-size: 2px;
-  background: radial-gradient(circle, oklch(82% .13 80 / .5) .8px, transparent 1.15px) 50% 0 / 2px 4px repeat-y;
+  background: radial-gradient(circle, oklch(80% .13 74 / .5) .8px, transparent 1.15px) 50% 0 / 2px 4px repeat-y;
 }
 .step-label { font: 450 16px/24px var(--sans); color: var(--ink); }
 .step-detail { margin-block-start: 2px; font: 400 13px/18px var(--mono); color: var(--quiet); overflow-wrap: anywhere; }
@@ -593,42 +593,17 @@ time, .num { font-variant-numeric: tabular-nums; }
   color: var(--asking);
 }
 
-/* The 3D icons. Each is a sheet of 48 frames in 8 columns; frame 1 is the resting pose and RookMotion.play runs the rest.
- * The object fills two thirds of its frame, so it can swing without being cut, and the margin takes that room back. */
+/* The small icons, drawn in Rook's gold grains by phone/motes.js. Its canvas is wider than the icon, so sparks can leave. */
 .art {
   position: relative;
-  display: block;
+  display: grid;
+  place-content: center;
   flex: none;
   inline-size: 44px;
   block-size: 44px;
   margin: -7px;
-  background-size: 800% 600%;
-  background-position: 0 0;
   pointer-events: none;
 }
-/* The chosen section shows the same frame from its lit sheet, where the accent is gold. */
-.command-face .art::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background-size: inherit;
-  background-position: inherit;
-  opacity: 0;
-}
-[aria-pressed="true"] > .art::after { opacity: 1; }
-.art[data-art="photo"] { background-image: url("/assets/icons/photo.webp"); }
-.art[data-art="type"] { background-image: url("/assets/icons/type.webp"); }
-.art[data-art="themes"] { background-image: url("/assets/icons/themes.webp"); }
-.art[data-art="command"] { background-image: url("/assets/icons/command.webp"); }
-.art[data-art="flights"] { background-image: url("/assets/icons/flights.webp"); }
-.art[data-art="mailbox"] { background-image: url("/assets/icons/mailbox.webp"); }
-.art[data-art="prs"] { background-image: url("/assets/icons/prs.webp"); }
-.art[data-art="work"] { background-image: url("/assets/icons/work.webp"); }
-.art[data-art="talk"] { background-image: url("/assets/icons/talk.webp"); }
-.art[data-art="flights"]::after { background-image: url("/assets/icons/flights-lit.webp"); }
-.art[data-art="mailbox"]::after { background-image: url("/assets/icons/mailbox-lit.webp"); }
-.art[data-art="prs"]::after { background-image: url("/assets/icons/prs-lit.webp"); }
-.art[data-art="work"]::after { background-image: url("/assets/icons/work-lit.webp"); }
 
 /* The dock: one unbroken bar. Talk is a key set into its middle and never moves; only the four slots around it change. */
 .dock {
@@ -724,51 +699,40 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .command-face, .listen-face { visibility: hidden; opacity: 0; }
 
-/* Talk: a smoked glass key with a gold microphone, its corners concentric with the bar's. While Rook hears you it widens
- * and fills with gold, and the bars rise with your voice. */
+/* Talk: a smoked glass key with a gold microphone, its corners concentric with the bar's. While Rook hears you the glass
+ * widens and warms to amber, and the microphone's grains become a wave that follows your voice. The two layers of glass
+ * are always at full width and a clip opens them, so nothing is laid out while the key grows. */
 .talk-button {
+  --shut: calc(32px * (1 - var(--wide, 0)));
   position: absolute;
   inset-block: 8px;
   inset-inline: 0;
   margin-inline: auto;
-  inline-size: calc(var(--talk-inline) + 64px * var(--wide, 0));
+  inline-size: var(--talk-inline);
   border-radius: calc(var(--radius-dock) - 8px);
   display: grid;
   place-items: center;
-  color: var(--gold);
+  color: var(--gold-pale);
   touch-action: none;
-  background: linear-gradient(oklch(17% .009 268), oklch(13.5% .008 268));
-  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--gold) 34%, transparent), 0 1px 0 oklch(94% .03 88 / .08);
   will-change: transform;
 }
-.talk-button::before {
+.talk-button::before, .talk-button::after {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: 0 -32px;
   z-index: -1;
-  border-radius: inherit;
-  background: linear-gradient(oklch(86% .115 85), oklch(80% .13 78));
-  box-shadow: inset 0 1px 0 oklch(97% .05 95 / .7);
-  opacity: var(--wide, 0);
+  clip-path: inset(0 var(--shut) round 24px);
+  background: color-mix(in oklab, var(--gold) calc(36% + 30% * var(--wide, 0)), oklch(15% .009 268));
 }
-.talk-button > * { grid-area: 1 / 1; transition: opacity 160ms linear; }
-.talk-button .halt { inline-size: 18px; block-size: 18px; border-radius: 5px; background: currentColor; }
-.talk-button .hearing { display: flex; align-items: center; gap: 4px; color: var(--on-gold); }
-.hearing i {
-  --reach: .55;
-  inline-size: 4px;
-  block-size: 26px;
-  border-radius: 2px;
-  background: currentColor;
-  scale: 1 calc(.2 + .8 * min(1, var(--level, 0) * var(--reach)));
-  transition: scale 200ms linear;
+.talk-button::after {
+  clip-path: inset(1px calc(var(--shut) + 1px) round 23px);
+  background:
+    linear-gradient(oklch(33% .055 72 / var(--wide, 0)), oklch(21% .034 68 / var(--wide, 0))),
+    linear-gradient(oklch(17% .009 268), oklch(13.5% .008 268));
 }
-.hearing i:nth-child(2), .hearing i:nth-child(4) { --reach: 1; transition-duration: 110ms; }
-.hearing i:nth-child(3) { --reach: 1.4; transition-duration: 50ms; }
-.hearing .icon { inline-size: 22px; block-size: 22px; margin-inline-start: 14px; stroke-width: 2.2; }
-.talk-button :is(.halt, .hearing), .talk-button[data-face="stop"] .art { opacity: 0; }
-.talk-button[data-face="stop"]:not([data-phase="recording"], [data-phase="asking"]) .halt { opacity: 1; }
-.talk-button[data-face="stop"]:is([data-phase="recording"], [data-phase="asking"]) .hearing { opacity: 1; }
+.talk-button > * { grid-area: 1 / 1; }
+.talk-button > .icon { inline-size: 22px; block-size: 22px; translate: 42px 0; stroke-width: 2.2; opacity: 0; transition: opacity 160ms linear; }
+.talk-button:is([data-phase="recording"], [data-phase="asking"]) > .icon { opacity: 1; }
 .talk-button:disabled { cursor: progress; }
 
 /* Rook only: the arrow at the bottom brings the words back. */
@@ -993,7 +957,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 .chip::after { content: ""; position: absolute; inset: -4px 0; }
-.chip[aria-checked="true"] { color: var(--gold-pale); background: oklch(82% .13 80 / .13); box-shadow: inset 0 0 0 1px oklch(82% .13 80 / .42); }
+.chip[aria-checked="true"] { color: var(--gold-pale); background: oklch(80% .13 74 / .13); box-shadow: inset 0 0 0 1px oklch(80% .13 74 / .42); }
 .chip:active { background: var(--slab-press); }
 [data-toggle] {
   display: flex;
@@ -1309,7 +1273,7 @@ body > .rook-pwa-alerts-btn { display: none; }
   .answer-pill:hover, .chip:hover { background: var(--slab-high); }
   .face:hover { background: oklch(94% .03 88 / .03); }
   .button:hover:not(:disabled), .act:hover:not(:disabled) { background: oklch(28% .012 268); }
-  .button-primary:hover:not(:disabled), .act.main:hover:not(:disabled), .send:hover:not(:disabled) { background: oklch(85% .12 82); }
+  .button-primary:hover:not(:disabled), .act.main:hover:not(:disabled), .send:hover:not(:disabled) { background: oklch(84% .12 76); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1317,7 +1281,6 @@ body > .rook-pwa-alerts-btn { display: none; }
   .answer-pill:active, .act:active, .button:active, .chip:active, .theme:active .look, .send:active, .flight:active, .host:active { scale: .97; transition-duration: 90ms; }
   .slot .art { transition: scale 260ms var(--ease-out); }
   .slot:active .art { scale: .92; transition-duration: 90ms; }
-  .command-face .art::after { transition: opacity 200ms linear; }
   .lit { transition: scale var(--spring-settle), opacity 160ms linear; }
   .lit[data-slide] { transition: translate var(--spring-camera), scale var(--spring-settle), opacity 160ms linear; }
   .topbar .icon-button::before { transition: scale 260ms var(--ease-out); }

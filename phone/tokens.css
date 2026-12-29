@@ -33,9 +33,9 @@
   --ivory: oklch(96% .022 88);
   --ink: oklch(87% .017 88);
   --quiet: oklch(70% .014 84);
-  --gold: oklch(82% .13 80);
-  --gold-pale: oklch(92% .08 91);
-  --gold-deep: oklch(66% .13 64);
+  --gold: oklch(80% .13 74);
+  --gold-pale: oklch(91% .075 83);
+  --gold-deep: oklch(64% .13 60);
   --on-gold: oklch(19% .035 68);
 
   /* Status color goes on words, never on whole cards. */

@@ -59,15 +59,16 @@ window.RookOrrery = (() => {
     observer?.observe(canvas);
     const NONE = { rows: null, hues: null, count: 0, offsetY: 0 };
 
-    let homeAt = null, refresh = false;
-    // Copy before WebGL releases the drawing buffer, once settled and again as the camera leaves Home.
+    let homeAt = null, leaving = false;
+    // Copy before WebGL releases the drawing buffer: one planet a frame while Rook rests at Home, so a copy never
+    // lands in the middle of a camera move. A planet still without a portrait gets one as the camera leaves.
     function capture(source, dpr) {
       const theme = RookDust.theme(), koi = theme === "koi-pond";
       const { cx, cy, s } = geometry;
       let changed = false;
       function copy(id, x, y, radius) {
         const cache = known.get(id)?.portraits;
-        if (!cache || (cache[theme] && !refresh) || !radius) return;
+        if (changed || !cache || cache[theme] || !radius) return;
         const reach = radius * (koi ? 1.4 : 2.05) * s;
         const image = cache[theme] ?? document.createElement("canvas");
         image.width = image.height = 162;
@@ -83,7 +84,7 @@ window.RookOrrery = (() => {
       } else {
         const info = flights.info();
         for (const p of info.planets) {
-          if (p.last && (refresh || p.nameA === 1)) copy(p.id, p.last[0], p.last[1] + REST_Y, p.last[3]);
+          if (p.last && (leaving || p.nameA === 1)) copy(p.id, p.last[0], p.last[1] + REST_Y, p.last[3]);
         }
       }
       if (changed) window.dispatchEvent(new Event("rook-portraits"));
@@ -184,11 +185,12 @@ window.RookOrrery = (() => {
       result.afterDraw = null;
       result.portraits = null;
       const home = camera?.s === 1 && window.RookDust && !RookDust.changing();
-      refresh = homeAt !== null && !home && !RookDust.changing();
+      leaving = (homeAt !== null || leaving) && !home && !RookDust.changing();
       homeAt = home ? homeAt ?? t : null;
-      if (refresh || (home && t - homeAt >= 1)) {
+      if (leaving || (home && t - homeAt >= 1)) {
+        leaving = leaving && (camera?.s ?? 1) > 0.8;
         for (const k of known.values()) {
-          if (!k.landed && (refresh || !k.portraits[RookDust.theme()])) {
+          if (!k.landed && !k.portraits[RookDust.theme()]) {
             result.afterDraw = capture;
             if (enabled) result.portraits = flights.portraitFrame(t);
             break;

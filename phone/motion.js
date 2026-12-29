@@ -79,17 +79,6 @@
     return el.animate(frames, reduced() ? { duration: 1 } : { ...easing(kind), fill: "backwards", ...extra });
   }
 
-  // A 3D icon plays its sheet once: 48 frames in 8 columns, at 60 a second. The first and last frames are its resting
-  // pose. A tap while it plays changes nothing, so the motion always settles.
-  const SHEET = Array.from({ length: 49 }, (_, i) => ({
-    offset: i / 48, easing: "step-end",
-    backgroundPosition: `${((i % 48 % 8) / 7) * 100}% ${(Math.floor((i % 48) / 8) / 5) * 100}%`,
-  }));
-  function play(art, delay = 0) {
-    if (!art?.animate || reduced() || art.getAnimations().some((a) => a.id === "play")) return;
-    art.animate(SHEET, { id: "play", duration: 800, delay });
-  }
-
   // Change layout once, then slide: remember where each element is, let the page change, and play the difference.
   function glide(els, change, kind = "settle") {
     const from = els.map((el) => el.getBoundingClientRect().top);
@@ -250,7 +239,7 @@
       tab: { durationMs: easing("camera").duration, easing: easing("camera").easing },
       camera: { ...SPRINGS.camera }, settle: { ...SPRINGS.settle }, press: { ...SPRINGS.press },
     },
-    SPRINGS, Spring, Sheet, sheets, easing, animate, play, glide, below, fold, settleList,
+    SPRINGS, Spring, Sheet, sheets, easing, animate, glide, below, fold, settleList,
     mix, clamp, smooth, rubber, project, reduced, calm,
   };
 })();

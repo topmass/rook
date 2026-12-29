@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="/app.css">
 <script src="/native-bridge.js" defer></script>
 <script src="/motion.js" defer></script>
+<script src="/motes.js" defer></script>
 <script src="/presence.js" defer></script>
 <script src="/flights.js" defer></script>
 <script src="/orrery.js" defer></script>
@@ -233,11 +234,7 @@
     </div>
     <button id="ask-mic" class="talk-button" type="button" aria-pressed="false" aria-label="Talk to Rook">
       <i class="art" data-art="talk" aria-hidden="true"></i>
-      <i class="halt" aria-hidden="true"></i>
-      <span class="hearing" aria-hidden="true">
-        <i></i><i></i><i></i><i></i><i></i>
-        <svg class="icon" viewBox="0 0 24 24"><use href="#i-send"/></svg>
-      </span>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-send"/></svg>
     </button>
   </nav>
 
