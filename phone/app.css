@@ -592,15 +592,26 @@ time, .num { font-variant-numeric: tabular-nums; }
 /* The 3D icons. Each is a sheet of 48 frames in 8 columns; frame 1 is the resting pose and RookMotion.play runs the rest.
  * The object fills two thirds of its frame, so it can swing without being cut, and the margin takes that room back. */
 .art {
+  position: relative;
   display: block;
   flex: none;
-  inline-size: 60px;
-  block-size: 60px;
-  margin: -10px;
+  inline-size: 44px;
+  block-size: 44px;
+  margin: -7px;
   background-size: 800% 600%;
   background-position: 0 0;
   pointer-events: none;
 }
+/* The chosen section shows the same frame from its lit sheet, where the accent is gold. */
+.command-face .art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-size: inherit;
+  background-position: inherit;
+  opacity: 0;
+}
+[aria-pressed="true"] > .art::after { opacity: 1; }
 .art[data-art="photo"] { background-image: url("/assets/icons/photo.webp"); }
 .art[data-art="type"] { background-image: url("/assets/icons/type.webp"); }
 .art[data-art="themes"] { background-image: url("/assets/icons/themes.webp"); }
@@ -610,6 +621,10 @@ time, .num { font-variant-numeric: tabular-nums; }
 .art[data-art="prs"] { background-image: url("/assets/icons/prs.webp"); }
 .art[data-art="work"] { background-image: url("/assets/icons/work.webp"); }
 .art[data-art="talk"] { background-image: url("/assets/icons/talk.webp"); }
+.art[data-art="flights"]::after { background-image: url("/assets/icons/flights-lit.webp"); }
+.art[data-art="mailbox"]::after { background-image: url("/assets/icons/mailbox-lit.webp"); }
+.art[data-art="prs"]::after { background-image: url("/assets/icons/prs-lit.webp"); }
+.art[data-art="work"]::after { background-image: url("/assets/icons/work-lit.webp"); }
 
 /* The dock: one unbroken bar. Talk is a key set into its middle and never moves; only the four slots around it change. */
 .dock {
@@ -625,7 +640,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .tray {
   position: absolute;
   inset: 0;
-  border-radius: var(--radius-sheet);
+  border-radius: var(--radius-dock);
   background: linear-gradient(oklch(22.5% .011 268), oklch(18% .01 268));
   box-shadow: inset 0 1px 0 oklch(94% .03 88 / .14), 0 1px 2px oklch(0% 0 none / .6), 0 16px 32px -12px var(--shadow);
 }
@@ -651,24 +666,24 @@ time, .num { font-variant-numeric: tabular-nums; }
   display: grid;
   justify-items: center;
   align-content: center;
-  gap: 1px;
+  gap: 3px;
   grid-row: 1;
-  font: 600 11.5px/14px var(--sans);
+  font: 550 11px/14px var(--sans);
   color: var(--quiet);
 }
 .slot:active { color: var(--ivory); }
-.slot[aria-pressed="true"] { color: var(--ivory); }
+.slot[aria-pressed="true"] { color: var(--gold-pale); }
 
-/* The chosen section: one lit plate that slides from slot to slot, under the icons. */
+/* The chosen section: one pane of glass that slides from slot to slot, under the icons. */
 .slots > .lit {
   --at: 0;
   --past: 0px;
   grid-area: 1 / 1;
   z-index: -1;
   margin-block: 6px;
-  border-radius: 30px;
-  background: color-mix(in oklch, var(--gold) 15%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in oklch, var(--gold-pale) 26%, transparent);
+  border-radius: calc(var(--radius-dock) - 6px);
+  background: oklch(94% .03 88 / .06);
+  box-shadow: inset 0 0 0 1px var(--hairline);
   translate: calc(var(--at) * 100% + var(--past)) 0;
   scale: .8;
   opacity: 0;
@@ -680,17 +695,17 @@ time, .num { font-variant-numeric: tabular-nums; }
 .badge {
   position: absolute;
   inset-block-start: 5px;
-  inset-inline-start: calc(50% + 13px);
-  min-inline-size: 17px;
-  block-size: 17px;
-  padding-inline: 5px;
-  border-radius: 9px;
+  inset-inline-start: calc(50% + 9px);
+  min-inline-size: 15px;
+  block-size: 15px;
+  padding-inline: 4px;
+  border-radius: 8px;
   background: var(--gold);
   color: var(--on-gold);
-  font: 700 11px/17px var(--sans);
+  font: 700 10px/15px var(--sans);
   text-align: center;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 0 0 2.5px var(--slab-high);
+  box-shadow: 0 0 0 2px var(--slab-high);
 }
 .badge:empty { display: none; }
 .listen-face { grid-template-columns: 1fr calc(var(--talk-inline) + 64px) 1fr; align-items: center; }
@@ -705,38 +720,48 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .command-face, .listen-face { visibility: hidden; opacity: 0; }
 
-/* Talk: a gold key, its corners concentric with the bar's. While Rook hears you it widens, and the bars rise with your voice. */
+/* Talk: a smoked glass key with a gold microphone, its corners concentric with the bar's. While Rook hears you it widens
+ * and fills with gold, and the bars rise with your voice. */
 .talk-button {
   position: absolute;
   inset-block: 8px;
   inset-inline: 0;
   margin-inline: auto;
   inline-size: calc(var(--talk-inline) + 64px * var(--wide, 0));
-  border-radius: calc(var(--radius-sheet) - 8px);
+  border-radius: calc(var(--radius-dock) - 8px);
   display: grid;
   place-items: center;
-  color: var(--on-gold);
+  color: var(--gold);
   touch-action: none;
-  background: linear-gradient(oklch(88% .115 87), oklch(81% .135 78) 60%, oklch(77% .135 74));
-  box-shadow: inset 0 1px 0 oklch(97% .05 95 / .85), inset 0 -2px 3px oklch(52% .12 60 / .5),
-    0 1px 2px oklch(0% 0 none / .55), 0 6px 12px -6px oklch(0% 0 none / .7);
+  background: linear-gradient(oklch(17% .009 268), oklch(13.5% .008 268));
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--gold) 34%, transparent), 0 1px 0 oklch(94% .03 88 / .08);
   will-change: transform;
 }
+.talk-button::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: linear-gradient(oklch(86% .115 85), oklch(80% .13 78));
+  box-shadow: inset 0 1px 0 oklch(97% .05 95 / .7);
+  opacity: var(--wide, 0);
+}
 .talk-button > * { grid-area: 1 / 1; transition: opacity 160ms linear; }
-.talk-button .halt { inline-size: 22px; block-size: 22px; border-radius: 7px; background: currentColor; }
-.talk-button .hearing { display: flex; align-items: center; gap: 4px; }
+.talk-button .halt { inline-size: 18px; block-size: 18px; border-radius: 5px; background: currentColor; }
+.talk-button .hearing { display: flex; align-items: center; gap: 4px; color: var(--on-gold); }
 .hearing i {
   --reach: .55;
-  inline-size: 5px;
-  block-size: 30px;
-  border-radius: 3px;
+  inline-size: 4px;
+  block-size: 26px;
+  border-radius: 2px;
   background: currentColor;
   scale: 1 calc(.2 + .8 * min(1, var(--level, 0) * var(--reach)));
   transition: scale 200ms linear;
 }
 .hearing i:nth-child(2), .hearing i:nth-child(4) { --reach: 1; transition-duration: 110ms; }
 .hearing i:nth-child(3) { --reach: 1.4; transition-duration: 50ms; }
-.hearing .icon { inline-size: 26px; block-size: 26px; margin-inline-start: 14px; stroke-width: 2.2; }
+.hearing .icon { inline-size: 22px; block-size: 22px; margin-inline-start: 14px; stroke-width: 2.2; }
 .talk-button :is(.halt, .hearing), .talk-button[data-face="stop"] .art { opacity: 0; }
 .talk-button[data-face="stop"]:not([data-phase="recording"], [data-phase="asking"]) .halt { opacity: 1; }
 .talk-button[data-face="stop"]:is([data-phase="recording"], [data-phase="asking"]) .hearing { opacity: 1; }
@@ -1105,7 +1130,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   font: 450 15px/22px var(--sans);
   color: var(--ink);
 }
-.command .empty .art { inline-size: 72px; block-size: 72px; pointer-events: auto; }
+.command .empty .art { inline-size: 60px; block-size: 60px; margin: -8px; pointer-events: auto; }
 .find {
   display: none;
   margin: 0 12px 12px;
@@ -1280,6 +1305,7 @@ body > .rook-pwa-alerts-btn { display: none; }
   .answer-pill:active, .act:active, .button:active, .chip:active, .theme:active .look, .send:active, .flight:active, .host:active { scale: .97; transition-duration: 90ms; }
   .slot .art { transition: scale 260ms var(--ease-out); }
   .slot:active .art { scale: .92; transition-duration: 90ms; }
+  .command-face .art::after { transition: opacity 200ms linear; }
   .lit { transition: scale var(--spring-settle), opacity 160ms linear; }
   .lit[data-slide] { transition: translate var(--spring-camera), scale var(--spring-settle), opacity 160ms linear; }
   .topbar .icon-button::before { transition: scale 260ms var(--ease-out); }
