@@ -39,8 +39,9 @@ public final class RookAudio extends Plugin {
         }
     };
 
+    // A call shows in the audio mode, while Rook speaks or records.
     private final AudioManager.OnModeChangedListener calls = Build.VERSION.SDK_INT >= 31 ? change -> {
-        if ("speaking".equals(mode) && (change == AudioManager.MODE_RINGTONE || change == AudioManager.MODE_IN_CALL)) {
+        if (mode != null && (change == AudioManager.MODE_RINGTONE || change == AudioManager.MODE_IN_CALL)) {
             interrupted("call");
         }
     } : null;
@@ -80,8 +81,10 @@ public final class RookAudio extends Plugin {
                 return;
             }
             release();
+            // WebView's AudioFocusDelegate also takes focus inside the app, so a loss is no sign of a call. Only where
+            // the audio mode cannot be heard (before API 31) does a loss still stop the recording.
             AudioManager.OnAudioFocusChangeListener requested = change -> {
-                if (change < 0 && next.equals(mode)) interrupted("focusLost");
+                if (change < 0 && next.equals(mode) && Build.VERSION.SDK_INT < 31) interrupted("focusLost");
             };
             int result;
             if (Build.VERSION.SDK_INT >= 26) {
