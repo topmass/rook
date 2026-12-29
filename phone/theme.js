@@ -1,25 +1,19 @@
-// The phone's theme: which of Devs, Koi Pond and Neo draws Rook, with the owner's icon picks, and the one camera every
-// layer shares. Load it after presence.js, flights.js and orrery.js.
+// The phone's theme: which of Devs, Koi Pond and Neo draws Rook, with the owner's icon picks, and the camera Rook is
+// seen through. Load it after presence.js. Flights are not drawn around Rook here: they are dots in the top bar.
 //
-//   const orrery = RookTheme.attach({ canvas, labels });  // The Orrery, wired to Koi Pond's roster and effects.
-//   RookTheme.apply(snapshot.presence);                    // And each live `presence` event's overlay.
-//   RookTheme.setCamera({ s, cy, rx, ry });                 // Every frame of a camera move: CSS px, s a scale.
-//   RookTheme.positions(width, height, safeTop, sheetTop)   // The design's named camera positions, to blend.
+//   RookTheme.apply(snapshot.presence);         // And each live `presence` event's overlay.
+//   RookTheme.setCamera({ s, cy, rx, ry });      // Every frame of a camera move: CSS px, s a scale.
 //
 // A theme change plays as RookDust's veil: the new theme forms out of sight, then takes over grain by grain.
 "use strict";
 
 window.RookTheme = (() => {
-  const FLIGHTS = { devs: true, "koi-pond": false, neo: true };  // Koi Pond swims its own agents.
   const NAMES = { devs: "devs", koi: "koi-pond", "koi-pond": "koi-pond", koi_pond: "koi-pond", neo: "neo" };
-  let orrery = null;
-  let flightsVisible = true;
   let wanted = null;  // The theme last asked for.
   let icons = {};  // The owner's icon choices, by theme: {speaking: "rotate", thinking: "paper-orb"}.
   const offered = { devs: { thinking: ["lattice", "astrolabe", "spinner"] } };  // Devs has no fetched manifest.
   const manifests = new Map();  // Theme name: its manifest, fetched once.
   const picksCache = new Map();  // Theme name: [key, picks], so a random run is drawn once a choice.
-  let unsubscribe = null;
 
   // The same choices give the same key, in any order and with or without a theme that has none left. The server's
   // answer to a choice then never sets the theme a second time.
@@ -80,24 +74,7 @@ window.RookTheme = (() => {
     }
   }
 
-  // The Orrery, with Koi Pond's agents and effects wired to RookDust, and the flights' grains handed over in a change.
-  function attach(options = {}) {
-    orrery = RookOrrery.create({
-      ...options,
-      onRoster: (roster) => RookDust.roster(roster),
-      onEffect: (effect) => RookDust.effect(effect),
-    });
-    orrery.setLayerEnabled(FLIGHTS[RookDust.theme()]);
-    unsubscribe?.();
-    unsubscribe = RookDust.on(({ phase, to }) => {
-      // Flights arriving light from the change's start. Flights leaving go dark with it, then stop.
-      if (phase === "start" && FLIGHTS[to]) orrery.setLayerEnabled(true);
-      if (phase === "end") orrery.setLayerEnabled(FLIGHTS[to]);
-    });
-    return orrery;
-  }
-
-  // A snapshot's `presence`, or a live `presence` event's overlay: theme and icons, the flights and how they show.
+  // A snapshot's `presence`, or a live `presence` event's overlay: the theme and the icons.
   function apply(o, options) {
     if (!o || typeof o !== "object") return;
     if (Array.isArray(o.themes)) {
@@ -106,56 +83,12 @@ window.RookTheme = (() => {
     const iconsChanged = o.icons && typeof o.icons === "object" && choicesKey(o.icons) !== choicesKey(icons);
     if (iconsChanged) icons = o.icons;
     const theme = typeof o.theme === "string" ? NAMES[o.theme] : null;
-    const change = (theme && theme !== wanted) || iconsChanged
+    return (theme && theme !== wanted) || iconsChanged
       ? setTheme(theme || wanted || RookDust.theme(), options) : null;
-    if (typeof o.planet_colors === "boolean") RookDust.setInputs({ family: o.planet_colors });
-    if (!orrery) return change;
-    if (typeof o.flights_view === "string") {
-      flightsVisible = o.flights_view !== "off";
-      orrery.setView(o.flights_view);
-    }
-    if (typeof o.flight_titles === "string") orrery.setTitles(o.flight_titles);
-    if (typeof o.planet_colors === "boolean") orrery.setColors(o.planet_colors);
-    if (Array.isArray(o.send)) orrery.send(o.send);
-    if (Array.isArray(o.flights)) {
-      orrery.apply(o.flights);
-    }
-    if (Array.isArray(o.flights) || o.flights_view) {
-      const show = flightsVisible && (o.flights?.length ?? orrery.roster()?.agents.length) > 0;
-      RookDust.setInputs({ show_agents: show, open: show ? 1 : 0 });
-    }
-    if (o.flight_pulse && typeof o.flight_pulse === "object") orrery.pulse(o.flight_pulse.id, o.flight_pulse.way);
-    return change;
   }
 
-  // The one camera: Rook, the ring and the names move together, and the canvas is never remounted or scaled by CSS.
-  function setCamera(camera) {
-    if (orrery) orrery.setCamera(camera);
-    else RookPresence.setCamera(camera);
-  }
+  // The canvas is never remounted or scaled by CSS: the engine draws Rook at the camera's scale.
+  const setCamera = (camera) => RookPresence.setCamera(camera);
 
-  // The design's camera positions (section 6): width and height of the app, the safe top inset and, for Themes, the
-  // top of the theme sheet. Blend their four numbers, never two pictures.
-  function positions(width, height, safe = 0, sheetTop = height * 0.45) {
-    const top = safe + 44;
-    const ry = Math.min(183, Math.max(113, (0.592 * height - top - 110) / 2));
-    const home = { s: 1, cy: top + 30 + ry, rx: width / 2 - 58, ry };
-    const listenCy = 0.395 * height;
-    const free = (sheetTop - safe) / 2;
-    return {
-      home,
-      reading: { s: 0.56, cy: top + 62, rx: width / 2 - 46, ry: 45 },
-      listening: { s: 1.14, cy: listenCy, rx: width / 2 - 42, ry: Math.min(ry + 24, listenCy - top - 22) },
-      themes: { s: 0.84, cy: safe + free + 6, rx: width / 2 - 62, ry: Math.min(126, free - 44) },
-      command: { s: 0.4, cy: safe + 58, rx: 112, ry: 30 },
-    };
-  }
-
-  function mix(a, b, w) {
-    return { s: a.s + (b.s - a.s) * w, cy: a.cy + (b.cy - a.cy) * w, rx: a.rx + (b.rx - a.rx) * w,
-             ry: a.ry + (b.ry - a.ry) * w };
-  }
-
-  return { attach, apply, setTheme, setCamera, positions, mix, theme: () => wanted ?? RookDust.theme(),
-           portraits: paint => orrery?.portraits(paint), orrery: () => orrery };
+  return { apply, setTheme, setCamera, theme: () => wanted ?? RookDust.theme() };
 })();

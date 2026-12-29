@@ -245,10 +245,6 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .camera-engine .dust-canvas { inline-size: 100%; block-size: 100%; transform: none !important; }
 
-.labels { position: absolute; inset: 0; pointer-events: none; }
-.labels > * { pointer-events: auto; }
-.labels .asking::after { content: "Needs you"; display: block; font: 450 12px/15px var(--sans); color: var(--asking); }
-
 /* A tap on Rook talks; a pull down on Rook leaves Rook alone. The circle follows the camera. */
 .presence {
   position: absolute;
@@ -284,6 +280,8 @@ time, .num { font-variant-numeric: tabular-nums; }
   font: 500 13px/18px var(--sans);
   color: var(--quiet);
 }
+.link:has(+ .aloft:not([hidden])) { max-inline-size: calc(50% - 72px); }
+.link > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { inline-size: 7px; block-size: 7px; border-radius: 50%; background: var(--quiet); flex: none; }
 [data-link="up"] .link .dot { background: var(--good); }
 [data-link="down"] .link .dot { background: var(--asking); }
@@ -604,26 +602,42 @@ time, .num { font-variant-numeric: tabular-nums; }
   color: var(--asking);
 }
 
-/* The small icons, drawn in Rook's gold grains by phone/motes.js. Its canvas is wider than the icon, so sparks can leave. */
+/* The bar's icons, drawn by phone/glyphs.js. One stroke weight, a trace of fill for depth, and gold when chosen. */
 .art {
+  --ground: oklch(19.5% .01 268);
+  --tone: 9%;
   position: relative;
   display: grid;
-  place-content: center;
+  place-items: center;
   flex: none;
-  inline-size: 44px;
-  block-size: 44px;
-  margin: -7px;
+  inline-size: 28px;
+  block-size: 28px;
   pointer-events: none;
 }
+.dock .glyph, #command .glyph {
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.glyph .tone { fill: color-mix(in oklab, currentColor var(--tone), var(--ground)); }
+.glyph .solid { fill: currentColor; stroke: none; }
+.slot .glyph { transition: color 180ms linear; }
+.slot .glyph .tone { transition: fill 180ms linear; }
 
-/* The dock: one unbroken bar. Talk is a key set into its middle and never moves; only the four slots around it change. */
+/* The dock: one floating bar. Talk is the gold key set into its middle and never moves; only the four slots around it
+ * change. */
 .dock {
   position: absolute;
   inset-inline: 12px;
   inset-block-end: var(--dock-gap);
   block-size: var(--dock-block);
   inline-size: auto;
-  max-inline-size: 40rem;
+  max-inline-size: 28rem;
   margin-inline: auto;
   will-change: opacity;
 }
@@ -631,14 +645,18 @@ time, .num { font-variant-numeric: tabular-nums; }
   position: absolute;
   inset: 0;
   border-radius: var(--radius-dock);
-  background: linear-gradient(oklch(22.5% .011 268), oklch(18% .01 268));
-  box-shadow: inset 0 1px 0 oklch(94% .03 88 / .14), 0 1px 2px oklch(0% 0 none / .6), 0 16px 32px -12px var(--shadow);
+  background: linear-gradient(oklch(21.5% .011 268), oklch(17.5% .01 268));
+  box-shadow:
+    inset 0 1px 0 oklch(94% .03 88 / .13),
+    inset 0 0 0 1px oklch(94% .03 88 / .055),
+    0 2px 6px oklch(0% 0 none / .5),
+    0 18px 40px -10px oklch(0% 0 none / .85);
 }
 .slots {
-  --middle: calc(var(--talk-inline) + 8px);
+  --middle: calc(var(--talk-inline) + 12px);
   position: absolute;
   inset: 0;
-  padding-inline: 8px;
+  padding-inline: 6px;
   display: grid;
   grid-template-columns: 1fr 1fr var(--middle) 1fr 1fr;
   will-change: transform, opacity;
@@ -656,13 +674,16 @@ time, .num { font-variant-numeric: tabular-nums; }
   display: grid;
   justify-items: center;
   align-content: center;
-  gap: 3px;
+  gap: 4px;
   grid-row: 1;
   font: 550 11px/14px var(--sans);
+  letter-spacing: .005em;
   color: var(--quiet);
 }
-.slot:active { color: var(--ivory); }
-.slot[aria-pressed="true"] { color: var(--gold-pale); }
+.slot .art { color: var(--ink); }
+.slot:active, .slot:active .art { color: var(--ivory); }
+.slot[aria-pressed="true"] { color: var(--ivory); }
+.slot[aria-pressed="true"] .art { --tone: 30%; color: var(--gold); }
 
 /* The chosen section: one pane of glass that slides from slot to slot, under the icons. */
 .slots > .lit {
@@ -672,10 +693,10 @@ time, .num { font-variant-numeric: tabular-nums; }
   z-index: -1;
   margin-block: 6px;
   border-radius: calc(var(--radius-dock) - 6px);
-  background: oklch(94% .03 88 / .06);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  background: linear-gradient(oklch(94% .03 88 / .1), oklch(94% .03 88 / .055));
+  box-shadow: inset 0 1px 0 oklch(94% .03 88 / .1);
   translate: calc(var(--at) * 100% + var(--past)) 0;
-  scale: .8;
+  scale: .86;
   opacity: 0;
 }
 .slots:has([aria-pressed="true"]) > .lit { scale: 1; opacity: 1; }
@@ -684,21 +705,21 @@ time, .num { font-variant-numeric: tabular-nums; }
 .lit[data-at="work"] { --at: 3; --past: var(--middle); }
 .badge {
   position: absolute;
-  inset-block-start: 5px;
-  inset-inline-start: calc(50% + 9px);
-  min-inline-size: 15px;
-  block-size: 15px;
+  inset-block-start: 8px;
+  inset-inline-start: calc(50% + 6px);
+  min-inline-size: 16px;
+  block-size: 16px;
   padding-inline: 4px;
   border-radius: 8px;
   background: var(--gold);
   color: var(--on-gold);
-  font: 700 10px/15px var(--sans);
+  font: 700 10.5px/16px var(--sans);
   text-align: center;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 0 0 2px var(--slab-high);
+  box-shadow: 0 0 0 2px oklch(20.5% .011 268);
 }
 .badge:empty { display: none; }
-.listen-face { grid-template-columns: 1fr calc(var(--talk-inline) + 64px) 1fr; align-items: center; }
+.listen-face { grid-template-columns: 1fr calc(var(--talk-inline) + 72px) 1fr; align-items: center; }
 .listen-face > #cancel { grid-column: 1; }
 .listen-face > .clock { grid-column: 3; }
 .listen-face .slot, .listen-face .clock {
@@ -706,15 +727,17 @@ time, .num { font-variant-numeric: tabular-nums; }
   display: grid;
   place-items: center;
   font: 550 15px/20px var(--sans);
+  letter-spacing: 0;
   color: var(--ink);
 }
 .command-face, .listen-face { visibility: hidden; opacity: 0; }
 
-/* Talk: a smoked glass key with a gold microphone, its corners concentric with the bar's. While Rook hears you the glass
- * widens and warms to amber, and the microphone's grains become a wave that follows your voice. The two layers of glass
- * are always at full width and a clip opens them, so nothing is laid out while the key grows. */
+/* Talk: the one gold thing in the bar, its corners concentric with the bar's. While Rook hears you the key widens, the
+ * microphone gives way to a wave that follows your voice, and an arrow says that the next tap sends. Both layers are
+ * always at full width and a clip opens them, so nothing is laid out while the key grows. */
 .talk-button {
-  --shut: calc(32px * (1 - var(--wide, 0)));
+  --spread: 34px;
+  --shut: calc(var(--spread) * (1 - var(--wide, 0)));
   position: absolute;
   inset-block: 8px;
   inset-inline: 0;
@@ -723,28 +746,92 @@ time, .num { font-variant-numeric: tabular-nums; }
   border-radius: calc(var(--radius-dock) - 8px);
   display: grid;
   place-items: center;
-  color: var(--gold-pale);
+  color: var(--on-gold);
   touch-action: none;
   will-change: transform;
 }
 .talk-button::before, .talk-button::after {
   content: "";
   position: absolute;
-  inset: 0 -32px;
+  inset: 0 calc(var(--spread) * -1);
   z-index: -1;
-  clip-path: inset(0 var(--shut) round 24px);
-  background: color-mix(in oklab, var(--gold) calc(36% + 30% * var(--wide, 0)), oklch(15% .009 268));
+  clip-path: inset(0 var(--shut) round 26px);
+  background: linear-gradient(oklch(91% .085 84), oklch(76% .13 71) 40%, oklch(66% .13 62));
 }
 .talk-button::after {
-  clip-path: inset(1px calc(var(--shut) + 1px) round 23px);
-  background:
-    linear-gradient(oklch(33% .055 72 / var(--wide, 0)), oklch(21% .034 68 / var(--wide, 0))),
-    linear-gradient(oklch(17% .009 268), oklch(13.5% .008 268));
+  clip-path: inset(1px calc(var(--shut) + 1px) round 25px);
+  background: linear-gradient(oklch(82% .122 77), oklch(74.5% .135 69));
 }
 .talk-button > * { grid-area: 1 / 1; }
-.talk-button > .icon { inline-size: 22px; block-size: 22px; translate: 42px 0; stroke-width: 2.2; opacity: 0; transition: opacity 160ms linear; }
-.talk-button:is([data-phase="recording"], [data-phase="asking"]) > .icon { opacity: 1; }
+.talk-button .art { --ground: transparent; inline-size: 29px; block-size: 29px; }
+.talk-button .glyph { stroke-width: 1.75; }
+.talk-button .capsule { x: 8.9px; y: 2.9px; width: 6.2px; height: 11.2px; rx: 3.1px; fill: currentColor; stroke: none; }
+.talk-button [data-face="stop"] .capsule { x: 6.8px; y: 6.8px; width: 10.4px; height: 10.4px; rx: 2.6px; }
+.talk-button [data-face="stop"] .cradle { opacity: 0; scale: .6; }
+.talk-button [data-face="wave"] :is(.capsule, .cradle) { opacity: 0; scale: .5; }
+.talk-button .capsule { transform-origin: 12px 12px; }
+.talk-button .voice { opacity: 0; translate: -13px 0; stroke-width: 2; }
+.talk-button [data-face="wave"] .voice { opacity: 1; }
+.talk-button > .icon { inline-size: 23px; block-size: 23px; translate: 42px 0; stroke-width: 2.1; opacity: 0; scale: .6; }
+.talk-button:is([data-phase="recording"], [data-phase="asking"]) > .icon { opacity: 1; scale: 1; }
 .talk-button:disabled { cursor: progress; }
+
+/* Flights as lines of dots, one line each. A mask cuts the dots out of the whole block, and under it one strip of light
+ * per line slides along, so the browser's compositor moves everything and no frame needs the page. */
+.lanes {
+  --pitch: 6px;
+  display: grid;
+  flex: none;
+  align-self: center;
+  align-content: start;
+  inline-size: calc(5 * var(--pitch));
+  mask: radial-gradient(circle at center, #000 33%, transparent 41%) 0 0 / var(--pitch) var(--pitch);
+}
+.lanes > i {
+  --light: var(--gold);
+  position: relative;
+  block-size: var(--pitch);
+  overflow: clip;
+  background: color-mix(in oklab, var(--light) 32%, var(--obsidian));
+}
+.lanes > i::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline: 0;
+  background: linear-gradient(90deg, transparent, var(--light) 52%, color-mix(in oklab, var(--light) 55%, var(--ivory)) 70%, transparent);
+}
+.lanes > [data-state="asking"] { --light: var(--asking); }
+.lanes > [data-state="landed"] { --light: var(--good); }
+.lanes > i:not([data-state="working"])::before { background: var(--light); }
+[data-colors] .lanes > [data-state="working"][data-agent="codex"] { --light: var(--agent-codex); }
+[data-colors] .lanes > [data-state="working"][data-agent="antigravity"] { --light: var(--agent-antigravity); }
+[data-colors] .lanes > [data-state="working"][data-agent="claude"] { --light: var(--agent-claude); }
+
+/* The flights that are up, at one fixed place in the top bar. A tap opens them in Command Center. */
+.aloft {
+  position: absolute;
+  inset-inline-start: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  block-size: 34px;
+  padding-inline: 12px 14px;
+  border-radius: 17px;
+  background: linear-gradient(oklch(20.5% .01 268), oklch(17% .009 268));
+  box-shadow: inset 0 1px 0 var(--highlight), inset 0 0 0 1px oklch(94% .03 88 / .05);
+  font: 550 13px/18px var(--sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.aloft::before { content: ""; position: absolute; inset: -5px -6px; }
+.aloft[data-asking] { color: var(--asking); }
+/* Out of touch, the dots hold still and the words leave: the count may be old. */
+.shell:not([data-link="up"]) #aloft-text { display: none; }
+.shell:not([data-link="up"]) .aloft { padding-inline: 12px; }
+.shell:not([data-link="up"]) .link { max-inline-size: calc(50% - 32px); }
 
 /* Rook only: the arrow at the bottom brings the words back. */
 .expand {
@@ -1010,17 +1097,25 @@ time, .num { font-variant-numeric: tabular-nums; }
 .all:active { color: var(--ivory); }
 .section > header:has(.is-back) { margin-block-end: 8px; }
 .all.is-back {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
-  margin-inline: 0 12px;
-  padding-inline: 8px 16px;
-  border-radius: var(--target);
-  background: var(--slab-high);
-  box-shadow: inset 0 0 0 1px var(--edge), 0 2px 6px var(--shadow);
-  color: var(--gold-pale);
+  gap: 1px;
+  margin-inline: -4px 14px;
+  padding-inline: 8px 15px;
+  color: var(--ink);
 }
-#command .is-back svg { inline-size: 1.4em; block-size: 1.4em; }
-.all.is-back:active { background: var(--slab-press); color: var(--ivory); }
+.all.is-back::before {
+  content: "";
+  position: absolute;
+  inset: 5px 0;
+  z-index: -1;
+  border-radius: 17px;
+  background: linear-gradient(var(--slab-press), var(--slab-high));
+  box-shadow: inset 0 1px 0 var(--highlight);
+}
+#command .is-back svg { inline-size: 18px; block-size: 18px; stroke-width: 1.8; }
 .flights {
   display: flex;
   gap: 10px;
@@ -1038,14 +1133,15 @@ time, .num { font-variant-numeric: tabular-nums; }
   flex: none;
   inline-size: 158px;
   scroll-snap-align: start;
-  padding: 10px 14px 13px;
+  grid-template-rows: 40px auto;
+  padding: 14px;
   border-radius: var(--radius-flight);
   background: linear-gradient(var(--slab-high), var(--slab));
   box-shadow: inset 0 1px 0 var(--highlight), inset 0 0 0 1px var(--hairline);
   display: grid;
   align-content: start;
 }
-.flight .planet-art { inline-size: 52px; block-size: 52px; margin: -2px 0 2px -7px; }
+.flight .lanes { --pitch: 7px; align-self: start; margin-block: 3px 0; }
 .flight > strong { font: 600 15.5px/20px var(--sans); color: var(--ivory); overflow: clip; text-overflow: ellipsis; white-space: nowrap; }
 .flight span { margin-block-start: 2px; font: 400 13px/17px var(--sans); color: var(--quiet); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: clip; }
 .flight .asking { color: var(--asking); }
@@ -1053,18 +1149,17 @@ time, .num { font-variant-numeric: tabular-nums; }
 [data-focus-on="flights"] .flights, .flights:has(> .flight:only-child) { display: grid; overflow: visible; }
 :is([data-focus-on="flights"] .flight, .flight:only-child) {
   inline-size: 100%;
-  grid-template-columns: 54px 1fr;
+  grid-template-columns: 35px 1fr;
   grid-template-rows: 20px auto;
-  column-gap: 8px;
+  column-gap: 14px;
   padding: 14px;
 }
-:is([data-focus-on="flights"] .flight, .flight:only-child) .planet-art { grid-area: 1 / 1 / 3; margin: -4px 0 -4px -4px; }
+:is([data-focus-on="flights"] .flight, .flight:only-child) .lanes { grid-area: 1 / 1 / 3; align-self: center; margin: 0; }
 .flight:only-child > strong { padding-inline-end: 64px; }
-[data-focus-on="flights"] .flight { grid-template-columns: 54px 1fr auto; }
+[data-focus-on="flights"] .flight { grid-template-columns: 35px 1fr auto; }
 [data-focus-on="flights"] .flight > strong { grid-area: 1 / 2; align-self: baseline; padding-inline-end: 0; }
 [data-focus-on="flights"] .flight time { position: static; grid-area: 1 / 3; align-self: baseline; }
 [data-focus-on="flights"] .flight span { grid-area: 2 / 2 / 3 / -1; }
-.planet-art { display: block; flex: none; overflow: visible; }
 
 .group {
   position: relative;
@@ -1109,7 +1204,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   font: 450 15px/22px var(--sans);
   color: var(--ink);
 }
-.command .empty .art { inline-size: 60px; block-size: 60px; margin: -8px; pointer-events: auto; }
+.command .empty .art { inline-size: 34px; block-size: 34px; color: var(--gold); pointer-events: auto; }
 .find {
   display: none;
   margin: 0 12px 12px;
@@ -1142,8 +1237,8 @@ time, .num { font-variant-numeric: tabular-nums; }
 .kind { display: flex; align-items: center; gap: 8px; block-size: 28px; font: 550 14px/20px var(--sans); color: var(--quiet); }
 .kind svg { inline-size: 19px; block-size: 19px; }
 .kind time { margin-inline-start: auto; font-weight: 450; }
-.kind .planet-art { inline-size: 76px; block-size: 76px; margin-inline: -10px -2px; }
-.kind:has(.planet-art) { block-size: 64px; }
+.kind .lanes { --pitch: 7px; margin-inline-end: 4px; }
+.kind:has(.lanes) { min-block-size: 28px; }
 #detail h2, .flyer { font: 460 25px/32px var(--serif); letter-spacing: -.012em; color: var(--ivory); text-wrap: balance; }
 #detail h2 { padding-block: 8px 14px; }
 .flyer { position: absolute; margin: 0; transform-origin: 0 0; pointer-events: none; will-change: transform; }
@@ -1299,6 +1394,18 @@ body > .rook-pwa-alerts-btn { display: none; }
   .answer-pill:active, .act:active, .button:active, .chip:active, .theme:active .look, .send:active, .flight:active, .host:active { scale: .97; transition-duration: 90ms; }
   .slot .art { transition: scale 260ms var(--ease-out); }
   .slot:active .art { scale: .92; transition-duration: 90ms; }
+  .talk-button .capsule { transition: x 320ms var(--spring-pop), y 320ms var(--spring-pop), width 320ms var(--spring-pop), height 320ms var(--spring-pop), rx 320ms var(--spring-pop), scale 260ms var(--ease-out), opacity 140ms linear; }
+  .talk-button .cradle { transition: scale 260ms var(--ease-out), opacity 140ms linear; }
+  .talk-button .voice { transition: opacity 180ms linear 80ms; }
+  .talk-button > .icon { transition: scale 380ms var(--spring-pop) 60ms, opacity 160ms linear 60ms; }
+  .aloft { transition: scale 260ms var(--ease-out); }
+  .aloft:active { scale: .96; transition-duration: 90ms; }
+  .lanes > [data-state="working"]::before { animation: run 1.9s linear infinite; }
+  .lanes > [data-state="working"]:nth-child(2)::before { animation-duration: 2.3s; animation-delay: -1.5s; }
+  .lanes > [data-state="working"]:nth-child(3)::before { animation-duration: 1.7s; animation-delay: -.6s; }
+  .lanes > [data-state="working"]:nth-child(4)::before { animation-duration: 2.1s; animation-delay: -1.1s; }
+  .lanes > [data-state="asking"]::before { animation: breathe 1.5s var(--ease-both) infinite alternate; }
+  .shell:not([data-link="up"]) .lanes > i::before { animation-play-state: paused; }
   .lit { transition: scale var(--spring-settle), opacity 160ms linear; }
   .lit[data-slide] { transition: translate var(--spring-camera), scale var(--spring-settle), opacity 160ms linear; }
   .topbar .icon-button::before { transition: scale 260ms var(--ease-out); }
@@ -1313,6 +1420,8 @@ body > .rook-pwa-alerts-btn { display: none; }
   .trail::details-content { transition: block-size 280ms var(--ease-out), content-visibility 280ms allow-discrete; }
 }
 
+@keyframes run { from { transform: translateX(-100%); } 78%, to { transform: translateX(100%); } }
+@keyframes breathe { from { opacity: 1; } to { opacity: .3; } }
 @keyframes step-in { from { opacity: 0; translate: 0 4px; } }
 @keyframes glimmer { from { opacity: .35; } }
 @keyframes tick-in { from { opacity: 0; translate: 0 70%; } to { opacity: 1; translate: 0; } }

@@ -2478,7 +2478,7 @@ def check_theme_sync(phone, base, hook):
     sync, colors = '[data-toggle="sync"]', '[data-toggle="planet_colors"]'
     halo, crescent = '[data-choice="horizon-halo"]', '[data-choice="mobius-crescent"]'
     astrolabe, spinner = '[data-choice="astrolabe"]', '[data-choice="spinner"]'
-    phone.wait("!!RookTheme.orrery() && RookDust.theme() === 'neo'")
+    phone.wait("RookDust.theme() === 'neo'")
     phone.js("$('themes-open').click()")
     assert phone.js(f"{theme('neo')} && {checked(sync)} && {checked(halo)} && {checked(colors)}")
     live(hook, "presence", overlay={"icons": {"neo": {"rest": "mobius-crescent"}}})
@@ -2528,7 +2528,7 @@ def check_theme_sync(phone, base, hook):
     live(hook, "presence", overlay={"theme": "koi-pond", "icons": {"koi-pond": {"speaking": "breath-pearls"}},
                                    "planet_colors": True, "flights_view": "always", "flight_titles": "always",
                                    "flights": [{"id": "live", "name": "Flight", "state": "running"}]})
-    phone.wait("RookTheme.orrery()?.roster()?.agents.some(a => a.id === 'live')")
+    phone.wait("!$('aloft').hidden && !!$('aloft-lanes').querySelector('[data-id=live]')")
     assert phone.js(local)
     tap(sync)
     assert phone.js(f"{theme('koi-pond')} && {checked(sync)} && {checked(colors)}")

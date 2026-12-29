@@ -40,22 +40,14 @@
 
   const icon = (name, tone = "") => svg("svg", { class: tone, "aria-hidden": true }, svg("use", { href: "#i-" + name }));
 
-  function planet(flight) {
-    const canvas = el("canvas", "planet-art");
-    canvas.width = canvas.height = 162;
-    canvas.dataset.flight = flight.id;
-    canvas.setAttribute("aria-hidden", "true");
-    return canvas;
-  }
-
-  function paintPlanets() {
-    window.RookTheme?.portraits((id, source, x, y, side) => {
-      for (const canvas of document.querySelectorAll(`.planet-art[data-flight="${CSS.escape(id)}"]`)) {
-        const ctx = canvas.getContext("2d");
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(source, x, y, side, side, 0, 0, canvas.width, canvas.height);
-      }
-    });
+  // A flight as lines of dots: its own line, then one for each helper, four at most.
+  function lanes(flight) {
+    const block = el("i", "lanes");
+    block.setAttribute("aria-hidden", "true");
+    window.RookGlyphs.lanes(block, [flight, ...(flight.children || [])].slice(0, 4).map((f) => ({
+      id: String(f.id), state: ["asking", "landed"].includes(f.state) ? f.state : "working", agent: window.RookGlyphs.agentOf(f),
+    })));
+    return block;
   }
 
   function age(item, ago = false) {
@@ -115,7 +107,7 @@
     }
     const tone = ["live", "done"].includes(item.state) ? "good" : item.state === "waiting" ? "asking"
       : ["sent", "running", "building"].includes(item.state) ? "working" : "info";
-    return [words(item.state), tone, "work"];
+    return [words(item.state), tone, { good: "done", asking: "ask", working: "progress" }[tone] || "todo"];
   }
 
   function action(name, label, main = false, mic = false) {
@@ -133,7 +125,7 @@
     const [label, tone, glyph, main] = status(type, item);
     let row;
     if (type === "flight") {
-      row = el("button", "flight", planet(item), age(item), el("strong", "", ...md(displayTitle(item))),
+      row = el("button", "flight", lanes(item), age(item), el("strong", "", ...md(displayTitle(item))),
         el("span", tone, ...md(item.doing || label)));
     } else {
       const meta = el("span", "meta", el("span", tone, label));
@@ -246,14 +238,13 @@
       const art = el("i", "art");
       art.dataset.art = name;
       art.setAttribute("aria-hidden", "true");
-      art.onpointerdown = () => window.RookMotes.play(art);
+      art.onpointerdown = () => window.RookGlyphs.play(art);
       list.replaceChildren(el("p", "empty", art, el("span", "", empty)));
-      window.RookMotes.mount(list);
+      window.RookGlyphs.mount(list);
     } else {
       const type = { flights: "flight", mailbox: "mail", prs: "pr", work: "work" }[name];
       // The horizontal flight strip is one row.
       list.replaceChildren(...(focused || flights ? rows : rows.slice(0, 2)).map((item, i) => card(type, item, i)));
-      if (flights) paintPlanets();
     }
   }
 
@@ -411,7 +402,7 @@
 
   function openDetail(type, item, from) {
     const [label, tone, glyph, main] = status(type, item);
-    const kind = el("p", "kind", type === "flight" ? planet(item) : icon(glyph, tone),
+    const kind = el("p", "kind", type === "flight" ? lanes(item) : icon(glyph, tone),
       el("span", tone, label), age(item, type === "mail" || type === "pr"));
     const heading = el("h2", "", ...md(displayTitle(item))), body = el("div", "body", kind, heading);
     const foot = type === "mail" ? mailActions(main, true) : el("div", "foot");
@@ -452,7 +443,6 @@
     ctx.haptic("press");
     detail.el.setAttribute("aria-label", heading.textContent);
     detail.el.replaceChildren(el("div", "grab"), body, foot);
-    if (type === "flight") paintPlanets();
     detail.el.inert = false;
     detail.open();
     detail.from = from?.closest("button") || detail.from;
@@ -590,7 +580,6 @@
     summary = el("div", "summary");
     detail = new motion.Sheet(ctx.detailEl, { onmove: (v) => ctx.onSheet(v) });
     bindSwipes();
-    window.addEventListener("rook-portraits", paintPlanets);
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
     window.addEventListener("keydown", (e) => {

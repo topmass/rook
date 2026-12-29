@@ -20,10 +20,8 @@
 <link rel="stylesheet" href="/app.css">
 <script src="/native-bridge.js" defer></script>
 <script src="/motion.js" defer></script>
-<script src="/motes.js" defer></script>
+<script src="/glyphs.js" defer></script>
 <script src="/presence.js" defer></script>
-<script src="/flights.js" defer></script>
-<script src="/orrery.js" defer></script>
 <script src="/theme.js" defer></script>
 <script src="/pwa.js" defer></script>
 <script src="/command.js" defer></script>
@@ -32,98 +30,54 @@
 <body>
 
 <svg class="sprite" aria-hidden="true">
-  <symbol id="i-thinking" viewBox="0 0 24 24">
-    <path d="M12 3.2 19.6 7.6v8.8L12 20.8 4.4 16.4V7.6Z"/><path d="M4.4 7.6 12 12l7.6-4.4M12 12v8.8"/>
-    <path d="M8.2 5.4l7.6 4.4M15.8 5.4 8.2 9.8" stroke-width="1.7" stroke-dasharray="0 2.6"/>
-  </symbol>
-  <symbol id="i-reading" viewBox="0 0 24 24">
-    <path d="M6.5 3.5H14l4 4v13H6.5Z"/><path d="M14 3.5v4h4"/>
-    <path d="M9.5 11.5h5.6M9.5 14.5h5.6M9.5 17.5h3" stroke-width="1.9" stroke-dasharray="0 2.8"/>
-  </symbol>
-  <symbol id="i-searching" viewBox="0 0 24 24">
-    <circle cx="10.5" cy="10.5" r="6.2"/><path d="m15.2 15.2 5 5" stroke-width="2.2"/>
-    <path d="M7.4 9.6a3.4 3.4 0 0 1 2.2-2.3" stroke-width="1.8" stroke-dasharray="0 2.4"/>
-  </symbol>
-  <symbol id="i-running" viewBox="0 0 24 24">
-    <path d="m4.5 6.5 6 5.5-6 5.5" stroke-width="2"/><path d="M13 18h7" stroke-width="2" stroke-dasharray="0 3.4"/>
-  </symbol>
-  <symbol id="i-editing" viewBox="0 0 24 24">
-    <path d="M20 3.6C13.4 4.2 8.6 9 7.6 16.4 14.2 15.8 19 11 20 3.6Z"/><path d="M4 20.4 15 9.4"/>
-    <path d="M10.6 21h9" stroke-width="1.9" stroke-dasharray="0 3"/>
-  </symbol>
-  <symbol id="i-sending" viewBox="0 0 24 24">
-    <path d="M20.6 3.4c-.6 1.8-6.6 7.8-10.2 10.6 2.8-3.6 8.8-9.6 10.2-10.6Z"/>
-    <path d="M18.4 5.6C13 2.8 5.2 6.4 7.6 11.2s-1.6 8.4-4.2 9.4" stroke-width="1.9" stroke-dasharray="0 2.8"/>
-  </symbol>
-  <symbol id="i-launching" viewBox="0 0 24 24">
-    <path d="M4.5 4.5h10M4.5 15.5h10" stroke-width="2.2"/><path d="M6.2 4.5v11M12.8 4.5v11"/>
-    <path d="M6.6 8h5.8M6.6 10.5h5.8M6.6 13h5.8" stroke-width="1.1"/>
-    <path d="M12.8 9.2c4.6-.4 6.6 2.6 6 6.2-.4 2.4.6 4 1.8 5" stroke-width="1.9" stroke-dasharray="0 2.8"/>
-  </symbol>
-  <symbol id="i-waiting" viewBox="0 0 24 24">
-    <path d="M12 3.8a8.2 8.2 0 0 1 8.2 8.2" stroke-width="2"/>
-    <path d="M20.2 12A8.2 8.2 0 1 1 9 4.3" stroke-width="1.8" stroke-dasharray="0 3"/>
-  </symbol>
-  <symbol id="i-showing" viewBox="0 0 24 24">
-    <rect x="3.2" y="5" width="17.6" height="14" rx="1.6"/>
-    <path d="M5.8 7.6h12.4M5.8 16.4h12.4" stroke-width="1.6" stroke-dasharray="0 2.5"/>
-    <path d="M10.6 10.2v3.6l3.2-1.8Z" fill="currentColor" stroke-width="1"/>
-  </symbol>
-  <symbol id="i-drawing" viewBox="0 0 24 24">
-    <path d="M7.2 15.8 11 8.2M13.2 8.1l4.3 5.8M16.4 16.1l-8.2 1.3" stroke-width="1.8" stroke-dasharray="0 2.6"/>
-    <circle cx="12" cy="6" r="2" fill="currentColor"/><circle cx="6.2" cy="17.6" r="2" fill="currentColor"/>
-    <circle cx="18.6" cy="15.6" r="2" fill="currentColor"/>
-  </symbol>
-  <symbol id="i-timing" viewBox="0 0 24 24">
-    <path d="M6.8 3.5h10.4M6.8 20.5h10.4" stroke-width="2"/>
-    <path d="M8.2 3.5c0 4.8 7.6 5.8 7.6 8.5s-7.6 3.7-7.6 8.5M15.8 3.5c0 4.8-7.6 5.8-7.6 8.5s7.6 3.7 7.6 8.5"/>
-    <path d="M12 12.8v3M10.2 18.6h3.6" stroke-width="1.8" stroke-dasharray="0 2.2"/>
-  </symbol>
+  <symbol id="i-thinking" viewBox="0 0 24 24"><path d="M12 3.2 19.6 7.6v8.8L12 20.8 4.4 16.4V7.6Z"/><path d="M4.4 7.6 12 12l7.6-4.4M12 12v8.8"/></symbol>
+  <symbol id="i-reading" viewBox="0 0 24 24"><path d="M7.6 3.5h6.2l4.7 4.7v10.2a2.1 2.1 0 0 1-2.1 2.1H7.6a2.1 2.1 0 0 1-2.1-2.1V5.6a2.1 2.1 0 0 1 2.1-2.1Z"/><path d="M13.6 3.6v4.8h4.8M9 12.6h6M9 16.2h3.8"/></symbol>
+  <symbol id="i-searching" viewBox="0 0 24 24"><circle cx="10.6" cy="10.6" r="6.2"/><path d="m15.3 15.3 4.9 4.9"/></symbol>
+  <symbol id="i-running" viewBox="0 0 24 24"><path d="m4.8 6.8 5.4 5.2-5.4 5.2M12.8 17.2h6.4"/></symbol>
+  <symbol id="i-editing" viewBox="0 0 24 24"><path d="m14.6 5.6 3.8 3.8M4.5 19.5l.9-4.2L15.9 4.8a2.1 2.1 0 0 1 3 0l.3.3a2.1 2.1 0 0 1 0 3L8.7 18.6Z"/></symbol>
+  <symbol id="i-sending" viewBox="0 0 24 24"><path d="M20.7 3.3 3.9 9.2a.75.75 0 0 0-.07 1.38l6.55 3.04 3.04 6.55a.75.75 0 0 0 1.38-.07ZM20.7 3.3 10.4 13.6"/></symbol>
+  <symbol id="i-launching" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="M12 8.4v7.2M8.4 12h7.2"/></symbol>
+  <symbol id="i-waiting" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.6V12l2.9 1.9"/></symbol>
+  <symbol id="i-showing" viewBox="0 0 24 24"><rect x="3.2" y="5" width="17.6" height="14" rx="2.8"/><path d="M10.4 9.4v5.2l4.4-2.6Z" fill="currentColor" stroke-width="1.2"/></symbol>
+  <symbol id="i-drawing" viewBox="0 0 24 24"><path d="M7.4 15.6 11 8.2M13.2 7.8l4.2 6M16.2 16.2l-7.6 1.1"/><circle cx="12" cy="6" r="2.2"/><circle cx="6.2" cy="17.6" r="2.2"/><circle cx="18.6" cy="15.6" r="2.2"/></symbol>
+  <symbol id="i-timing" viewBox="0 0 24 24"><path d="M6.6 3.6h10.8M6.6 20.4h10.8"/><path d="M8 3.6c0 4.8 8 5.6 8 8.4s-8 3.6-8 8.4M16 3.6c0 4.8-8 5.6-8 8.4s8 3.6 8 8.4"/></symbol>
   <symbol id="i-game" viewBox="0 0 24 24">
     <path d="M20.4 3.6 17.6 4.2 9.8 12l2.2 2.2 7.8-7.8Z"/><path d="m7 11.6 5.4 5.4M9.4 15.6l-4.2 4.2" stroke-width="2"/>  </symbol>
-  <symbol id="i-speaking" viewBox="0 0 24 24">
-    <circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="8.4" stroke-width="1.9" stroke-dasharray="0 3.3"/>
-  </symbol>
-  <symbol id="i-tool" viewBox="0 0 24 24">
-    <path d="M18.31 10.43 20.69 10.62 20.69 13.38 18.31 13.57 17.57 15.35 19.12 17.17 17.17 19.12 15.35 17.57 13.57 18.31 13.38 20.69 10.62 20.69 10.43 18.31 8.65 17.57 6.83 19.12 4.88 17.17 6.43 15.35 5.69 13.57 3.31 13.38 3.31 10.62 5.69 10.43 6.43 8.65 4.88 6.83 6.83 4.88 8.65 6.43 10.43 5.69 10.62 3.31 13.38 3.31 13.57 5.69 15.35 6.43 17.17 4.88 19.12 6.83 17.57 8.65Z"/>
-    <circle cx="12" cy="12" r="2.8" stroke-width="1.8" stroke-dasharray="0 2.2"/>
-  </symbol>
+  <symbol id="i-speaking" viewBox="0 0 24 24"><path d="M4.6 10v4M8.3 7.4v9.2M12 4.6v14.8M15.7 7.4v9.2M19.4 10v4"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 24 24"><path d="M18.31 10.43 20.69 10.62 20.69 13.38 18.31 13.57 17.57 15.35 19.12 17.17 17.17 19.12 15.35 17.57 13.57 18.31 13.38 20.69 10.62 20.69 10.43 18.31 8.65 17.57 6.83 19.12 4.88 17.17 6.43 15.35 5.69 13.57 3.31 13.38 3.31 10.62 5.69 10.43 6.43 8.65 4.88 6.83 6.83 4.88 8.65 6.43 10.43 5.69 10.62 3.31 13.38 3.31 13.57 5.69 15.35 6.43 17.17 4.88 19.12 6.83 17.57 8.65Z"/><circle cx="12" cy="12" r="2.8"/></symbol>
   <symbol id="i-dot" viewBox="0 0 24 24">
     <circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"/>
   </symbol>
   <symbol id="i-list" viewBox="0 0 24 24">
     <path d="M9 6.5h11M9 12h11M9 17.5h7"/><path d="M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01" stroke-width="2.6"/>
   </symbol>
-  <symbol id="i-voice" viewBox="0 0 24 24">
-    <path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4Z"/><path d="M15.4 9a4.2 4.2 0 0 1 0 6" />
-    <path d="M18 6.4a8 8 0 0 1 0 11.2" stroke-width="1.9" stroke-dasharray="0 2.8"/>
-  </symbol>
+  <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 9.6h3.2L12 5.6v12.8l-4.8-4H4ZM15.4 9.2a4 4 0 0 1 0 5.6M18 6.6a7.7 7.7 0 0 1 0 10.8"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24">
     <rect x="9" y="3.5" width="6" height="10" rx="3"/>
     <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>
   </symbol>
-  <symbol id="i-photo" viewBox="0 0 24 24">
-    <rect x="3.5" y="5" width="17" height="14" rx="2.4"/><path d="m3.8 16.6 4.6-4.6 4 4 2.4-2.4 5.4 5.2"/>
-    <circle cx="15.6" cy="9.6" r="1.7" stroke-width="1.7" stroke-dasharray="0 2.6"/>
-  </symbol>
+  <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3.5" y="4.8" width="17" height="14.4" rx="3"/><path d="m3.8 16.4 4-4a1.6 1.6 0 0 1 2.3 0l3 3 1.6-1.6a1.6 1.6 0 0 1 2.3 0l3.2 3.2"/><circle cx="15.4" cy="9.2" r="1.3"/></symbol>
   <symbol id="i-stop" viewBox="0 0 24 24">
     <rect x="7.5" y="7.5" width="9" height="9" rx="1.6" fill="currentColor" stroke="none"/>
   </symbol>
-  <!-- The interface's own line icons: a solid stroke for the shape, a dotted stroke for its dust. -->
-  <symbol id="i-type" viewBox="0 0 24 24"><path d="M12 4.5v15M9 4.5h6M9 19.5h6"/><path d="M4 8.5v7M20 8.5v7" stroke-width="1.8" stroke-dasharray="0 3.4"/></symbol>
-  <symbol id="i-pr" viewBox="0 0 24 24"><circle cx="6.5" cy="5.8" r="2.3"/><circle cx="6.5" cy="18.2" r="2.3"/><circle cx="17.5" cy="18.2" r="2.3"/><path d="M6.5 8.4v7.2"/><path d="M17.5 15.4V9.6c0-2.4-1.4-3.8-3.8-3.8h-1.9" stroke-width="1.9" stroke-dasharray="0 2.9"/></symbol>
-  <symbol id="i-work" viewBox="0 0 24 24"><path d="M12 3.6 20.4 8 12 12.4 3.6 8Z"/><path d="m3.9 12.2 8.1 4.2 8.1-4.2" stroke-width="1.9" stroke-dasharray="0 2.9"/><path d="m3.9 16.2 8.1 4.2 8.1-4.2" stroke-width="1.9" stroke-dasharray="0 2.9"/></symbol>
+  <!-- The interface's own line icons, on the bar icons' grid and stroke (phone/glyphs.js). -->
+  <symbol id="i-type" viewBox="0 0 24 24"><rect x="2.9" y="6" width="18.2" height="12" rx="3"/><path d="M7 10h.01M10.3 10h.01M13.7 10h.01M17 10h.01" stroke-width="2"/><path d="M8.8 14.3h6.4"/></symbol>
+  <symbol id="i-pr" viewBox="0 0 24 24"><circle cx="6.3" cy="5.9" r="2.4"/><circle cx="6.3" cy="18.1" r="2.4"/><circle cx="17.7" cy="18.1" r="2.4"/><path d="M6.3 8.3v7.4M17.7 15.7V9.9a4 4 0 0 0-4-4h-2.4M13.7 3.1l-2.8 2.8 2.8 2.8"/></symbol>
+  <symbol id="i-work" viewBox="0 0 24 24"><path d="M8.5 7.3V6.1a2.3 2.3 0 0 1 2.3-2.3h2.4a2.3 2.3 0 0 1 2.3 2.3v1.2"/><rect x="2.9" y="7.3" width="18.2" height="12.4" rx="3.1"/><path d="M3 12.2a21 21 0 0 0 18 0M12 13v2.4"/></symbol>
+  <symbol id="i-done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="m8.4 12.3 2.5 2.5 4.8-5.2"/></symbol>
+  <symbol id="i-progress" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.4a4.6 4.6 0 0 1 0 9.2Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-todo" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 8h8M17.5 8H20M4 16h2.5M12 16h8"/><circle cx="14.7" cy="8" r="2.6"/><circle cx="9.3" cy="16" r="2.6"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="m14.5 5.5-6.5 6.5 6.5 6.5"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M8.2 5.4v13.2a.6.6 0 0 0 .9.5l10.7-6.6a.6.6 0 0 0 0-1L9.1 4.9a.6.6 0 0 0-.9.5Z" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-pause" viewBox="0 0 24 24"><rect x="7" y="5.5" width="3.6" height="13" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.4" y="5.5" width="3.6" height="13" rx="1.2" fill="currentColor" stroke="none"/></symbol>
-  <symbol id="i-snooze" viewBox="0 0 24 24"><path d="M12 7.4V12l3 2"/><path d="M12 3.8a8.2 8.2 0 0 1 8.2 8.2"/><path d="M20.2 12A8.2 8.2 0 1 1 9 4.3" stroke-width="1.9" stroke-dasharray="0 3"/></symbol>
+  <symbol id="i-snooze" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.6V12l2.9 1.9"/></symbol>
   <symbol id="i-dismiss" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.6" cy="10.6" r="6.2"/><path d="m15.3 15.3 4.9 4.9"/></symbol>
-  <symbol id="i-ask" viewBox="0 0 24 24"><path d="M12 3.8a8.2 8.2 0 1 0 0 16.4" stroke-width="1.9" stroke-dasharray="0 3"/><path d="M12 3.8a8.2 8.2 0 0 1 0 16.4"/><path d="M9.9 9.7c.2-1.3 1.1-2 2.3-2s2.2.8 2.2 1.9c0 1.7-2.3 1.8-2.3 3.5M12.1 16h.01" stroke-width="1.9"/></symbol>
+  <symbol id="i-ask" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="M9.8 9.8c.2-1.3 1.1-2.1 2.3-2.1s2.2.8 2.2 2c0 1.7-2.3 1.8-2.3 3.5"/><path d="M12 16.3h.01" stroke-width="2.1"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5.5M6.5 10.8 12 5.3l5.5 5.5"/></symbol>
-  <symbol id="i-github" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10"/><path d="M19.5 4.5 11 13"/><path d="M17 13.5v4.2a1.8 1.8 0 0 1-1.8 1.8H6.3a1.8 1.8 0 0 1-1.8-1.8V8.8A1.8 1.8 0 0 1 6.3 7h4.2" stroke-width="1.9" stroke-dasharray="0 3"/></symbol>
+  <symbol id="i-github" viewBox="0 0 24 24"><path d="M14 4.4h5.6V10M19.4 4.6 11.4 12.6M17.4 13.6v3.8a2.2 2.2 0 0 1-2.2 2.2H6.6a2.2 2.2 0 0 1-2.2-2.2V8.8a2.2 2.2 0 0 1 2.2-2.2h3.8"/></symbol>
 </svg>
 
 <main id="pair" class="pair" hidden>
@@ -156,7 +110,7 @@
   </form>
 </main>
 
-<!-- One continuous place. Layers, bottom to top: words, veils, ember and grains, planet names, controls, sheets. -->
+<!-- One continuous place. Layers, bottom to top: words, veils, ember and grains, controls, sheets. -->
 <div id="shell" class="shell" data-view="chat" data-link="up" data-theme="devs" hidden>
   <main id="talk" class="talk" aria-label="What Rook says and does">
     <div class="air" aria-hidden="true"></div>
@@ -177,7 +131,6 @@
     <div class="ember"></div>
     <canvas id="dust" class="dust-canvas"></canvas>
   </div>
-  <div id="labels" class="labels"></div>
   <button id="presence" class="presence" type="button" aria-label="Talk to Rook" aria-describedby="presence-label"></button>
 
   <header class="topbar">
@@ -185,6 +138,9 @@
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-back"/></svg>
     </button>
     <p id="link" class="link"><i class="dot" aria-hidden="true"></i><span id="link-label">Rook</span></p>
+    <button id="aloft" class="aloft" type="button" aria-controls="command" hidden>
+      <span id="aloft-lanes" class="lanes" aria-hidden="true"></span><span id="aloft-text"></span>
+    </button>
     <button id="gear" class="icon-button" type="button" aria-label="Settings" aria-controls="settings">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-gear"/></svg>
     </button>

@@ -41,7 +41,7 @@ from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 FILES = {"/": "index.html", "/tokens.css": "tokens.css", "/app.css": "app.css",
-         "/native-bridge.js": "native-bridge.js", "/motion.js": "motion.js", "/motes.js": "motes.js",
+         "/native-bridge.js": "native-bridge.js", "/motion.js": "motion.js", "/glyphs.js": "glyphs.js",
          "/app.js": "app.js", "/presence.js": "presence.js", "/pwa.js": "pwa.js",
          "/forms.json": "forms.json", "/icon.svg": "icon.svg", "/manifest.webmanifest": "manifest.webmanifest"}
 for asset in ("fonts/hanken-grotesk-latin-wght-normal.woff2", "fonts/literata-latin-opsz-normal.woff2",

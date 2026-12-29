@@ -756,7 +756,6 @@ function renderPresence() {
   syncViews();
   if (voice.phase !== "recording") $("clock").textContent = "0:00";
   if (typeof RookPresence !== "undefined") RookPresence.set(mood, doing?.kind ?? null, { preview });
-  window.RookTheme?.orrery?.()?.setMood?.(mood, doing?.kind ?? null);
   renderNote();
 }
 
@@ -1985,8 +1984,8 @@ const APPLY = {
     }
     if (overlay?.pack !== undefined && known.theme === undefined) known.theme = overlay.pack;
     if (Object.keys(known).length) applyPresence(known);
-    if (overlay?.send !== undefined || overlay?.flight_pulse !== undefined) {
-      window.RookTheme?.apply?.({ send: overlay.send, flight_pulse: overlay.flight_pulse });
+    for (const e of [...(Array.isArray(overlay?.send) ? overlay.send : []), overlay?.flight_pulse]) {
+      if (e) RookGlyphs.flash($("aloft-lanes"), String(e.flight ?? e.id ?? e));
     }
     dispatchEvent(new CustomEvent("rook:presence", { detail: overlay }));
   },
@@ -2153,8 +2152,8 @@ function closeWork() {
   $("work-open")?.focus({ preventScroll: true });
 }
 
-// The stage. One camera looks at Rook and the ring, and every view is a position for it (DESIGN_SPEC section 6). A
-// position is four numbers: s (Rook's scale), cy (Rook's centre from the top), rx and ry (the ring's radii). Views blend
+// The stage. One camera looks at Rook, and every view is a position for it (DESIGN_SPEC section 6). A position is four
+// numbers: s (Rook's scale), cy (Rook's centre from the top), rx and ry (the room kept around Rook). Views blend
 // these numbers, never two pictures, and everything else follows with transforms and opacity from one frame loop.
 const { Spring, mix, clamp, smooth, rubber, project } = RookMotion;
 const HELD = 260;  // A press on Talk longer than this is a hold: let go and it sends.
@@ -2163,11 +2162,11 @@ const DUST_BOX = 280;  // Until the engine takes the camera, the canvas is this 
 const ui = {
   view: {
     command: new Spring(0, "camera"), listen: new Spring(0, "camera"), themes: new Spring(0, "camera"),
-    alone: new Spring(0, "camera"), ring: new Spring(0, "camera"), type: new Spring(0, "sheet"),
+    alone: new Spring(0, "camera"), type: new Spring(0, "sheet"),
     press: new Spring(0, "press"),
   },
   poses: {}, W: 390, H: 844, SAFE: 0, level: 0, ringLevel: 0, top: 0, last: 0, key: "", pressAt: 0, zoom: 1,
-  airAt: 0, landed: false, crossed: false, preview: null, previewVoice: null, sheets: {}, guard: false, ignorePop: false,
+  airAt: 0, landed: false, preview: null, previewVoice: null, sheets: {}, guard: false, ignorePop: false,
 };
 
 function measure() {
@@ -2177,28 +2176,25 @@ function measure() {
   ui.SAFE = parseFloat(getComputedStyle(document.querySelector(".topbar")).top) || 0;
   const { W, H, SAFE } = ui;
   const top = SAFE + 44;
-  const ry = clamp((H * 0.592 - top - 110) / 2, 113, 183);
   const room = Math.max(300, ($("themes").offsetHeight || 444) - 40);
   const free = (H - SAFE - room) / 2;
   const p = ui.poses;
-  p.home = { s: 1, cy: top + 30 + ry, rx: W / 2 - 58, ry };
-  // No flights: Rook alone, with no empty ring, so the words come up close under Rook.
-  p.bare = { s: 1, cy: top + 30 + 92, rx: W / 2 - 58, ry: 78 };
+  p.home = { s: 1.1, cy: top + 124, rx: W / 2 - 58, ry: 68 };
   p.read = { s: 0.56, cy: top + 62, rx: W / 2 - 46, ry: 45 };
-  p.listen = { s: 1.14, cy: H * 0.395, rx: W / 2 - 42, ry: Math.min(ry + 24, H * 0.395 - top - 22) };
-  p.alone = { s: 1.3, cy: H * 0.42, rx: W / 2 - 36, ry: Math.min(ry + 30, H * 0.42 - top - 22) };
+  p.listen = { s: 1.14, cy: H * 0.395, rx: W / 2 - 42, ry: Math.min(180, H * 0.395 - top - 22) };
+  p.alone = { s: 1.3, cy: H * 0.42, rx: W / 2 - 36, ry: Math.min(180, H * 0.42 - top - 22) };
   p.themes = { s: 0.84, cy: SAFE + free + 6, rx: W / 2 - 62, ry: Math.max(40, Math.min(126, free - 44)) };
-  p.command = { s: 0.4, cy: SAFE + 58, rx: 112, ry: 30 };
+  p.command = { s: 0.34, cy: SAFE + 22, rx: 60, ry: 22 };  // Rook sits in the top bar, between Back and Settings.
   p.readEnd = p.read.cy + p.read.ry + 34;
-  p.commandEnd = SAFE + 112;
+  p.homeEnd = p.home.cy + p.home.ry + 88;
+  p.commandEnd = SAFE + 64;
   $("command").style.setProperty("--command-top", `${p.commandEnd}px`);
+  $("talk").style.setProperty("--air", `${p.homeEnd}px`);
   ui.key = "";
 }
 
 const blend = (a, b, t) => (t <= 0 ? a : { s: mix(a.s, b.s, t), cy: mix(a.cy, b.cy, t), rx: mix(a.rx, b.rx, t), ry: mix(a.ry, b.ry, t) });
-const homePose = () => blend(ui.poses.bare, ui.poses.home, clamp(ui.view.ring.value));
-const homeEnd = () => { const h = homePose(); return h.cy + h.ry + 88; };
-const readingScroll = () => Math.max(0, homeEnd() - ui.poses.readEnd);
+const readingScroll = () => Math.max(0, ui.poses.homeEnd - ui.poses.readEnd);
 
 // A style is written only when it changes, so a frame costs what moves in it and nothing else.
 const written = new WeakMap();
@@ -2215,8 +2211,7 @@ function move(el, x, y, opacity, hide) {
   if (hide) put(el, "visibility", opacity > 0.01 ? "visible" : "hidden");
 }
 
-// The engine takes the camera when it can (Track 2's RookTheme.setCamera draws Rook, the ring, and labels on one
-// full-screen canvas). Until then the canvas is a box around Rook, placed with a transform, drawn sharper when it grows.
+// The engine takes the camera when it can (RookTheme.setCamera draws Rook on one full-screen canvas). Until then the canvas is a box around Rook, placed with a transform, drawn sharper when it grows.
 function applyCamera(pose) {
   const theme = $("shell").dataset.theme;
   if (typeof window.RookTheme?.setCamera === "function") {
@@ -2244,7 +2239,7 @@ let parts = null;  // The page's own elements that frame() moves. They are never
 function frame(dt) {
   const v = ui.view;
   for (const s of Object.values(v)) s.step(dt);
-  parts ??= Object.assign(Object.fromEntries(["shell", "talk", "command", "presence", "presence-label", "live", "back", "link", "ask-mic", "ask-form", "labels"].map((id) => [id, $(id)])),
+  parts ??= Object.assign(Object.fromEntries(["shell", "talk", "command", "presence", "presence-label", "live", "back", "link", "ask-mic", "ask-form", "aloft", "presence-note"].map((id) => [id, $(id)])),
     Object.fromEntries(["ember", "veil-top", "stage-face", "command-face", "listen-face", "dock"].map((name) => [name, document.querySelector("." + name)])));
   const { shell, talk, command } = parts;
   const stageFace = parts["stage-face"], commandFace = parts["command-face"];
@@ -2252,21 +2247,18 @@ function frame(dt) {
   parts.commandSlots ??= [...commandFace.querySelectorAll(".slot")];
   const c = clamp(v.command.value), l = v.listen.value, t = v.themes.value, k = clamp(v.type.value), a = v.alone.value;
   const p = ui.poses;
-  const home = homePose(), end = home.cy + home.ry + 88;
-  if (Math.abs(end - ui.airAt) > 0.5) {  // Changes only when the ring arrives or leaves.
-    ui.airAt = end;
-    talk.style.setProperty("--air", `${end}px`);
-  }
-  const read = clamp(ui.top / Math.max(1, end - p.readEnd));
-  let pose = blend(home, p.read, read * (1 - l) * (1 - a));
+  const read = clamp(ui.top / Math.max(1, readingScroll()));
+  let pose = blend(p.home, p.read, read * (1 - l) * (1 - a));
   pose = blend(pose, p.alone, a);
-  // Rook and the ring clear the way first. Command Center words show only where the ring has already passed.
+  // Rook clears the way first. Command Center words show only where Rook has already passed.
   pose = blend(blend(blend(pose, p.listen, l), p.themes, t), p.command, smooth(0, 0.68, c));
   pose = { ...pose, cx: ui.W / 2 };
   ui.pose = pose;
 
-  // The voice level: the grains in Talk rise with it, smoothed at 16 per second.
+  // The voice level: the wave in Talk rises with it, smoothed at 16 per second.
   ui.ringLevel = mix(ui.ringLevel, voice.phase === "recording" ? ui.level : 0, 1 - Math.exp(-dt * 16));
+  parts.talkArt ??= parts["ask-mic"].querySelector(".art");
+  if (l > 0.01) RookGlyphs.wave(parts.talkArt, ui.ringLevel, RookMotion.reduced() ? 0 : performance.now() / 1000);
   const key = [pose.s, pose.cy, pose.rx, pose.ry, c, l, t, k, a, read, v.press.value, ui.ringLevel, ui.W, ui.H]
     .map((n) => n === 0 || n === 1 ? n : n.toFixed(3)).join(" ");
   if (key === ui.key) return false;
@@ -2294,7 +2286,7 @@ function frame(dt) {
   if (c < 0.5) ui.landed = false;
 
   // The faces set their own visibility, so they also fade out with the collapse, as the dock around them does. Between
-  // the two views the icons change over one after another, and those of the view that opens gather out of loose grains.
+  // the two views the icons change over one after another.
   const shown = (1 - smooth(0, 0.5, l)) * (1 - smooth(0, 0.4, a));
   move(stageFace, 0, 0, (c < 0.7 ? 1 : 0) * shown, true);
   move(commandFace, 0, 0, (c > 0.3 ? 1 : 0) * shown, true);
@@ -2306,25 +2298,18 @@ function frame(dt) {
     const here = smooth(0.34 + 0.06 * i, 0.76 + 0.06 * i, c);
     move(slot, 0, 16 * (1 - here), here);
   });
-  if (c > 0.4 !== ui.crossed) {
-    ui.crossed = c > 0.4;
-    parts[ui.crossed ? "commandSlots" : "stageSlots"].forEach((slot, i) => RookMotes.play(slot.querySelector(".art"), i * 45, true));
-  }
   move(parts["listen-face"], 0, 0, smooth(0.5, 1, l) * (1 - smooth(0, 0.4, a)), true);
   move(parts.live, 0, 18 * (1 - l), smooth(0.4, 1, l));
   move(parts.back, -10 * (1 - c), 0, smooth(0.5, 1, c), true);
   put(parts.link, "opacity", (1 - smooth(0, 0.4, c)).toFixed(3));
+  put(parts["presence-note"], "opacity", (1 - smooth(0, 0.4, c)).toFixed(3));
+  move(parts.aloft, 0, -8 * smooth(0, 0.5, c), (1 - smooth(0, 0.3, c)) * (1 - smooth(0, 0.5, l)), true);
   const talkKey = parts["ask-mic"];
   put(talkKey, "transform", `scale(${(1 - 0.05 * v.press.value).toFixed(4)})`);
   put(talkKey, "--wide", l.toFixed(3));
-  parts.talkArt ??= talkKey.querySelector(".art");
-  RookMotes.level(parts.talkArt, ui.ringLevel);
   move(parts["ask-form"], 0, 10 * (1 - k), k, true);
   put(parts.dock, "opacity", (1 - smooth(0, 0.6, k)).toFixed(3));
   put(parts.dock, "pointer-events", k > 0.5 ? "none" : "");
-  const named = (1 - smooth(0.35, 0.7, read)) * (1 - smooth(0, 0.35, c)) * (1 - smooth(0, 0.5, l)) * (1 - smooth(0.2, 0.8, t));
-  put(parts.labels, "opacity", named.toFixed(3));
-  put(parts.labels, "visibility", named > 0.02 ? "visible" : "hidden");
   return true;
 }
 
@@ -2442,10 +2427,9 @@ function syncViews() {
   ui.view.listen.to(listening ? 1 : 0);
   if (voice.playing || listening) wake();
   ui.view.alone.to($("shell").classList.contains("collapsed") ? 1 : 0);
-  ui.view.ring.to((app.presence?.flights?.length ?? 0) > 0 ? 1 : 0);
   const talk = $("ask-mic");
   const stop = listening || voice.playing;
-  RookMotes.form(talk.querySelector(".art"), listening ? "wave" : stop ? "stop" : "");
+  RookGlyphs.face(talk.querySelector(".art"), listening ? "wave" : stop ? "stop" : "mic");
   talk.dataset.face = stop ? "stop" : "talk";
   talk.setAttribute("aria-label", listening ? "Send" : voice.playing ? "Stop Rook speaking and talk" : "Talk to Rook");
   talk.setAttribute("aria-pressed", String(listening));
@@ -2517,7 +2501,6 @@ function openType({ subject = null, text = null } = {}) {
 
 function closeType() {
   ui.view.type.to(0);
-  RookMotes.play($("type-open").querySelector(".art"));
   $("ask-text").blur();
   settleBackGuard();
 }
@@ -2681,8 +2664,27 @@ function showPresence(p) {
   app.presence = { ...(app.presence ?? {}), ...p };
   if (p.theme && p.theme !== $("shell").dataset.theme) setTheme(p.theme);
   try { window.RookTheme?.apply?.(p); } catch { /* The page keeps its look. */ }
+  drawAloft();
   if (ui.sheets.themes?.shown && (p.theme || p.icons || p.themes || p.planet_colors !== undefined)) refreshThemes();
   syncViews();
+}
+
+// The flights that are up: one line of dots each, four at most, those that need the owner first. The words count them
+// all, or say how many need the owner.
+function drawAloft() {
+  const { flights = [], flights_view, planet_colors } = app.presence;
+  const up = flights_view === "off" ? [] : flights.filter((f) => f?.id && f.state !== "landed");
+  const asking = up.filter((f) => f.state === "asking"), need = asking.length;
+  $("shell").toggleAttribute("data-colors", planet_colors !== false);
+  const pill = $("aloft"), arrives = pill.hidden && up.length > 0;
+  pill.hidden = !up.length;
+  pill.toggleAttribute("data-asking", need > 0);
+  RookGlyphs.lanes($("aloft-lanes"), [...asking, ...up.filter((f) => f.state !== "asking")].slice(0, 4).map((f) => ({
+    id: String(f.id), state: f.state === "asking" ? "asking" : "working", agent: RookGlyphs.agentOf(f),
+  })));
+  $("aloft-text").textContent = need ? `${need} need${need === 1 ? "s" : ""} you` : `${up.length} in flight`;
+  pill.setAttribute("aria-label", `${count(up.length, "flight")} up${need ? `, ${need} waiting for you` : ""}. Open Flights`);
+  if (arrives) RookMotion.animate(pill, [{ opacity: 0, scale: 0.9 }, { opacity: 1, scale: 1 }], "settle");
 }
 
 // A theme changes grain by grain (RookTheme.setTheme loads the manifest and runs RookDust's disperse transition).
@@ -2943,7 +2945,6 @@ function setupStage() {
     onclose: () => {
       if (ui.preview) { ui.preview = null; previewVoice(false); renderPresence(); }
       ui.view.themes.to(0);
-      RookMotes.play($("themes-open").querySelector(".art"));
       settleBackGuard();
     },
   });
@@ -2953,7 +2954,7 @@ function setupStage() {
   });
   // An icon answers the finger at once, before the tap ends.
   document.querySelector(".dock").addEventListener("pointerdown", (e) => {
-    RookMotes.play(e.target.closest("button")?.querySelector(".art"));
+    RookGlyphs.play(e.target.closest("button")?.querySelector(".art"));
   });
   document.querySelector(".stage-face").addEventListener("click", (e) => {
     const what = e.target.closest("[data-do]")?.dataset.do;
@@ -2975,6 +2976,11 @@ function setupStage() {
     settleBackGuard();
   });
   $("gear").addEventListener("click", () => { haptic("press"); openSettings(); });
+  $("aloft").addEventListener("click", () => {
+    haptic("press");
+    if (window.RookCommand?.focused?.() !== "flights") window.RookCommand?.focus?.("flights");
+    go("command");
+  });
   $("close-composer").addEventListener("click", closeType);
   $("subject-clear").addEventListener("click", () => { $("subject").hidden = true; $("subject-text").textContent = ""; });
   $("talk").addEventListener("pointerdown", () => { scrolling++; });
@@ -2989,7 +2995,7 @@ function setupStage() {
     spring.to = (...args) => { to(...args); wake(); };
     spring.jump = (...args) => { jump(...args); wake(); };
   }
-  RookMotes.mount();
+  RookGlyphs.mount();
   measure();
   new ResizeObserver(() => { measure(); wake(); }).observe($("shell"));
   // The scroll place is kept here, so no frame has to ask for it and make the page work out its styles early.
@@ -3007,7 +3013,7 @@ function setupStage() {
           const more = count > Number(badge.textContent);
           badge.textContent = count ? String(count) : "";
           if (!more) continue;
-          RookMotes.play(badge.parentElement.querySelector(".art"));
+          RookGlyphs.play(badge.parentElement.querySelector(".art"));
           RookMotion.animate(badge, [{ transform: "scale(.4)" }, { transform: "scale(1.18)", offset: 0.45 }, { transform: "none" }]);
         }
       },
@@ -3017,10 +3023,9 @@ function setupStage() {
         lit.toggleAttribute("data-slide", Boolean(document.querySelector('.command-face [aria-pressed="true"]')));
         for (const b of document.querySelectorAll(".command-face [data-focus]")) {
           b.setAttribute("aria-pressed", String(b.dataset.focus === section));
-          RookMotes.light(b.querySelector(".art"), b.dataset.focus === section);
           if (b.dataset.focus !== section) continue;
           lit.dataset.at = section;
-          RookMotes.play(b.querySelector(".art"));
+          RookGlyphs.play(b.querySelector(".art"));
         }
         commandKids = [...$("command").children];
         ui.key = "";
@@ -3267,7 +3272,6 @@ async function start() {
   if (typeof window.RookTheme?.setCamera === "function") $("shell").classList.add("camera-engine");
   if (typeof RookPresence !== "undefined") {
     RookPresence.load($("dust")).then(() => {
-      window.RookTheme?.attach?.({ canvas: $("dust"), labels: $("labels") });
       if (ui.pose) applyCamera(ui.pose);
       if (app.presence) window.RookTheme?.apply?.(app.presence);
       renderPresence();
