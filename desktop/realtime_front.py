@@ -568,6 +568,7 @@ TOOL_ACTIVITY = {
     "list_t3_threads": "t3_thread_list",
     "read_t3_thread": "t3_thread_read",
     "list_mailbox": "t3_queue",
+    "add_mailbox_reminder": "t3_queue",
     "list_timers": "timer",
     "recall_memory": "recall",
     "media_control": "media",
@@ -616,6 +617,8 @@ TOOLS = [
           {"thread_id": {"type": "string"}, "machine": {"type": "string"},
            "limit": {"type": "integer", "minimum": 1}}, ("thread_id",)),
     _tool("list_mailbox", "Read open mailbox summaries and the current focus."),
+    _tool("add_mailbox_reminder", "Save a missed answer in the mailbox for a later check-in.",
+          {"summary": {"type": "string"}}, ("summary",)),
     _tool("list_timers", "List timers and scheduled jobs."),
     _tool("recall_memory", "Search past turns and notes or read one Markdown note by filename.",
           {"query": {"type": "string"}, "note": {"type": "string"}}),
@@ -1591,6 +1594,17 @@ class RealtimeFront:
             return {"accepted": False, "already_accepted": True, "handoff_id": handoffs[0], "status": "running_silently"}
         if self._closed:
             return {"error": "This tool is unavailable."}
+        if name == "add_mailbox_reminder":
+            summary = args.get("summary")
+            if not isinstance(summary, str) or not summary.strip():
+                return {"ok": False, "error": "Supply a reminder summary."}
+            try:
+                item = await asyncio.to_thread(mailbox.observe, "reminder", summary)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc) or "The mailbox could not save the reminder."}
+            if item.get("state") in mailbox.CLOSED_STATES:
+                return {"ok": False, "error": "That reminder is already closed."}
+            return {"ok": True, "id": item["id"], "summary": item["summary"]}
         if name in self._plugin_tools:
             if not self.plugin_tool_cb:
                 return {"error": "Plugin tool runner is unavailable."}
@@ -1951,6 +1965,7 @@ class RealtimeFront:
 
             outcomes, manifest, seen = [], [], set()
             acted = False
+            reminder_failed = False
             interrupted = False
             rounds = 0
             round_ms = []
@@ -2075,7 +2090,8 @@ class RealtimeFront:
                                                    name == "answer_t3_question" and args.get("action") == "respond")
                             # A plugin tool may change the desk, so a later failure never replays it on Main Rook.
                             plugin_acts = name in self._plugin_tools and not self._plugin_tools[name].get("read_only")
-                            if not restricted and (name in self.actions or mutating_t3 or plugin_acts):
+                            if not restricted and (name in self.actions or mutating_t3 or plugin_acts
+                                                   or name == "add_mailbox_reminder"):
                                 acted = True
                             call_args = dict(args)
                             if name == "handoff_to_rook" and shots_cb is not None and call_args.get("include_screenshot"):
@@ -2169,6 +2185,8 @@ class RealtimeFront:
                                         round_terminal_only = False
                                     if status in ("failed", "uncertain"):
                                         round_had_error = True
+                        if name == "add_mailbox_reminder" and not result.get("ok"):
+                            reminder_failed = True
                         messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result)})
                     if interrupted:
                         break
@@ -2224,6 +2242,7 @@ class RealtimeFront:
             if audio_wav and self.config.get("warm_prefix"):
                 loop.call_soon(self.schedule_warm)
             return {"ok": True, "spoken": spoken, "audible": audible,
+                    "reminder_failed": reminder_failed,
                     "failed_audio": failed_audio, "thought": "\n".join(thoughts), "tools": used, "handoffs": handoffs,
                     "telemetry": build_telemetry()}
 
@@ -2287,7 +2306,7 @@ async def _check_companion():
              pending_turns=set(), phone_turns=set(), turn_clients={}, permission=None, silenced_turn=None,
              warming=False, handoff=None, cut_waiting=False, turn_reply=None, turn_spoken=[], spoken_from=0,
              turn_started=0, stamp=None, stream_text=None, turn_answer_started=False, speak_thoughts="both",
-             turn_source="typed", turn_sent_quotes={}, pending_quote_calls={}, strip_pass=str)
+             turn_source="typed", turn_sent_quotes={}, pending_quote_calls={}, strip_pass=str, silence_context=lambda: "")
     env["relay"].active_build_threads.return_value = {}
     c.deliveries, c.reply_to = {}, ()
     c.new_delivery = env["new_delivery"].__get__(c)

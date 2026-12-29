@@ -1460,8 +1460,22 @@ class Journal:
     def set_delivery(self, turn, delivery, *, front=False):
         """Keep playback facts independently of whether the request or speech stream has ended."""
         table, key = ("front_turns", "turn_id") if front else ("requests", "turn")
+        if delivery.get("phone") and not delivery["pending"]:
+            # The final answer and the phone's clip receipts can arrive in either order on the journal worker.
+            prior = self.get_delivery(turn)
+            if prior and prior.get("phone"):
+                if not delivery["pieces"]:
+                    if prior["pending"]:  # The phone already reported a cut.
+                        return
+                    delivery = dict(delivery, pieces=prior["pieces"])
+                elif prior.get("phone_answer"):
+                    delivery = dict(delivery, phone_answer=prior["phone_answer"], resolves=prior["resolves"])
         self.write(f"UPDATE {table} SET delivery = ? WHERE {key} = ? AND coalesce(brain, client) = ?",
                    (_delivery_json(delivery), turn, self.client))
+        if delivery.get("phone_answer") and not delivery["pending"]:
+            played = " ".join(piece["heard"] for piece in delivery["pieces"])
+            if played.split() == delivery["phone_answer"].split():
+                return delivery
 
     def get_delivery(self, turn, *, front=False):
         table, key = ("front_turns", "turn_id") if front else ("requests", "turn")

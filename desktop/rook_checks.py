@@ -13736,6 +13736,7 @@ def check_journal(roam_only=False):
     import io
     import sqlite3
     import statistics
+    from unittest.mock import Mock, patch
     global AirtypePipeline
     os.environ.pop("T3CODE_THREAD_ID", None)
     sent, rows, late = [], [], []  # late: a stalled disk lets this turn go on before its row lands.
@@ -13809,7 +13810,7 @@ def check_journal(roam_only=False):
         yield {"type": "result", "user_message_uuids": sorted(c.pending_turns), "result": answer,
                "terminal_reason": "completed"}
 
-    async def talk(c, words, cancelled=False, levels=()):
+    async def talk(c, words, cancelled=False, levels=(), *, bluetooth=False, during=None):
         """The owner's talk key through the real record(): a press, the owner's words, the turn sent. No microphone
         opens. cancelled is a second key that makes it a typing chord, as on a Mac: nothing is sent. levels are the
         microphone levels the recording reads, such as pure digital silence."""
@@ -13821,6 +13822,17 @@ def check_journal(roam_only=False):
         c.screenshot = lambda window: asyncio.sleep(0, ("Images: none.", []))
         released = asyncio.Event()
         released.cancelled = cancelled
+        if bluetooth:
+            lease = SimpleNamespace(source_target="test", sink_target=None, was_default_sink=False)
+            def capture(*args, **kwargs):
+                c.loop.call_soon_threadsafe(released.set)
+                return c.pipeline.start_recording()
+            with (patch.object(headset, "acquire_lease", return_value=(lease, None)),
+                  patch.object(headset, "release_lease"), patch.dict(globals(), start_targeted_recording=capture),
+                  patch.object(c, "_headset_cue_args", return_value=None),
+                  patch.object(c, "smart_turn_detector", return_value=(None, "off"))):
+                await c.record_headset(released, {})
+            return
         press = asyncio.create_task(c.record(released))
         for _ in range(10):
             await asyncio.sleep(0)
@@ -13830,6 +13842,9 @@ def check_journal(roam_only=False):
             await asyncio.sleep(0.01)
         for value in levels:
             c.level_changed(value)
+        if during:
+            assert not c.capture_finished.is_set()
+            await agent(c, result(c, during))
         released.set()
         await press
 
@@ -14135,7 +14150,6 @@ def check_journal(roam_only=False):
         assert [m["content"] for m in front.history[-4::2]] == [
             "[Update from main Rook (alarm)]\nTea is ready.", "[Update from main Rook (timer)]\nThe timer was late."]
         await voice(c)
-        from unittest.mock import Mock, patch
         import runpy
 
         assert parse_audit_outcome(" **PASS** ") == ("PASS", "")
@@ -14604,6 +14618,148 @@ def check_journal(roam_only=False):
         assert (await c.owed())[3], "The press cleared the notices of a turn the owner never heard."
         await agent(c, result(c, "Nothing else.\n\nDetails."))
         await voice(c)
+        # Both recorders must keep the owner's answer when a batch later plays the news it carried.
+        for bluetooth in (False, True):
+            fresh(f"empty-press-{bluetooth}")
+            c = companion()
+            question = "How much memory is free?"
+            await c.submit(question, source="spoken")
+            owner_turn = c.latest_turn
+            c.journal.notice("note", "The service restarted.")
+            notice, = c.journal.notices()
+            reported_news = Mock()
+            entry = (time.time(), "watch", "The build passed.", [time.time(), reported_news, {}])
+            c.carry((), notices=[notice["id"]], along=[entry])
+            await agent(c, result(c, "The build passed. I checked. Eight gigs are free."))
+            await voice(c, end=False)
+            item, wall, _ = c.speech_started
+            c.speech_length = (item, len(c.voice_texts[item]))
+            c.speech_started = (item, wall, time.monotonic() - len("The build passed. ") - 1)
+            with patch.object(c, "log") as events:
+                await talk(c, "", bluetooth=bluetooth)
+                assert not any(e.args[0] == "capture_error" for e in events.call_args_list), events.call_args_list
+                events.assert_any_call("empty_transcript", **({"headset": True} if bluetooth else {}))
+            c.playing.clear()
+            flush(c)
+            assert c.journal.notices() and not reported_news.called and c.inbox.get_nowait()[0] == entry[0]
+            assert c.journal.get_delivery(owner_turn)["pending"] and not c.news_deliveries([entry])
+            await c.submit("The build passed.", source="batch", inbox_entries=[entry[:3]])
+            assert question not in sent[-1] and owner_turn not in c.reply_to
+            c.carry((), news=[entry])
+            await agent(c, result(c, "The build passed."))
+            await voice(c)
+            reported_news.assert_called_once()
+            assert not c.deliveries[owner_turn]["entries"]
+            crash(c)
+            c = companion()
+            assert list(c.deliveries) == [owner_turn]
+            await c.submit("What else?", source="typed")
+            assert question in sent[-1] and "silenced your voice" not in sent[-1]
+            assert 'Played audibly: "The build passed."' in sent[-1] and 'around here (timing estimate): "I checked."' in sent[-1]
+            assert 'Did not play: "Eight gigs are free."' in sent[-1] and 'mailbox add --kind reminder --summary' in sent[-1]
+            await agent(c, result(c, "Eight gigs are free."))
+            assert c.journal.get_delivery(owner_turn)["pending"]
+            await voice(c)
+            assert not c.journal.pending_deliveries()
+
+        for during in (True, False):
+            fresh(f"stream-press-{during}")
+            c = companion()
+            await c.submit("What did you find?", source="typed")
+            c.carry((), news=[(time.time(), "inbox", "A report arrived.", [])])
+            c.say("I checked.")
+            await voice(c, end=False)
+            answer = "I checked. The build passed.\n\nDetails."
+            await talk(c, "", during=answer if during else None)
+            c.playing.clear()
+            if not during:
+                await agent(c, result(c, answer))
+            flush(c)
+            row, = c.journal.pending_deliveries()
+            assert [p["text"] for p in row["delivery"]["pieces"]] == ["I checked.", "The build passed."]
+            assert not c.voice_texts and c.inbox.get_nowait()[1][1] == "A report arrived."
+        # A phone can read the cut. Only a receipt for its entire spoken reply resolves it.
+        await c.submit("And now?", source="typed", client="phone")
+        assert 'Did not play: "The build passed."' in sent[-1]
+        await agent(c, result(c, "Still green."))
+        assert c.journal.pending_deliveries()
+        front = c.realtime_front = realtime_front.RealtimeFront(
+            {}, dispatch_backend=c.submit_backend_handoff, on_speak=c.realtime_speak)
+        async def render_clip(text):
+            return "audio/ogg", text.encode()
+        c.render_speech = render_clip
+        c.phone.voice_turns["mobile"] = "phone"
+        def phone_stream(*args, on_sentence, **kwargs):
+            on_sentence("It passed.")
+            on_sentence("All clear.")
+            return {"content": "It passed. All clear."}
+        with patch.object(front, "_complete_stream", phone_stream):
+            await c.phone_realtime_turn("phone", "mobile", "Is it ready?", "spoken", "On the phone.")
+        assert 'Did not play: "The build passed."' in front.history[-2]["content"]
+        if worker := c.phone.speech_workers.get("mobile"):
+            await worker[2]
+        flush(c)
+        first_clip, last_clip = c.phone.speech_store._items
+        receipt = dict(kind="playback_end", id="first", turn="mobile", clip=first_clip, elapsed=1, duration=1)
+        assert (await c.phone.command("phone", receipt))["ok"] and c.journal.pending_deliveries()
+        assert (await c.phone.command("phone", dict(receipt, id="last", clip=last_clip)))["ok"]
+        flush(c)
+        assert not c.journal.pending_deliveries() and not c.deliveries
+        await front.close()
+        c.realtime_front = None
+        # A watcher must leave the fallback time for the next owner turn.
+        c.silenced_at = time.time()
+        await c.submit("Watch update", source="watch")
+        assert "silenced your voice" not in sent[-1] and c.silenced_at
+        await agent(c, result(c, "PASS"))
+        await c.submit("What changed?", source="typed")
+        assert "silenced your voice" in sent[-1] and not c.silenced_at
+        await agent(c, result(c, "The checks passed."))
+        await voice(c, end=False)
+        await talk(c, "")
+        c.playing.clear()
+        missed = c.latest_turn
+        front = c.realtime_front = realtime_front.RealtimeFront(
+            {}, dispatch_backend=c.submit_backend_handoff, on_speak=c.realtime_speak)
+        async def handoff_receipt(**kwargs):
+            front.queue_audio(kwargs["turn_context"].turn_id, c.realtime_speak_chunk, "Working on it.", first=True,
+                              answer=False)
+            return {"ok": True, "spoken": "Working on it.", "handoffs": ["accepted"]}
+        with patch.object(front, "handle_turn", handoff_receipt):
+            await c.handle_realtime_front("Check the report.")
+        await voice(c)
+        assert list(c.deliveries) == [missed] and c.journal.get_delivery(missed)["pending"]
+        for mode in realtime_front.T3_MODES:
+            assert "add_mailbox_reminder" in {t["function"]["name"] for t in realtime_front.tools_for_mode(mode)}
+        summary = "The checks passed. Review the report."
+        call = {"id": "save", "type": "function", "function": {"name": "add_mailbox_reminder",
+                "arguments": json.dumps({"summary": summary})}}
+        for fails in (True, False):
+            write = patch.object(mailbox, "observe", side_effect=mailbox.Unavailable("Busy")) if fails else contextlib.nullcontext()
+            with write, patch.object(front, "_complete_stream", side_effect=[{"tool_calls": [call]}, {"content": "It is noon."}]):
+                await c.handle_realtime_front("What time is it?")
+            saved = json.loads(front.history[-2]["content"])
+            assert missed in c.deliveries and saved["ok"] == (not fails)
+            await voice(c)
+            assert c.journal.get_delivery(missed)["pending"] == fails
+            if fails:
+                assert saved["error"] and missed in c.deliveries
+        assert saved["summary"] == summary and mailbox.get(saved["id"])["kind"] == "reminder"
+        await front.close()
+        c.realtime_front = None
+        for action in ("stop", "hush", "button"):
+            await c.submit("Another update?", source="typed")
+            await agent(c, result(c, "Nothing changed."))
+            await voice(c, end=False)
+            if action == "button":
+                c.silence_or_stop()
+            else:
+                await talk(c, action)
+            c.playing.clear()
+            flush(c)
+            assert not c.deliveries and not c.journal.pending_deliveries()
+            assert mailbox.get(saved["id"])["state"] == "open"
+
         # A watcher turn that reads two threads, then answers, speaks its answer, and only then is its news told. An
         # answer that is never voiced keeps the news pending, and it comes back; a PASS tells nothing and keeps nothing.
         fresh("watch-speech")
@@ -14739,9 +14895,7 @@ def check_journal(roam_only=False):
         await watch_turn("chord", "The chord thread merged.\n\nDetails.", hear=False)
         await voice(c, end=False)
         await unsettled("chord", "", cancelled=True)
-        # An empty press goes through silence(): it settles only what the owner began to hear. Before the first
-        # sound, over a timer line with the answer queued behind it, and over a timer line after a cut gave the news
-        # back, the news comes back.
+        # An empty press also keeps the news before the first sound or while a timer plays.
         await watch_turn("hush-early", "The hush-early thread merged.\n\nDetails.", hear=False)
         await unsettled("hush-early", "")
         c._speak_timer_line("The tea timer is done.")

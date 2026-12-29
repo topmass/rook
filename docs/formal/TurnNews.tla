@@ -7,7 +7,7 @@
    Run: npx everystate docs/formal/TurnNews.tla (reads TurnNews.cfg). FixSteer, FixNote and FixJoin FALSE give the
    code before each fix; each breaks a promise. Last confirmed against the code at the commit that added it.
    The queue model omits phone turns, dark mode and restarts. PlaybackOK checks the paired mailbox path
-   separately, including repeated cuts, restart, explicit stop, kept updates and dispatch of a linked wish.
+   separately, including empty presses, background batches, repeated cuts, restart, explicit stop and kept updates.
    A second part, beside the message and sharing no variable with it, checks one turn line (journal.turn_lines),
    through a turn of its own, restarts included:
      LineNotLost   a line is settled only once a turn that carried it reached the agent and the agent produced
@@ -31,18 +31,19 @@ VARIABLES
     timerLine,  \* An owner turn joined a timer's run and was told its result is not told yet.
     line,       \* The turn line: "owed", "carried" by the line turn, or "settled".
     lineRun,    \* The line turn: "idle", "sent" (handed to the agent), "output" (the agent produced output).
-    audio, pending, missed, kept, mailboxOpen, workOpen, heard, dispatched, wish,
+    audio, pending, missed, kept, mailboxOpen, workOpen, heard, dispatched, wish, newsWaiting,
     delivered   \* The agent produced output in a turn that carried the line, so it read the line.
 
 msgVars == <<q, holder, run, ownerRun, talking, note, shows, told, toldBy, tells, timerLine>>
 lineVars == <<line, lineRun, delivered>>
 vars == <<q, holder, run, ownerRun, talking, note, shows, told, toldBy, tells, timerLine, line, lineRun, delivered,
-         audio, pending, missed, kept, mailboxOpen, workOpen, heard, dispatched, wish>>
+         audio, pending, missed, kept, mailboxOpen, workOpen, heard, dispatched, wish, newsWaiting>>
 
-playVars == <<audio, pending, missed, kept, mailboxOpen, workOpen, heard, dispatched, wish>>
+playVars == <<audio, pending, missed, kept, mailboxOpen, workOpen, heard, dispatched, wish, newsWaiting>>
 
 TypeOK ==
-    /\ audio \in {"idle", "playing", "cut", "muted", "failed", "restart", "stop", "played"}
+    /\ audio \in {"idle", "playing", "cut", "empty", "batch", "receipt", "muted", "failed", "restart", "stop", "played"}
+    /\ newsWaiting \in BOOLEAN
     /\ pending \in SUBSET (1..3) /\ missed \in 0..3
     /\ kept \in BOOLEAN /\ mailboxOpen \in BOOLEAN /\ workOpen \in BOOLEAN /\ heard \in BOOLEAN
     /\ dispatched \in 0..1 /\ wish \in BOOLEAN
@@ -55,7 +56,7 @@ TypeOK ==
 PlayInit ==
     /\ audio = "idle" /\ pending = {} /\ missed = 0 /\ kept = FALSE
     /\ mailboxOpen = TRUE /\ workOpen = TRUE /\ heard = FALSE
-    /\ dispatched = 0 /\ wish = TRUE
+    /\ dispatched = 0 /\ wish = TRUE /\ newsWaiting = FALSE
 
 Init ==
     /\ PlayInit
@@ -202,34 +203,48 @@ MsgNext == Deliver \/ TimerRuns \/ OwnerTurn \/ Steer \/ TimerJoin \/ Press \/ S
 Submit ==
     /\ audio \notin {"playing", "played", "stop"} /\ missed < 3
     /\ audio' = "playing" /\ pending' = pending \cup {missed + 1}
-    /\ UNCHANGED <<missed, kept, mailboxOpen, workOpen, heard, dispatched, wish>>
+    /\ UNCHANGED <<missed, kept, mailboxOpen, workOpen, heard, dispatched, wish, newsWaiting>>
 
 Interrupt ==
-    /\ audio = "playing" /\ audio' \in {"cut", "muted", "failed", "restart"}
+    /\ audio = "playing" /\ audio' \in {"cut", "empty", "muted", "failed", "restart"}
+    /\ newsWaiting' = TRUE
     /\ missed' = missed + 1
     /\ UNCHANGED <<pending, kept, mailboxOpen, workOpen, heard, dispatched, wish>>
 
+\* A batch plays the returned watcher news. The owner's unanswered request stays on the original delivery.
+Batch ==
+    /\ newsWaiting /\ audio # "playing" /\ audio' = "batch" /\ newsWaiting' = FALSE
+    /\ UNCHANGED <<pending, missed, kept, mailboxOpen, workOpen, heard, dispatched, wish>>
+
+\* A handoff receipt or a failed reminder write retires only the current reply.
+Receipt ==
+    /\ audio = "playing" /\ missed > 0 /\ audio' = "receipt"
+    /\ pending' = pending \ {missed + 1}
+    /\ UNCHANGED <<missed, kept, mailboxOpen, workOpen, heard, dispatched, wish, newsWaiting>>
+
 Restart ==
     /\ audio \notin {"playing", "played", "stop"} /\ audio' = "restart"
-    /\ UNCHANGED <<pending, missed, kept, mailboxOpen, workOpen, heard, dispatched, wish>>
+    /\ UNCHANGED <<pending, missed, kept, mailboxOpen, workOpen, heard, dispatched, wish, newsWaiting>>
 
 Keep ==
     /\ mailboxOpen /\ ~kept /\ kept' = TRUE
-    /\ UNCHANGED <<audio, pending, missed, mailboxOpen, workOpen, heard, dispatched, wish>>
+    /\ UNCHANGED <<audio, pending, missed, mailboxOpen, workOpen, heard, dispatched, wish, newsWaiting>>
 
 Settle ==
     /\ audio = "playing" /\ audio' \in {"stop", "played"}
-    /\ heard' = (audio' = "played") /\ pending' = {}
+    /\ heard' = (audio' = "played") /\ pending' = {} /\ newsWaiting' = FALSE
     /\ mailboxOpen' = (kept \/ ~heard') /\ workOpen' = mailboxOpen'
     /\ UNCHANGED <<missed, kept, dispatched, wish>>
 
 Dispatch ==
     /\ wish /\ wish' = FALSE /\ dispatched' = dispatched + 1
-    /\ UNCHANGED <<audio, pending, missed, kept, mailboxOpen, workOpen, heard>>
+    /\ UNCHANGED <<audio, pending, missed, kept, mailboxOpen, workOpen, heard, newsWaiting>>
 
 PlaybackOK ==
     /\ pending = (IF audio \in {"stop", "played"} THEN {}
                   ELSE IF audio = "playing" THEN 1..(missed + 1) ELSE 1..missed)
+    /\ (audio = "empty" => newsWaiting)
+    /\ (audio = "batch" => ~newsWaiting /\ pending # {})
     /\ heard = (audio = "played")
     /\ mailboxOpen = (kept \/ ~heard) /\ workOpen = mailboxOpen
     /\ wish = (dispatched = 0)
@@ -237,7 +252,7 @@ PlaybackOK ==
 Next == \/ PlayInit /\ UNCHANGED playVars
            /\ ((MsgNext /\ UNCHANGED lineVars) \/ (LineNext /\ UNCHANGED msgVars))
         \/ q /\ ~talking /\ run = "idle" /\ line = "owed" /\ lineRun = "idle"
-           /\ (Submit \/ Interrupt \/ Restart \/ Keep \/ Settle \/ Dispatch)
+           /\ (Submit \/ Interrupt \/ Batch \/ Receipt \/ Restart \/ Keep \/ Settle \/ Dispatch)
            /\ UNCHANGED <<msgVars, lineVars>>
 
 Spec == Init /\ [][Next]_vars

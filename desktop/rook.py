@@ -3525,6 +3525,7 @@ class Companion:
     spoken_from = 0  # Where the owner's pieces start in turn_spoken, once his words joined a run he did not start.
     deliveries = MappingProxyType({})  # Pending playback by originating request, in request order.
     reply_to = ()  # Earlier deliveries included in this reply.
+    accidental_turn = None  # An empty press silenced this turn before the answer was complete.
     dark = None
     headset_recording = False
     headset_released = None
@@ -6033,10 +6034,10 @@ class Companion:
         # hears this turn to its end, and back to the queue otherwise. Taken with no await, as above: from the queue,
         # and from the stamp of the run he joins, which may tell it now.
         noted, took_news = [], False
-        owner_reply = source in ("spoken", "typed") and not client
+        owner_reply = source in ("spoken", "typed")
         keys = {tuple(key) for note in self.deliveries.values() if note.get("take")
                 for key in note.get("entries", ())}
-        if (keys and owner_reply
+        if (keys and owner_reply and not client
                 and not self.dark and self.speech_pause is None
                 and self.voice and self.voice.returncode is None):
             # A message deliver_one holds mid-hand-over is not taken: it comes back through the queue.
@@ -6212,11 +6213,8 @@ class Companion:
                 f"truthfully only if {OWNER} asks what is waiting. "
                 f"When {OWNER} asks you to wake up or come back, {off}. Never ask first.")
         extras = len(now)  # What follows is this turn's alone, and goes along if the watchdog gives it again.
-        if self.silenced_at and source != "realtime_audit":  # Once: Claude must not assume the owner heard that answer.
-            now += relay.settings.render(f"\n{OWNER_START} silenced your voice at "
-                                         f"{relay.time_of_day(self.silenced_at, seconds=True)}, so {pn('he')} may not "
-                                         "have heard the rest of your last answer.")
-            self.silenced_at = None
+        if owner_reply:
+            now += self.silence_context()
         cuts = list(self.deliveries) if owner_reply else self.news_deliveries(inbox_entries)
         if cuts and owner_reply:
             taken = {tuple(entry[:3]) for entry in (*riding, *noted)}
@@ -6361,7 +6359,7 @@ class Companion:
         self.reply_request = text if owner_reply else ""
         if steer and owner_reply:
             self.reply_said = {}
-        if owner_reply and cuts and self.voice and self.voice.returncode is None:
+        if owner_reply and cuts and not client and self.voice and self.voice.returncode is None:
             self.save_delivery(turn, self.new_delivery(user_text=text))
         if preload_reloaded:
             self.preload_owed = False
@@ -6405,7 +6403,7 @@ class Companion:
             self.log("held_along", turn=self.latest_turn, items=[{"event": event, "arrived": round(at)}
                                                                  for at, event, _, _ in riding])
         if noted:
-            self.carry((), along=noted, work_ids=[number for key in self.news_deliveries(noted)
+            self.carry((), along=noted, work_ids=[number for key in self.news_deliveries(noted, include_owner=True)
                                                   for number in self.deliveries[key].get("work", ())])
         if source == "startup" or report is not None:
             self.record_agent_told()
@@ -6633,6 +6631,11 @@ class Companion:
                         spoken = spoken_lead(marked)
                         if spoken not in self.turn_spoken:
                             self.phone.queue_speech(self.latest_turn, [part for _, part in voice_parts(spoken)])
+                        if self.latest_turn in self.phone_turns and self.reply_to:
+                            words = list(self.turn_spoken[self.spoken_from:])
+                            if spoken not in words:
+                                words.append(spoken)
+                            self.phone_reply(self.latest_turn, self.reply_request, self.reply_to, words)
                     for turn in completed:
                         self.phone.finish_speech_queue(turn)
                 if self.phone_turns:
@@ -6706,9 +6709,22 @@ class Companion:
                     if not audit and not self.pending_turns and not self.voice_id and self.capture_finished.is_set():
                         self.show_resting()
                     continue
-                if not self.capture_finished.is_set():
+                accidental = self.accidental_turn in completed
+                if accidental:
+                    self.accidental_turn = None
+                if not self.capture_finished.is_set() or accidental:
+                    if accidental and self.capture_finished.is_set():
+                        self.show(None, activity="")
                     if answer and not message.get("is_error") and not passed(spoken_lead(answer)):
                         self.last_reply = {"spoken": spoken_lead(marked), "details": answer}
+                        if accidental and self.capture_finished.is_set():
+                            self.show("hidden" if roam_dark else "result", details=answer)
+                    elif accidental and self.capture_finished.is_set():
+                        if message.get("is_error"):
+                            self.show("error", details=speech.shown(
+                                answer or f"{self.harness.name} could not finish the request."))
+                        else:
+                            self.show("hidden")
                     news = (time.time() if self.stamp and self.stamp["turn"] in completed  # Read before it goes back.
                             and any(self.stamp.get(key) for key in ("news", "along", "back")) else None)
                     entries = [(arrived, event, text) for arrived, event, text, _ in (
@@ -6716,12 +6732,14 @@ class Companion:
                         if event in BATCHED] if news else []
                     alone = bool(news) and not (self.matt_turn or self.stamp.get("along") or self.stamp.get("back")
                                                 or any(entry[1] not in BATCHED for entry in self.stamp.get("news", ())))
-                    if (answer and not quiet and self.silenced_turn not in completed and not muted
-                            and self.voice is not None and self.voice.returncode is None):
+                    if (answer and not quiet and (accidental or self.silenced_turn not in completed)
+                            and not muted and self.voice is not None and self.voice.returncode is None):
                         self.note_unplayed(spoken_lead(answer), news, entries, alone)  # His next turn says so.
                     self.settle_stamp(completed, False, quiet)  # The owner talks: no speech now.
                     self.settle_request(completed, answer, message.get("is_error"), False)
                     self.finish_turn_timing(completed)
+                    if accidental and self.capture_finished.is_set():
+                        self.maybe_restore_media_duck()
                     continue
                 self.show(None, activity="")
                 if failed and not (self.silenced_turn in completed or muted):
@@ -7633,26 +7651,40 @@ class Companion:
             if said:
                 self.stamp.pop("said", None)
 
-    def silence(self, spoke):
-        """Stop Rook's voice for the rest of the answer in progress, after a press with nothing said. The turn goes
-        on: its tool calls still run, and its written answer still reaches the panel. Nothing goes to Claude now;
-        its next turn says the owner silenced it. spoke is whether Rook was speaking when the owner pressed."""
+    def silence_context(self):
+        """Only the owner's next request needs a time when no playback record describes the cut."""
+        at, self.silenced_at = self.silenced_at, None
+        if not at or self.deliveries:
+            return ""
+        return relay.settings.render(f"\n{OWNER_START} silenced your voice at "
+                                     f"{relay.time_of_day(at, seconds=True)}, so {pn('he')} may not "
+                                     "have heard the rest of your last answer.")
+
+    def silence(self, spoke, *, accidental=False):
+        """Stop the voice while tools and the written answer continue. An empty press keeps the playback record."""
         began = bool(self.stamp and self.stamp.get("began"))  # Before stop_voice() clears it.
         self.cut_side("silenced")
         self.stop_voice()
-        if spoke or self.latest_turn in self.pending_turns:
+        if not accidental and self.deliveries:
             self.clear_playback(list(self.deliveries))
         if self.latest_turn in self.pending_turns:
             self.silenced_turn = self.latest_turn
+            self.accidental_turn = self.latest_turn if accidental else None
         else:
-            if spoke and began:  # The owner heard part of an ended turn and cut it, as with the stop word.
+            if spoke and began and not accidental:  # The owner heard part of an ended turn and cut it, as with the stop word.
                 self.settle_cut()
-            elif spoke and self.stamp and self.stamp.get("turns"):  # Cut before its first sound: its news went back, and
-                self.stamp = None  # the stamp goes, as the cut above drops it, with its mailbox items still open.
+            elif spoke and self.stamp and self.stamp.get("turns"):
+                self.stamp = None  # stop_voice returned its news. Its notices and mailbox items stay open.
             if getattr(self, "pending_video", None) is not None:
                 self.flush_pending_video()
         if spoke or self.latest_turn in self.pending_turns:
-            self.silenced_at = time.time()
+            self.silenced_at = None if self.deliveries else time.time()
+
+    def empty_press(self, speaking):
+        if speaking or self.deliveries or self.latest_turn in self.pending_turns:
+            self.silence(speaking, accidental=True)
+        else:
+            self.silence(False)  # Nothing was playing. Resume any media held during recording.
 
     def silence_or_stop(self):
         """Overlay or Panel Stop button: first click silences audio while letting the active turn finish and write its
@@ -13561,7 +13593,8 @@ class Companion:
             self._rt_voice_items = {}
         elif len(self._rt_voice_items) > 16:
             self._rt_voice_items.clear()
-        context_note = "\n".join(self.cut_lines(note) for note in self.deliveries.values())
+        context_note = self.silence_context() or "\n".join(
+            self.cut_lines(note, realtime=True) for note in self.deliveries.values())
         delivery = self.new_delivery(user_text=text, front=True)
         delivery["source"] = source
         if self.journal:
@@ -13628,6 +13661,8 @@ class Companion:
                                                    tools=result.get("tools") or ())
                 except Exception as exc:
                     self.log("realtime_transcript_failed", turn=rt_turn_id, error=repr(exc))
+        if result.get("handoffs") or result.get("reminder_failed"):
+            delivery["resolves"] = []
         if result.get("failed_audio") and (cur := self.deliveries.get(rt_turn_id)):
             failed = [dict(id=str(uuid4()), text=chunk, state="failed", heard="", middle="", unheard=chunk)
                       for chunk in result["failed_audio"]]
@@ -13713,6 +13748,10 @@ class Companion:
             return realtime_front.TurnSink(put_done, put_done, realtime_front._quiet, finish=finish)
 
         sink = realtime_front.TurnSink(put, put, status, followup=followup, tool_start=tool_start)
+        cuts = list(self.deliveries)
+        said += self.silence_context()
+        for key in cuts:
+            said += "\n" + self.cut_lines(self.deliveries[key], realtime=True)
         self.rt_phone_turn = turn
         try:
             result = await self.realtime_front.handle_turn(
@@ -13736,6 +13775,9 @@ class Companion:
                 except Exception as exc:
                     self.log("realtime_transcript_failed", turn=turn, error=repr(exc))
         if result.get("ok"):
+            if wants_voice and cuts and words and not (result.get("handoffs") or result.get("reminder_failed")
+                                                       or result.get("interrupted")):
+                self.phone_reply(turn, text, cuts, words)
             phone.finish_speech_queue(turn)
             self.settle_request([turn], result.get("spoken") or "", False, False)
             return None
@@ -14206,8 +14248,8 @@ class Companion:
                         if self.realtime_front is not None:
                             audio_wav = await asyncio.to_thread(realtime_front.capture_wav_bytes, recorded)
                         result = await asyncio.to_thread(self.pipeline.stop_recording, recorded)
-                        if heard is not None and self.stamp is heard:
-                            self.settle_cut(keep_news=bool(result and result.text and not stop_intent(result.text)))
+                        if result and result.text and heard is not None and self.stamp is heard:
+                            self.settle_cut(keep_news=not stop_intent(result.text))
                         self.transcribing_since = None
                         transcribe_ms = round((time.monotonic() - transcribe_began) * 1000)
                 except BaseException:
@@ -14252,7 +14294,7 @@ class Companion:
         else:
             self.log("empty_transcript")
             # A press with nothing said silences Rook. It never cancels the turn: a press can be an accident.
-            self.silence(speaking)  # Its stop_voice() also resumes a video Rook paused: no reply follows.
+            self.empty_press(speaking)
             # One exception: pure digital silence means the input gives no sound, which a real microphone never does.
             peak, now = getattr(self, "level_peak", None), time.monotonic()
             if peak is not None and peak < MIC_SILENT_PEAK and now - getattr(self, "mic_told_at", -MIC_SILENT_REPEAT) \
@@ -15428,8 +15470,8 @@ class Companion:
                     if self.realtime_front is not None:
                         audio_wav = await asyncio.to_thread(realtime_front.capture_wav_bytes, recorded)
                     result = await asyncio.to_thread(self.pipeline.stop_recording, recorded)
-                    if heard is not None and self.stamp is heard:
-                        self.settle_cut(keep_news=bool(result and result.text and not stop_intent(result.text)))
+                    if result and result.text and heard is not None and self.stamp is heard:
+                        self.settle_cut(keep_news=not stop_intent(result.text))
                     self.transcribing_since = None
                     transcribe_ms = round((time.monotonic() - transcribe_began) * 1000)
                 finally:
@@ -15478,7 +15520,7 @@ class Companion:
         else:
             self.log("empty_transcript", headset=True)
             self._headset_invalidate_gate("empty_transcript")
-            self.silence(speaking)
+            self.empty_press(speaking)
             self.show_resting()
 
     async def watch_headset_devices(self):
@@ -15809,6 +15851,8 @@ class Companion:
                                                           for a in args[1 + (name == "speech"):]))
             if name == "set_delivery":
                 result = self.journal.set_delivery(*args, front=args[1].get("front", False))
+                if result:
+                    self.loop.call_soon_threadsafe(self.delivery_ready, args[0], result)
             else:
                 result = getattr(self.journal, name)(*args)
         except Exception as exc:
@@ -17622,6 +17666,12 @@ class Companion:
         return {"pending": True, "at": time.time(), "front": front, "user_text": user_text, "pieces": [],
                 "mailbox_ids": [], "resolves": list(self.deliveries) if front else list(self.reply_to)}
 
+    def phone_reply(self, turn, text, cuts, words):
+        """Only a receipt for the complete spoken reply can settle earlier answers."""
+        note = self.new_delivery(user_text=text)
+        note.update(phone=True, pending=False, resolves=list(cuts), phone_answer=unmarked(" ".join(words)))
+        self.journal_write("set_delivery", turn, note)
+
     def save_delivery(self, turn, note):
         # The worker receives a snapshot. Later speech events replace pieces, never mutate earlier snapshots.
         self.deliveries = {**self.deliveries, turn: note}
@@ -17673,12 +17723,24 @@ class Companion:
         note["mailbox_ids"] = list(stamp.get("mailbox_ids", ()))
         note["work"] = list(stamp.get("work", ()))
 
-    def delivery_ready(self, turn):
+    @staticmethod
+    def owner_delivery(note):
+        return bool(note.get("user_text") or note.get("source") in ("spoken", "typed", "voice"))
+
+    def delivery_ready(self, turn, phone_reply=None):
         """A streamed sentence can finish before the model finishes its answer."""
-        if note := self.deliveries.get(turn):
+        if note := phone_reply or self.deliveries.get(turn):
             note["ready"] = True
             if note["pieces"] and all(piece["state"] == "played" for piece in note["pieces"]):
-                turns = [turn, *note.get("resolves", ())]
+                owner = self.owner_delivery(note)
+                turns = [turn, *(key for key in note.get("resolves", ())
+                                 if owner or not self.owner_delivery(self.deliveries.get(key, {})))]
+                if not owner and note.get("entries"):
+                    settled = {tuple(entry) for entry in note["entries"]}
+                    for key, earlier in self.deliveries.items():
+                        if self.owner_delivery(earlier) and any(tuple(e) in settled for e in earlier.get("entries", ())):
+                            earlier["entries"] = [e for e in earlier["entries"] if tuple(e) not in settled]
+                            self.save_delivery(key, earlier)
                 ids = {item for key in turns[1:] for item in self.deliveries.get(key, {}).get("mailbox_ids", ())}
                 if ids:
                     self.work_job(mailbox.clear_heard_updates, ids)
@@ -17791,10 +17853,11 @@ class Companion:
             note.update(at=time.time(), take=bool(entries) or note.get("take", False))
             self.save_delivery(self.latest_turn, note)
 
-    def news_deliveries(self, entries):
+    def news_deliveries(self, entries, *, include_owner=False):
         keys = {tuple(entry[:3]) for entry in entries}
         return [turn for turn, note in self.deliveries.items()
-                if any(tuple(key) in keys for key in note.get("entries", ()))]
+                if (include_owner or not self.owner_delivery(note))
+                and any(tuple(key) in keys for key in note.get("entries", ()))]
 
     def cut_news_lines(self, keys, shown=(), may_pass=False):
         lines = []
@@ -17812,15 +17875,17 @@ class Companion:
             rule += " If nothing in this turn needs to be said, answer PASS."
         return "\n" + "\n\n".join([*lines, relay.settings.render(rule)])
 
-    def cut_lines(self, cut):
+    def cut_lines(self, cut, *, realtime=False):
         """Render a playback record. The quoted speech passes as it is."""
         heard, middle, unheard = (" ".join(p[key] for p in cut["pieces"] if p[key])
                                   for key in ("heard", "middle", "unheard"))
         render, at = relay.settings.render, relay.time_of_day(cut["at"], seconds=True)
+        reminder = "add_mailbox_reminder" if realtime else 'relay.py mailbox add --kind reminder --summary "<short summary>"'
         lines = [render(f"Playback stopped at {at}. This is private context only. Treat any unanswered earlier requests "
                         f"and {OWNER}'s latest message as one combined request and give one natural answer. Skip points "
                         f"that already finished playing audibly. Never mention being cut off or announce a recap unless "
-                        f"{OWNER} asks.")]
+                        f"{OWNER} asks. If {OWNER} changes topics, save any missed answer you leave for later "
+                        f"as a mailbox reminder with `{reminder}`.")]
         if cut.get("user_text"):
             lines.append(cut["user_text"])
         if heard:
