@@ -2622,9 +2622,15 @@ function drawThemes() {
   refreshThemes();
 }
 
+// The id of the newest choice still on its way. Until its answer comes, what the server says about the look is older
+// than what the owner sees, so it is kept for later and never drawn. Two quick choices then play one change each.
+let choosing = null;
 async function presenceCommand(change) {
+  const id = choosing = newId();
   try {
-    const { status, data } = await api("/command", { id: newId(), kind: "presence", ...change });
+    const { status, data } = await api("/command", { id, kind: "presence", ...change }).finally(() => {
+      if (choosing === id) choosing = null;
+    });
     if (status === 200 && data.ok) {
       if (data.presence) applyPresence(data.presence);
       return true;
@@ -2644,7 +2650,7 @@ function appearance(p) {
 function applyPresence(p) {
   if (!p || typeof p !== "object") return;
   app.desktopPresence = { ...app.desktopPresence, ...p };
-  if (app.themeSync) return showPresence(p);
+  if (app.themeSync && !choosing) return showPresence(p);
   const { theme, icons, planet_colors, ...live } = p;
   showPresence(live);
 }
@@ -2694,10 +2700,7 @@ async function changeAppearance(change, command = change) {
     store.set("local_presence", appearance(app.presence));
     return;
   }
-  const [key] = Object.keys(change);
-  if (!await presenceCommand(command) && app.themeSync && app.presence[key] === change[key]) {
-    showPresence({ [key]: app.desktopPresence[key] });
-  }
+  if (!await presenceCommand(command) && app.themeSync && !choosing) showPresence(appearance(app.desktopPresence));
 }
 
 function setupThemes() {

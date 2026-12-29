@@ -21,6 +21,11 @@ window.RookTheme = (() => {
   const picksCache = new Map();  // Theme name: [key, picks], so a random run is drawn once a choice.
   let unsubscribe = null;
 
+  // The same choices give the same key, in any order and with or without a theme that has none left. The server's
+  // answer to a choice then never sets the theme a second time.
+  const choicesKey = (all) => JSON.stringify(Object.entries(all)
+    .map(([name, chosen]) => [name, Object.entries(chosen ?? {}).sort()]).filter(([, chosen]) => chosen.length).sort());
+
   // The engine takes one name, or a list it takes turns through: rotate the theme's own order, random a long run.
   function runOf(names, choice) {
     if (!Array.isArray(names) || !names.length) return null;
@@ -98,7 +103,7 @@ window.RookTheme = (() => {
     if (Array.isArray(o.themes)) {
       for (const t of o.themes) if (t && typeof t.name === "string" && t.choices) offered[t.name] = t.choices;
     }
-    const iconsChanged = o.icons && typeof o.icons === "object" && JSON.stringify(o.icons) !== JSON.stringify(icons);
+    const iconsChanged = o.icons && typeof o.icons === "object" && choicesKey(o.icons) !== choicesKey(icons);
     if (iconsChanged) icons = o.icons;
     const theme = typeof o.theme === "string" ? NAMES[o.theme] : null;
     const change = (theme && theme !== wanted) || iconsChanged

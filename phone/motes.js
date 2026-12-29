@@ -308,7 +308,7 @@
       const u = wave(spot, s);
       if (u < s.wrapped[i]) { s.x[i] = spot.x; s.y[i] = spot.y; s.vx[i] = s.vy[i] = 0; }  // Off one end, on at the other.
       s.wrapped[i] = u;
-    } else if (!s.form && (s.traded ? t - s.wait[i] < PLAY : true)) s.icon.move(spot, max(0, t - s.wait[i]));
+    } else if (!s.form && (s.icon.trade ? !s.traded : t - s.wait[i] < PLAY)) s.icon.move(spot, max(0, t - s.wait[i]));
     return spot;
   }
 
@@ -323,7 +323,7 @@
   }
 
   // The Themes rings end in each other's places. The grains then take the names of the places they landed in, so the
-  // icon is at rest and no grain flies home.
+  // icon is at rest and no grain flies home. Once traded, no grain may move again: a gather never turns the rings.
   function trade(s) {
     s.traded = true;
     const by = s.n / s.icon.trade;
@@ -454,7 +454,7 @@
     if (!s.traded) trade(s);
     s.traded = !s.icon.trade || gather;
     s.at = performance.now() + delay;
-    s.from = s.clock;
+    s.from = gather ? s.clock - PLAY : s.clock;  // An icon that arrives only gathers. Its own move is for a touch.
     s.heat = gather ? 0.35 : 0.8;
     if (gather) {
       s.sparks.length = 0;
