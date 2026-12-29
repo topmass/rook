@@ -2119,7 +2119,7 @@ def check_collapse(phone, base, hook, voice):
     phone.wait(shell, why="A pull down on the handle did not tuck the text away.")
 
     # Rook only: a push up anywhere brings the text back, and a pull down on Rook tucks it away again. Neither starts
-    # a recording, and only Rook and its captions stay in view.
+    # a recording, and only Rook, its captions and the bar stay in view.
     def drag(selector, dy):
         time.sleep(0.6)  # The last change has settled.
         x, y = phone.js(f"""(() => {{ const r = document.querySelector({json.dumps(selector)}).getBoundingClientRect();
@@ -2135,7 +2135,7 @@ def check_collapse(phone, base, hook, voice):
     assert not phone.js(shell), "A short pull tucked the text away."
     drag("#presence", 90)
     phone.wait(shell, why="A pull down on Rook did not leave Rook alone.")
-    hidden = ("[...document.querySelectorAll('#collapse, #talk, .dock')].every((e) => "
+    hidden = ("[...document.querySelectorAll('#collapse, #talk')].every((e) => "
               "getComputedStyle(e).visibility === 'hidden')")
     phone.wait(hidden, why="Rook-only view left other parts in view.")
     assert phone.js("getComputedStyle(document.getElementById('presence')).visibility") == "visible"

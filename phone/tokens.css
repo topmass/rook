@@ -1,65 +1,87 @@
 /* Rook phone design tokens, loaded before app.css. Dark only.
- * Each surface is a step lighter than the one below it and keeps the same cool hue, so nothing turns muddy grey.
- * Gold means act: Rook, the main action and the current choice. Nothing else is gold.
+ * One layout in three materials. app.js puts the theme's name on the root element, and the blocks below change every
+ * color. No theme changes a position, a size or a word.
+ * --gold is each theme's accent: burnished gold in Devs, pearl in Koi Pond and white in Neo. It means act.
  */
 @font-face {
-  font-family: "Literata";
-  src: url("/fonts/literata-latin-opsz-normal.woff2") format("woff2");
-  font-weight: 200 900;
-  font-display: block;
-}
-@font-face {
-  font-family: "Hanken Grotesk";
-  src: url("/fonts/hanken-grotesk-latin-wght-normal.woff2") format("woff2");
-  font-weight: 100 900;
+  font-family: "Geologica";
+  src: url("/fonts/geologica-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 700;
   font-display: block;
 }
 
+/* Devs, the flagship: black, silver words, and gold that burns low inside the one thing that acts. */
 :root {
   color-scheme: dark;
 
-  /* Obsidian, from the glass itself up to a pressed control. */
-  --obsidian: oklch(12% .008 268);
-  --slab: oklch(16.5% .009 268);
-  --slab-high: oklch(20.5% .01 268);
-  --slab-press: oklch(24.5% .011 268);
-  --slab-toast: oklch(26% .011 268);
-  --hairline: oklch(94% .03 88 / .085);
-  --edge: oklch(94% .03 88 / .15);
-  --highlight: oklch(94% .03 88 / .11);
+  --obsidian: oklch(14.6% .001 286);
+  --slab: oklch(15.6% .001 107);
+  --slab-high: oklch(22.3% .002 68);
+  --slab-press: oklch(27.4% .005 68);
+  --slab-toast: oklch(24.5% .003 68);
+  --hairline: oklch(100% 0 none / .085);
+  --edge: oklch(100% 0 none / .15);
+  --highlight: oklch(100% 0 none / .11);
   --shadow: oklch(0% 0 none / .8);
 
-  /* Ivory for words, molten gold for the one thing that acts. */
-  --ivory: oklch(96% .022 88);
-  --ink: oklch(87% .017 88);
-  --quiet: oklch(70% .014 84);
-  --gold: oklch(80% .13 74);
-  --gold-pale: oklch(91% .075 83);
-  --gold-deep: oklch(64% .13 60);
-  --on-gold: oklch(19% .035 68);
+  /* ivory: words that matter. ink: words. quiet: times and labels. */
+  --ivory: oklch(96.7% .003 265);
+  --ink: oklch(83.2% .006 265);
+  --quiet: oklch(67.6% .009 265);
+  --dim: oklch(96.7% .003 265 / .5);
+  --gold: oklch(76.3% .141 73);
+  --gold-pale: oklch(83.5% .128 76);
+  --gold-deep: oklch(67.9% .137 67);
+  --on-gold: oklch(16.8% .029 76);
 
   /* Status color goes on words, never on whole cards. */
-  --good: oklch(79% .125 160);
-  --asking: oklch(74% .135 30);
-  --info: oklch(82% .065 240);
+  --good: oklch(82.7% .107 160);
+  --asking: oklch(71% .185 34);
+  --on-asking: oklch(20.1% .058 38);
+  --info: oklch(80.7% .076 244);
   --danger-fill: oklch(48% .13 28);
 
   /* Agent colors for flights. */
-  --agent-codex: oklch(79% .125 160);
-  --agent-antigravity: oklch(78% .1 245);
-  --agent-claude: oklch(72% .13 45);
-  --agent-other: oklch(82% .13 80);
+  --agent-codex: oklch(82.7% .107 160);
+  --agent-antigravity: oklch(80.7% .076 244);
+  --agent-claude: oklch(81.4% .086 41);
+  --agent-other: oklch(81.7% .077 301);
 
-  /* Literata is Rook's voice and Hanken Grotesk the interface. */
-  --serif: "Literata", "Noto Serif", "New York", ui-serif, Georgia, serif;
-  --sans: "Hanken Grotesk", "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* The controls. main: the one thing that acts, lit from inside. key: the quiet ones. Both draw their rim in the border. */
+  --key-ink: oklch(81.4% .137 75);
+  --key-body: oklch(16% .003 68);
+  --key-main:
+    radial-gradient(58% 34% at 50% 104%, oklch(77.7% .146 71 / .55), oklch(77.7% .146 71 / 0)) padding-box,
+    radial-gradient(64% 78% at 50% 112%, oklch(77.7% .146 71 / .34), oklch(77.7% .146 71 / .10) 60%, oklch(77.7% .146 71 / 0)) padding-box,
+    linear-gradient(var(--key-body), var(--key-body)) padding-box,
+    linear-gradient(oklch(77.7% .146 71 / .72), oklch(77.7% .146 71 / .36) 34% 60%, oklch(77.7% .146 71 / .95)) border-box,
+    linear-gradient(var(--key-body), var(--key-body)) border-box;
+  --key:
+    linear-gradient(var(--slab-high), var(--slab-high)) padding-box,
+    linear-gradient(oklch(100% 0 none / .20), oklch(100% 0 none / .07) 40%, oklch(100% 0 none / .04)) border-box,
+    linear-gradient(var(--slab-high), var(--slab-high)) border-box;
+  --pearl: oklch(96.4% .014 178);
+
+  /* The icons. knock: the bar's own color, for the gaps in a filled drawing. */
+  --knock: oklch(13.4% .003 20);
+  --mark-face: url(#lit-body);
+  --mark-rim: url(#lit-rim);
+  --mark-line: oklch(82.5% .13 76);
+
+  /* The sheets, and the veil that settles the ground under words. */
+  --sheet: oklch(15.4% .002 20);
+  --lip: oklch(100% 0 none / .24);
+  --veil: oklch(14.6% .001 286 / 0);
+
+  /* One family, light for Rook's voice and regular for the interface. */
+  --serif: "Geologica", "Roboto", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --sans: var(--serif);
   --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, "Noto Sans Mono", monospace;
 
   /* Space, shape and reach. */
-  --gutter: max(20px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
-  --radius-sheet: 36px;
-  --radius-dock: 34px;
-  --radius-group: 24px;
+  --gutter: max(clamp(20px, 6.31vw, 26px), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  --radius-sheet: 30px;
+  --radius-group: 22px;
   --radius-flight: 22px;
   --target: 44px;
 
@@ -68,10 +90,11 @@
   --safe-bottom-raw: var(--system-bar-bottom, env(safe-area-inset-bottom, 0px));
   --safe-bottom: max(var(--safe-bottom-raw), 18px);
   --bar-block: 44px;
-  --dock-block: 68px;
-  --dock-gap: max(calc(var(--safe-bottom) - 6px), 12px);
-  --dock-top: calc(var(--dock-gap) + var(--dock-block));
-  --talk-inline: clamp(66px, 18vw, 76px);
+  --dock-block: 70px;
+  --dock-gap: max(calc(var(--safe-bottom-raw) + 8px), 16px);
+  --dock-top: calc(var(--dock-gap) + var(--dock-block) + 5px);  /* Where the bar's edge meets the sides of the screen. */
+  --dock-rise: 31px;  /* How far the edge stands above that over Talk. */
+  --talk-inline: clamp(104px, 30.1vw, 124px);
 
   /* Motion. The spring curves come from phone/motion.js (k and c), sampled into linear(). */
   --ease-out: cubic-bezier(.16, 1, .3, 1);
@@ -86,4 +109,89 @@
   --rook-bg: var(--obsidian);
   --rook-fold-duration: 455ms;
   --rook-fold-ease: var(--ease-out);
+}
+
+/* Koi Pond: deep water, and pearl for what acts. */
+:root[data-theme="koi-pond"] {
+  --obsidian: oklch(19.8% .029 211);
+  --slab: oklch(28.6% .043 210);
+  --slab-high: oklch(34% .052 211);
+  --slab-press: oklch(40.5% .062 209);
+  --slab-toast: oklch(34% .052 211);
+  --hairline: oklch(92.7% .035 184 / .12);
+  --edge: oklch(92.7% .035 184 / .18);
+  --highlight: oklch(92.7% .035 184 / .16);
+  --shadow: oklch(12% .02 211 / .8);
+  --ivory: oklch(95.8% .012 178);
+  --ink: oklch(87% .025 184);
+  --quiet: oklch(74.5% .036 190);
+  --dim: oklch(95.8% .012 178 / .52);
+  --gold: oklch(91.4% .037 182);
+  --gold-pale: oklch(96% .014 181);
+  --gold-deep: oklch(82.5% .041 183);
+  --on-gold: oklch(25.1% .038 207);
+  --good: oklch(84.7% .107 164);
+  --asking: oklch(72% .177 35);
+  --info: oklch(81.5% .081 240);
+  --agent-codex: oklch(84.7% .107 164);
+  --agent-antigravity: oklch(81.5% .081 240);
+  --agent-claude: oklch(84.3% .078 49);
+  --agent-other: oklch(82.2% .082 301);
+  --key-ink: oklch(25.1% .038 207);
+  --key-body: var(--pearl);
+  --key-main: linear-gradient(var(--pearl), var(--pearl)) border-box;
+  --key:
+    linear-gradient(oklch(38% .052 200), oklch(36% .052 204)) padding-box,
+    linear-gradient(168deg, oklch(97% .025 184 / .52), oklch(97% .025 184 / .16) 38% 70%, oklch(97% .025 184 / .28)) border-box,
+    linear-gradient(oklch(38% .052 200), oklch(38% .052 200)) border-box;
+  --knock: oklch(26.6% .041 208);
+  --mark-face: var(--pearl);
+  --mark-rim: var(--pearl);
+  --mark-line: var(--knock);
+  --sheet: oklch(27.4% .041 211);
+  --lip: oklch(92.7% .035 184 / .34);
+  --veil: oklch(19.8% .029 211);
+}
+
+/* Neo: night glass, and white light for what acts. */
+:root[data-theme="neo"] {
+  --obsidian: oklch(12.7% .007 244);
+  --slab: oklch(18.4% .012 258);
+  --slab-high: oklch(22.9% .017 260);
+  --slab-press: oklch(28.3% .021 257);
+  --slab-toast: oklch(26% .019 258);
+  --hairline: oklch(93.2% .014 257 / .1);
+  --edge: oklch(93.2% .014 257 / .17);
+  --highlight: oklch(93.2% .014 257 / .13);
+  --shadow: oklch(0% 0 none / .8);
+  --ivory: oklch(97.2% .006 255);
+  --ink: oklch(84% .016 257);
+  --quiet: oklch(69.7% .021 260);
+  --dim: oklch(97.2% .006 255 / .5);
+  --gold: oklch(92.8% .020 257);
+  --gold-pale: oklch(100% 0 none);
+  --gold-deep: oklch(82.3% .035 259);
+  --on-gold: oklch(16.2% .012 254);
+  --good: oklch(83% .115 162);
+  --asking: oklch(70.8% .185 30);
+  --info: oklch(80% .088 247);
+  --agent-codex: oklch(83% .115 162);
+  --agent-antigravity: oklch(80% .088 247);
+  --agent-claude: oklch(82.8% .083 43);
+  --agent-other: oklch(80.8% .087 301);
+  --pearl: oklch(99% 0 none);
+  --key-ink: oklch(16.2% .012 254);
+  --key-body: var(--pearl);
+  --key-main: linear-gradient(var(--pearl), var(--pearl)) border-box;
+  --key:
+    linear-gradient(oklch(25% .010 260), oklch(24% .010 260)) padding-box,
+    linear-gradient(98deg, oklch(70% .10 42 / .75), oklch(86% .012 257 / .22) 24% 74%, oklch(70% .09 245 / .7)) border-box,
+    linear-gradient(oklch(24% .010 260), oklch(24% .010 260)) border-box;
+  --knock: oklch(16.2% .010 254);
+  --mark-face: var(--pearl);
+  --mark-rim: var(--pearl);
+  --mark-line: var(--knock);
+  --sheet: oklch(17% .011 256);
+  --lip: oklch(93.2% .014 257 / .36);
+  --veil: oklch(12.7% .007 244);
 }

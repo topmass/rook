@@ -116,16 +116,14 @@ STATIC_FILES: dict[str, tuple[str, str]] = {
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/pwa.js": ("pwa.js", "text/javascript; charset=utf-8"),
     "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
-    "/fonts/hanken-grotesk-latin-wght-normal.woff2": ("fonts/hanken-grotesk-latin-wght-normal.woff2", "font/woff2"),
-    "/fonts/literata-latin-opsz-normal.woff2": ("fonts/literata-latin-opsz-normal.woff2", "font/woff2"),
-    "/fonts/HANKEN-GROTESK-LICENSE.txt": ("fonts/HANKEN-GROTESK-LICENSE.txt", "text/plain; charset=utf-8"),
-    "/fonts/LITERATA-LICENSE.txt": ("fonts/LITERATA-LICENSE.txt", "text/plain; charset=utf-8"),
+    "/fonts/geologica-latin-wght-normal.woff2": ("fonts/geologica-latin-wght-normal.woff2", "font/woff2"),
+    "/fonts/GEOLOGICA-LICENSE.txt": ("fonts/GEOLOGICA-LICENSE.txt", "text/plain; charset=utf-8"),
     "/assets/theme-devs.png": ("assets/theme-devs.png", "image/png"),
     "/assets/theme-koi-pond.png": ("assets/theme-koi-pond.png", "image/png"),
     "/assets/theme-neo.png": ("assets/theme-neo.png", "image/png"),
 }
-for _asset in ("command.js", "theme.js", "orrery.js", "dust-themes.js", "dust-worker.js",
-               "dust-themes.wasm", "dust-themes.json"):
+for _asset in ("command.js", "theme.js", "stillwater.js", "surface.js", "orrery.js", "dust-themes.js",
+               "dust-worker.js", "dust-themes.wasm", "dust-themes.json"):
     if (DEFAULT_STATIC_DIR / _asset).is_file():
         _mime = {"wasm": "application/wasm", "json": "application/json; charset=utf-8"}
         STATIC_FILES[f"/{_asset}"] = (_asset, _mime.get(_asset.rsplit(".", 1)[1], "text/javascript; charset=utf-8"))

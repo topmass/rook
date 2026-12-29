@@ -12,7 +12,7 @@
   const names = Object.keys(sections);
   for (const section of Object.values(sections)) Object.assign(section, { rows: [], fresh: "loading" });
   const pending = new Map();
-  let ctx, root, detail, summary, focused = null, scope = "open", query = "", presenceTimer;
+  let ctx, root, detail, summary, shelf, focused = null, scope = "open", query = "", presenceTimer;
   const now = () => Date.now() / 1000;
   const title = (item) => item.title || item.wish || item.summary || item.name || "";
   const displayTitle = (item) => title(item).replace(/^\s*#{1,6}\s+/, "").replace(/\.$/, "");
@@ -65,21 +65,54 @@
   }
 
   const letters = () => sections.mailbox.rows.filter((m) => m.state === "open" && !(m.snoozed_until > now()) && !pending.has(m.id));
-  function waiting(mail = letters()) {
-    return mail.length + sections.flights.rows.filter((f) => f.state === "asking" && !mail.some((m) =>
-      m.thread && (!m.machine || !f.machine || m.machine === f.machine) &&
-      [f.thread, f.thread_id, f.id, String(f.id).replace(/^[^/]+\//, "")].includes(m.thread))).length;
+  // The flights that ask the owner something no letter in the mailbox asks already.
+  const asks = (mail) => sections.flights.rows.filter((f) => f.state === "asking" && !mail.some((m) =>
+    m.thread && (!m.machine || !f.machine || m.machine === f.machine) &&
+    [f.thread, f.thread_id, f.id, String(f.id).replace(/^[^/]+\//, "")].includes(m.thread)));
+  const waiting = (mail = letters()) => mail.length + asks(mail).length;
+
+  // The one thing to show first: a letter that needs an answer or a review, then a flight that asks, then any letter.
+  function lead(mail = letters()) {
+    const letter = mail.find((m) => status("mail", m)[3]), flight = letter ? null : asks(mail)[0];
+    return letter ? ["mail", letter] : flight ? ["flight", flight] : mail.length ? ["mail", mail[0]] : null;
+  }
+  const leadId = () => { const first = lead(); return first && first[0] + first[1].id; };
+
+  // The same thing in one line, for the headline under Rook.
+  function top() {
+    const [type, item] = lead() ?? [];
+    if (!item) return null;
+    const note = type === "mail" && item.permission ? "Waiting for your permission"
+      : type === "mail" && !status(type, item)[3] ? "In your mailbox"
+      : type === "mail" && status(type, item)[3] === "Review" ? "Ready for your review" : "Waiting for your answer";
+    return { title: displayTitle(item), note, asking: note.startsWith("Waiting") };
   }
 
   function drawSummary() {
     const mail = letters(), need = waiting(mail), flights = sections.flights.rows.length;
     const ready = sections.prs.rows.filter((p) => p.can_merge === true).length;
-    summary.replaceChildren(el("h1", "", need ? say(need, "thing needs you", "things need you") : "Nothing needs you"),
-      el("p", "", say(flights, "flight is", "flights are") + " up. " + say(ready, "PR is", "PRs are") + " ready to merge."));
+    const [type, item] = lead(mail) ?? [];
+    if (item) {
+      const button = el("button", "lead", el("strong", "", ...md(displayTitle(item))),
+        el("span", "", ...md((type === "mail" ? preview(item) : item.doing) || top().note)));
+      button.dataset.type = type;
+      button.dataset.id = item.id;
+      summary.replaceChildren(button, type === "mail" ? mailActions(status(type, item)[3])
+        : el("div", "acts", action("answer", "Answer", true)));
+      summary.onclick = (e) => {
+        const act = e.target.closest("[data-act]")?.dataset.act;
+        if (act) actOn(type, item, act);
+        else if (e.target.closest(".lead")) openDetail(type, item, button.firstChild);
+      };
+    } else {
+      summary.onclick = null;
+      summary.replaceChildren(el("h1", "", "Nothing needs you"),
+        el("p", "", say(flights, "flight is", "flights are") + " up. " + say(ready, "PR is", "PRs are") + " ready to merge."));
+    }
     const stale = Object.values(sections).filter((s) => s.fresh === "stale");
     if (stale.length) {
       const at = Math.min(...stale.map((s) => s.at || now()));
-      summary.append(el("p", "", "Last updated ", el("time", "", Math.max(0, Math.floor((now() - at) / 60)) + " min"), " ago"));
+      summary.append(el("p", "stale", "Last updated ", el("time", "", Math.max(0, Math.floor((now() - at) / 60)) + " min"), " ago"));
     }
     ctx.setCount(need, mail.length);
   }
@@ -121,12 +154,12 @@
       action("snooze", sheet ? "Snooze" : "Snooze 1 hour"), action("dismiss", "Dismiss"));
   }
 
-  function card(type, item, index) {
+  function card(type, item) {
     const [label, tone, glyph, main] = status(type, item);
     let row;
     if (type === "flight") {
-      row = el("button", "flight", lanes(item), age(item), el("strong", "", ...md(displayTitle(item))),
-        el("span", tone, ...md(item.doing || label)));
+      row = el("button", "flight", lanes(item), el("strong", "", ...md(displayTitle(item))),
+        el("span", tone, ...md(item.doing || label)), age(item));
     } else {
       const meta = el("span", "meta", el("span", tone, label));
       for (const value of [type === "pr" && "#" + item.number, item.project, type === "work" && item.commit]) {
@@ -142,7 +175,7 @@
         under.firstChild.dataset.act = "snooze";
         under.lastChild.dataset.act = "dismiss";
         row.prepend(under);
-        if (!index || focused === "mailbox") slide.append(mailActions(main));
+        if (focused === "mailbox") slide.append(mailActions(main));
       }
     }
     row.dataset.type = type;
@@ -204,7 +237,7 @@
       section.dataset.section = name;
       if (name === "work" && focused && !s.missing) workFilters(section);
       section.append(el("div", "group"));
-      root.append(section);
+      shelf.append(section);
     }
     let rows = name === "mailbox" ? letters() : s.rows;
     if (name === "work" && query) {
@@ -213,6 +246,8 @@
     const header = section.firstChild, list = section.lastChild;
     if (s.missing) section.querySelectorAll(".find, .filters").forEach((node) => node.remove());
     const n = name === "work" && query ? `${rows.length} of ${s.rows.length}` : rows.length;
+    const first = focused || name !== "mailbox" ? null : lead(), listed = first?.[0] === "mail" ? rows.filter((m) => m !== first[1]) : rows;
+    const most = name === "flights" ? 4 : 2;
     const loading = s.fresh === "loading" && !s.rows.length;
     header.replaceChildren(el("h2", "", s.title, el("span", "", loading || s.missing ? "" : n)));
     if (focused) {
@@ -221,20 +256,17 @@
       back.dataset.focusAll = "true";
       back.onclick = () => focus(null);
       header.prepend(back);
-    } else if (!s.missing && (name === "work" || (name !== "flights" && n > 2))) {
+    } else if (!s.missing && (name === "work" || n > most)) {
       const all = el("button", "all", "See all");
       all.dataset.focus = name;
       all.onclick = () => focus(name);
       header.append(all);
     }
-    const flights = name === "flights" && rows.length > 0;
-    list.className = flights ? "flights" : "group";
-    list.toggleAttribute("data-pan", flights);
     section.setAttribute("aria-busy", loading);
     if (loading) list.replaceChildren(el("div", "row skeleton"), el("div", "row skeleton"));
-    else if (!rows.length) {
+    else if (!listed.length) {
       const empty = s.missing ? `This Rook does not share ${name === "prs" ? "PRs" : name} yet.`
-        : name === "work" && query ? "No work matches your search." : s.empty;
+        : name === "work" && query ? "No work matches your search." : rows.length ? "Nothing else is waiting." : s.empty;
       const art = el("i", "art");
       art.dataset.art = name;
       art.setAttribute("aria-hidden", "true");
@@ -243,8 +275,7 @@
       window.RookGlyphs.mount(list);
     } else {
       const type = { flights: "flight", mailbox: "mail", prs: "pr", work: "work" }[name];
-      // The horizontal flight strip is one row.
-      list.replaceChildren(...(focused || flights ? rows : rows.slice(0, 2)).map((item, i) => card(type, item, i)));
+      list.replaceChildren(...(focused ? listed : listed.slice(0, most)).map((item) => card(type, item)));
     }
   }
 
@@ -254,14 +285,20 @@
     const source = detail.shown ? detail.from : document.activeElement;
     const previous = source?.closest?.("[data-type]");
     const change = () => {
+      const before = summary.dataset.lead;
       drawSummary();
+      summary.dataset.lead = leadId() ?? "";
       if (!name) {
         root.dataset.focusOn = focused || "";
         summary.hidden = !!focused;
-        root.replaceChildren(summary);
+        shelf.replaceChildren();
+        root.replaceChildren(summary, shelf);
         root.scrollTop = 0;
         (focused ? [focused] : names).forEach(drawSection);
-      } else if (!focused || focused === name) drawSection(name);
+      } else if (!focused || focused === name) {
+        drawSection(name);
+        if (!focused && name !== "mailbox" && before !== summary.dataset.lead) drawSection("mailbox");
+      }
       if (previous && !previous.isConnected) {
         const row = root.querySelector(`[data-type="${previous.dataset.type}"][data-id="${CSS.escape(previous.dataset.id)}"]`);
         const button = row?.matches("button") ? row : row?.querySelector(".face");
@@ -578,6 +615,7 @@
     ctx = context;
     root = ctx.root;
     summary = el("div", "summary");
+    shelf = el("div", "shelf");
     detail = new motion.Sheet(ctx.detailEl, { onmove: (v) => ctx.onSheet(v) });
     bindSwipes();
     window.addEventListener("pagehide", flush);
@@ -593,5 +631,5 @@
     return refresh();
   }
 
-  window.RookCommand = { mount, refresh, focus, focused: () => focused, onEvent, back, waiting, openFlight };
+  window.RookCommand = { mount, refresh, focus, focused: () => focused, onEvent, back, waiting, top, openFlight };
 })();

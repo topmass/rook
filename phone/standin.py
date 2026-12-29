@@ -44,12 +44,11 @@ FILES = {"/": "index.html", "/tokens.css": "tokens.css", "/app.css": "app.css",
          "/native-bridge.js": "native-bridge.js", "/motion.js": "motion.js", "/glyphs.js": "glyphs.js",
          "/app.js": "app.js", "/presence.js": "presence.js", "/pwa.js": "pwa.js",
          "/forms.json": "forms.json", "/icon.svg": "icon.svg", "/manifest.webmanifest": "manifest.webmanifest"}
-for asset in ("fonts/hanken-grotesk-latin-wght-normal.woff2", "fonts/literata-latin-opsz-normal.woff2",
-              "fonts/HANKEN-GROTESK-LICENSE.txt", "fonts/LITERATA-LICENSE.txt", "assets/theme-devs.png",
-              "assets/theme-koi-pond.png", "assets/theme-neo.png"):
+for asset in ("fonts/geologica-latin-wght-normal.woff2", "fonts/GEOLOGICA-LICENSE.txt",
+              "assets/theme-devs.png", "assets/theme-koi-pond.png", "assets/theme-neo.png"):
     FILES[f"/{asset}"] = asset
-for asset in ("flights.js", "command.js", "theme.js", "orrery.js", "dust-themes.js", "dust-worker.js",
-              "dust-themes.wasm", "dust-themes.json"):
+for asset in ("flights.js", "command.js", "theme.js", "stillwater.js", "surface.js", "orrery.js", "dust-themes.js",
+              "dust-worker.js", "dust-themes.wasm", "dust-themes.json"):
     if (HERE / asset).is_file():
         FILES[f"/{asset}"] = asset
 # The stage's own files, served from the repo's stage folder as the real server serves them.

@@ -484,6 +484,7 @@ function drawBody(x, draft, steps) {
     const key = x.turn || x.key;
     const expanded = openDetails.has(key);
     renderAnswer(lead, answer);
+    answer.toggleAttribute("data-long", plainWords(lead).length > 160);
     if (x.turn) wordsOf(answer);
     const last = spoken.at(-1);
     if (last?.state === "cut" && !isPlayingTurn(x.turn) && !markCut(answer, last)) {
@@ -510,6 +511,12 @@ function drawBody(x, draft, steps) {
         btn.setAttribute("aria-label", playing ? "Pause Rook's voice" : "Play Rook's voice");
         const length = make("time", null, clipLength(x.turn, lead));
         btn.append(icon(playing ? "pause" : "play"), make("span", "pill-label", playing ? "Pause" : "Play"), length);
+        if (playing) {
+          const track = make("i", "track"), run = make("i");
+          run.dataset.seconds = clipSeconds.get(x.turn) ?? plainWords(lead).split(/\s+/).length / SPOKEN_WORDS_PER_SECOND;
+          track.append(run);
+          length.before(track);
+        }
         btn.addEventListener("click", () => { haptic("press"); toggleTurnAudio(x.turn); });
         actions.append(btn);
       }
@@ -1548,7 +1555,7 @@ function renderCollapse() {
     if (on) document.activeElement?.blur();  // The keyboard closes; the words typed so far stay in the field.
     shell.classList.toggle("collapsed", on);
     for (const el of [$("collapse"), $("talk")]) el.inert = on;
-    $("expand").inert = !on;
+    $("expand").inert = $("headline").inert = !on;
     for (const el of [$("collapse"), $("expand")]) el.setAttribute("aria-expanded", String(!on));
     if (on && typeOpen()) closeType();
     syncViews();
@@ -1582,7 +1589,35 @@ function plainWords(text) {
     .replace(/[`*]/g, "").replace(/\s+/g, " ").trim();
 }
 
+// Rook alone: one line says what matters now. First the owner's own request while Rook works on it, then what waits for the
+// owner, then what Rook does, then a new reply. Nothing at rest, and nothing while Rook's words show in its place.
+function renderHeadline() {
+  const line = $("headline"), [mood, doing, preview] = presenceMood();
+  if (preview) return;  // Themes shows a shape for a moment, and nothing happened.
+  const own = app.exchanges.find((x) => x.turn && x.turn === runningTurn());
+  const working = mood === "transcribing" ? ["One moment", "Reading back what you said"]
+    : mood === "thinking" ? [doing ? KIND_WORDS[doing.kind] ?? "Thinking" : "Thinking", own?.text && isHumanExchange(own) ? own.text : ""] : null;
+  const top = window.RookCommand?.top?.();
+  const reply = seenEnds && app.exchanges.find((x) => x.answer && !isSilentPass(x) && !seenEnds.has(`${x.key} answer`));
+  const says = !$("caption").hidden || mood === "speaking" ? null
+    : working && (mood === "transcribing" || working[1]) ? working
+    : top ? [top.title, top.note, top.asking ? "asking" : "letter"]
+    : working ?? (reply ? ["One new reply", isHumanExchange(reply) ? reply.text ?? "" : ""] : null);
+  const sig = JSON.stringify(says);
+  if (line.dataset.sig === sig) return;
+  line.dataset.sig = sig;
+  line.toggleAttribute("data-asking", says?.[2] === "asking");
+  line.toggleAttribute("data-letter", Boolean(says?.[2]));
+  line.replaceChildren(...(says ? [make("strong", null, says[0]), make("small", null, says[1])] : []));
+  if (says) RookMotion.animate(line, [{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], "settle");
+}
+
 function renderCaption() {
+  drawCaption();
+  renderHeadline();
+}
+
+function drawCaption() {
   if (spoken.key !== null) return;  // Rook's voice draws the caption itself (spokenFrame).
   const line = $("caption");
   const x = app.exchanges[0];  // render sorts the newest first.
@@ -1660,6 +1695,7 @@ function spokenFrame() {
   }
   if (v.key !== spoken.key) {
     line.hidden = false;
+    renderHeadline();
     line.style.opacity = "";
     line.style.visibility = "hidden";
     const words = v.text.split(/\s+/).filter(Boolean);
@@ -1706,6 +1742,11 @@ function setupCollapse() {
   $("expand").addEventListener("click", () => {
     ui.peeking = ui.view.listen.target === 1;
     setCollapsed(false);
+  });
+  $("headline").addEventListener("click", () => {
+    haptic("press");
+    if ($("headline").hasAttribute("data-letter")) go("command");
+    else setCollapsed(false);
   });
   setupPull();
 }
@@ -2320,12 +2361,14 @@ function closeWork() {
   $("work-open")?.focus({ preventScroll: true });
 }
 
-// The stage. One camera looks at Rook, and every view is a position for it (DESIGN_SPEC section 6). A position is four
-// numbers: s (Rook's scale), cy (Rook's centre from the top), rx and ry (the room kept around Rook). Views blend
-// these numbers, never two pictures, and everything else follows with transforms and opacity from one frame loop.
+// The stage. One camera looks at Rook, and every view is a position for it (DESIGN_SPEC section 6). A position is a few
+// numbers: s (Rook's scale), cy (Rook's centre from the top), rx and ry (the room kept around Rook), gloss (how well the
+// ground below reflects Rook), still (1 where Rook has the screen to itself) and floor (how far below Rook Neo's horizon
+// lies). Views blend these numbers, never two
+// pictures, and everything else follows with transforms and opacity from one frame loop.
 const { Spring, mix, clamp, smooth, rubber, project } = RookMotion;
 const HELD = 260;  // A press on Talk longer than this is a hold: let go and it sends.
-const ZOOM = { devs: 1.1, "koi-pond": 1.28, neo: 1.16 };  // Each theme draws Rook at its own size.
+const FULL = 2.62;  // Rook's scale when it stands alone on a 412 px screen.
 const DUST_BOX = 280;  // Until the engine takes the camera, the canvas is this box around Rook.
 const ui = {
   view: {
@@ -2344,25 +2387,28 @@ function measure() {
   ui.H = shell.clientHeight || innerHeight;
   ui.SAFE = parseFloat(getComputedStyle(document.querySelector(".topbar")).top) || 0;
   const { W, H, SAFE } = ui;
-  const top = SAFE + 44;
-  const room = Math.max(300, ($("themes").offsetHeight || 444) - 40);
+  const full = FULL * Math.min(W, 520, 0.6 * H) / 412;  // A larger screen gives Rook more room, up to here.
+  const tall = clamp((H - SAFE) / 887, 0.8, 1.1), small = Math.min(1, tall);
+  const room = Math.max(300, ($("themes").offsetHeight || 0.64 * H + 40) - 40);
   const free = (H - SAFE - room) / 2;
   const p = ui.poses;
-  p.home = { s: 1.1, cy: top + 124, rx: W / 2 - 58, ry: 68 };
-  p.read = { s: 0.56, cy: top + 62, rx: W / 2 - 46, ry: 45 };
-  p.listen = { s: 1.14, cy: H * 0.395, rx: W / 2 - 42, ry: Math.min(180, H * 0.395 - top - 22) };
-  p.alone = { s: 1.3, cy: H * 0.42, rx: W / 2 - 36, ry: Math.min(180, H * 0.42 - top - 22) };
-  p.themes = { s: 0.84, cy: SAFE + free + 6, rx: W / 2 - 62, ry: Math.max(40, Math.min(126, free - 44)) };
-  p.command = { s: 0.34, cy: SAFE + 22, rx: 60, ry: 22 };  // Rook sits in the top bar, between Back and Settings.
-  p.readEnd = p.read.cy + p.read.ry + 34;
-  p.homeEnd = p.home.cy + p.home.ry + 88;
-  p.commandEnd = SAFE + 64;
+  p.alone = { s: full, cy: H * 0.4, rx: W / 2 - 16, ry: Math.min(180, H * 0.4 - SAFE - 66), gloss: 1, still: 1, floor: 141 };
+  p.listen = { ...p.alone, floor: 172 };
+  p.home = { s: full * 0.72 * small, cy: SAFE + 160 * tall, rx: W / 2 - 46, ry: 100 * tall, gloss: 0.7, still: 0, floor: 141 };
+  p.read = { s: full * 0.4, cy: SAFE + 92, rx: W / 2 - 46, ry: 45, gloss: 0.5, still: 0, floor: 141 };
+  p.themes = { s: full * 0.72 * small, cy: SAFE + free + 10, rx: W / 2 - 62, ry: Math.max(40, Math.min(126, free - 44)),
+               gloss: 0.7, still: 0, floor: 141 };
+  p.command = { s: full * 0.27, cy: SAFE + 44, rx: 60, ry: 22, gloss: 0, still: 0, floor: 141 };  // Between Back and Settings.
+  p.homeEnd = SAFE + 336 * tall;
+  p.readEnd = SAFE + 160;
+  p.commandEnd = SAFE + 94;
+  window.RookSurface?.size({ W, H, unit: full / FULL, middle: p.alone.cy, bar: document.querySelector(".dock").offsetHeight });
   $("command").style.setProperty("--command-top", `${p.commandEnd}px`);
   $("talk").style.setProperty("--air", `${p.homeEnd}px`);
   ui.key = "";
 }
 
-const blend = (a, b, t) => (t <= 0 ? a : { s: mix(a.s, b.s, t), cy: mix(a.cy, b.cy, t), rx: mix(a.rx, b.rx, t), ry: mix(a.ry, b.ry, t) });
+const blend = (a, b, t) => (t <= 0 ? a : Object.fromEntries(Object.keys(a).map((k) => [k, mix(a[k], b[k], t)])));
 const readingScroll = () => Math.max(0, ui.poses.homeEnd - ui.poses.readEnd);
 
 // A style is written only when it changes, so a frame costs what moves in it and nothing else.
@@ -2382,19 +2428,16 @@ function move(el, x, y, opacity, hide) {
 
 // The engine takes the camera when it can (RookTheme.setCamera draws Rook on one full-screen canvas). Until then the canvas is a box around Rook, placed with a transform, drawn sharper when it grows.
 function applyCamera(pose) {
-  const theme = $("shell").dataset.theme;
   if (typeof window.RookTheme?.setCamera === "function") {
     if (!$("shell").classList.contains("camera-engine")) $("shell").classList.add("camera-engine");
-    window.RookTheme.setCamera({ s: pose.s, cx: pose.cx, cy: pose.cy, rx: pose.rx, ry: pose.ry, zoom: ZOOM[theme] ?? 1 });
+    // Devs stands over dark metal and Neo over its horizon, so both see themselves below. Koi Pond's water does not reflect.
+    const { devs = 1, neo = 0 } = window.RookSurface?.weights ?? {};
+    window.RookTheme.setCamera({ s: pose.s, cx: pose.cx, cy: pose.cy, rx: pose.rx, ry: pose.ry,
+      depth: pose.s / ui.poses.alone.s, plane: pose.plane,
+      gloss: devs * pose.gloss + neo * smooth(0.5, 1, pose.still) });
     return;
   }
-  const dust = window.RookDust;
-  if (typeof dust?.setCamera === "function") {
-    if (!$("shell").classList.contains("camera-engine")) $("shell").classList.add("camera-engine");
-    dust.setCamera({ s: pose.s, cx: pose.cx, cy: pose.cy, rx: pose.rx, ry: pose.ry, zoom: ZOOM[theme] ?? 1 });
-    return;
-  }
-  const z = pose.s * ZOOM.devs;
+  const z = pose.s * 1.1;
   $("dust").style.transform = `translate3d(${(pose.cx - DUST_BOX / 2).toFixed(2)}px,${(pose.cy - DUST_BOX / 2).toFixed(2)}px,0) scale(${z.toFixed(4)})`;
   const want = z > 1.05 ? Math.min(2, Math.ceil(z * 4) / 4) : 1;
   if (want !== ui.zoom && typeof RookPresence !== "undefined") {
@@ -2409,7 +2452,7 @@ function frame(dt) {
   const v = ui.view;
   for (const s of Object.values(v)) s.step(dt);
   parts ??= Object.assign(Object.fromEntries(["shell", "talk", "command", "presence", "presence-label", "back", "link", "ask-mic", "ask-form", "aloft", "presence-note"].map((id) => [id, $(id)])),
-    Object.fromEntries(["ember", "veil-top", "stage-face", "command-face", "listen-face", "dock"].map((name) => [name, document.querySelector("." + name)])));
+    Object.fromEntries(["wash", "hearing", "alone", "stage-face", "command-face", "listen-face", "dock", "heat"].map((name) => [name, document.querySelector("." + name)])));
   const { shell, talk, command } = parts;
   const stageFace = parts["stage-face"], commandFace = parts["command-face"];
   parts.stageSlots ??= [...stageFace.querySelectorAll(".slot")];
@@ -2422,26 +2465,27 @@ function frame(dt) {
   pose = blend(pose, p.alone, a);
   // Rook clears the way first. Command Center words show only where Rook has already passed.
   pose = blend(blend(blend(pose, p.listen, lc), p.themes, t), p.command, smooth(0, 0.68, c));
-  pose = { ...pose, cx: ui.W / 2 };
+  const { devs = 1, neo = 0 } = window.RookSurface?.weights ?? {};
+  pose = { ...pose, cx: ui.W / 2, plane: pose.cy + mix(136, pose.floor, neo / (devs + neo || 1)) * pose.s / FULL };
   ui.pose = pose;
 
-  // The voice level: the wave in Talk rises with it, smoothed at 16 per second.
+  // The voice level: the bar's edge and the light in Talk rise with it, smoothed at 16 per second.
   ui.ringLevel = mix(ui.ringLevel, voice.phase === "recording" ? ui.level : 0, 1 - Math.exp(-dt * 16));
-  parts.talkArt ??= parts["ask-mic"].querySelector(".art");
-  if (l > 0.01) RookGlyphs.wave(parts.talkArt, ui.ringLevel, RookMotion.reduced() ? 0 : performance.now() / 1000);
-  const key = [pose.s, pose.cy, pose.rx, pose.ry, c, l, t, k, a, v.peek.value, read, v.press.value, ui.ringLevel, ui.W, ui.H]
+  const turning = window.RookSurface?.step(dt, { hear: clamp(l), level: ui.ringLevel }) ?? false;
+  const key = [pose.s, pose.cy, pose.rx, pose.ry, c, l, t, k, a, v.peek.value, read, v.press.value, ui.ringLevel, ui.W, ui.H, devs, neo]
     .map((n) => n === 0 || n === 1 ? n : n.toFixed(3)).join(" ");
-  if (key === ui.key) return false;
+  if (key === ui.key) return turning;
   ui.key = key;
 
   applyCamera(pose);
-  const ember = `translate3d(${pose.cx.toFixed(2)}px,${pose.cy.toFixed(2)}px,0) scale(${pose.s.toFixed(4)})`;
-  put(parts.ember, "transform", ember);
-  put(parts.presence, "transform", ember);
-  move(parts["presence-label"], 0, pose.cy + 70 * pose.s * ZOOM.devs, (1 - c) * (1 - t));
-
-  const veil = Math.max(mix(0, p.readEnd + 4, read * (1 - a)), mix(0, p.commandEnd + 8, c));
-  put(parts["veil-top"], "transform", `translate3d(0,${(mix(veil, 0, lc * (1 - c)) - 300).toFixed(2)}px,0)`);
+  window.RookSurface?.camera({ cy: pose.cy, plane: pose.plane, zoom: pose.s / p.alone.s, alone: clamp(pose.still) });
+  put(parts.presence, "transform", `translate3d(${pose.cx.toFixed(2)}px,${pose.cy.toFixed(2)}px,0) scale(${(pose.s / 1.7).toFixed(4)})`);
+  const wordsAt = mix(p.homeEnd, p.readEnd, read);
+  move(parts["presence-label"], 0, wordsAt - 34, (1 - c) * (1 - t) * (1 - smooth(0, 0.5, a)));
+  // The words fade out as they reach Rook, and the ground settles behind them.
+  put(talk, "--fade", `${(p.readEnd * read).toFixed(1)}px`);
+  put(command, "--fade", `${(p.commandEnd * c).toFixed(1)}px`);
+  move(parts.wash, 0, wordsAt - 70, (1 - smooth(0, 0.8, a)) * (1 - smooth(0, 0.8, lc)) * (1 - smooth(0, 0.7, c)) * (1 - clamp(t)));
   move(talk, -0.3 * ui.W * c, 26 * Math.max(lc, a), (1 - smooth(0, 0.7, c)) * (1 - smooth(0, 0.6, lc)) * (1 - 0.75 * t) * (1 - smooth(0, 0.6, a)));
   put(command, "visibility", c > 0.001 ? "visible" : "hidden");
   const away = c > 0.5 || shell.classList.contains("collapsed"), view = c > 0.5 ? "center" : "chat";
@@ -2455,9 +2499,12 @@ function frame(dt) {
   if (c > 0.999 && !ui.landed) { ui.landed = true; haptic("state"); }
   if (c < 0.5) ui.landed = false;
 
-  // The faces set their own visibility, so they also fade out with the collapse, as the dock around them does. Between
-  // the two views the icons change over one after another.
-  const shown = (1 - smooth(0, 0.5, l)) * (1 - smooth(0, 0.4, a));
+  // Rook alone: one line over the bar says what matters now. While Rook listens, the time takes its place.
+  move(parts.alone, 0, 14 * (1 - a), smooth(0.4, 1, a) * (1 - smooth(0, 0.5, lc)) * (1 - smooth(0, 0.5, c)), true);
+  move(parts.hearing, 0, 14 * (1 - lc), smooth(0.4, 1, lc) * (1 - c), true);
+
+  // Between the two views the icons change over one after another.
+  const shown = 1 - smooth(0, 0.5, l);
   move(stageFace, 0, 0, (c < 0.7 ? 1 : 0) * shown, true);
   move(commandFace, 0, 0, (c > 0.3 ? 1 : 0) * shown, true);
   parts.stageSlots.forEach((slot, i) => {
@@ -2469,15 +2516,16 @@ function frame(dt) {
     move(slot, 0, 16 * (1 - here), here);
   });
   move(parts["listen-face"], 0, 0, smooth(0.5, 1, l), true);
-  move(parts.back, -10 * (1 - c), 0, smooth(0.5, 1, c), true);
-  put(parts.link, "opacity", (1 - smooth(0, 0.4, c)).toFixed(3));
+  const inside = Math.max(c, clamp(t));  // Command Center and Themes have a way back at the top.
+  move(parts.back, -10 * (1 - inside), 0, smooth(0.5, 1, inside), true);
+  put(parts.link, "opacity", (1 - smooth(0, 0.4, inside)).toFixed(3));
   put(parts["presence-note"], "opacity", (1 - smooth(0, 0.4, c)).toFixed(3));
-  move(parts.aloft, 0, -8 * smooth(0, 0.5, c), (1 - smooth(0, 0.3, c)) * (1 - smooth(0, 0.5, lc)), true);
+  move(parts.aloft, 0, -8 * smooth(0, 0.5, inside), (1 - smooth(0, 0.3, inside)) * (1 - smooth(0, 0.5, lc)), true);
   const talkKey = parts["ask-mic"];
-  put(talkKey, "transform", `scale(${(1 - 0.05 * v.press.value).toFixed(4)})`);
-  put(talkKey, "--wide", l.toFixed(3));
+  put(talkKey, "transform", `scale(${(1 - 0.045 * v.press.value).toFixed(4)})`);
+  put(parts.heat, "opacity", clamp(0.9 * v.press.value + 0.35 * l * (0.6 + 0.4 * ui.ringLevel)).toFixed(3));
   move(parts["ask-form"], 0, 10 * (1 - k), k, true);
-  put(parts.dock, "opacity", ((1 - smooth(0, 0.6, k)) * (1 - smooth(0, 0.6, a * (1 - l)))).toFixed(3));
+  put(parts.dock, "opacity", (1 - smooth(0, 0.6, k)).toFixed(3));
   put(parts.dock, "pointer-events", k > 0.5 ? "none" : "");
   return true;
 }
@@ -2521,11 +2569,15 @@ function lightWords(now) {
   }
   const el = voice.els[voice.cur];
   if (lit.turn !== turn) lit = { turn, n: -1, from: now };
+  const track = document.querySelector(`.turn.playing[data-turn="${CSS.escape(turn)}"] .track i`);
+  const run = (done) => { if (track) put(track, "transform", `scaleX(${clamp(done).toFixed(4)})`); };
+  if (track && !el?.dataset.piece?.startsWith("turn:")) run((now - lit.from) / 1000 / track.dataset.seconds);
   const words = document.querySelectorAll(`.turn.playing[data-turn="${CSS.escape(turn)}"] .answer > :not(.answer-details,.narration) .word`);
   if (!words.length) return;
   let n;
   if (el?.dataset.piece?.startsWith("turn:") && Number.isFinite(el.duration) && el.duration > 0) {
     clipSeconds.set(turn, el.duration);
+    run(el.currentTime / el.duration);
     n = Math.ceil(words.length * (el.currentTime / el.duration));
   } else {
     n = Math.floor(((now - lit.from) / 1000) * SPOKEN_WORDS_PER_SECOND);
@@ -2609,7 +2661,6 @@ function syncViews() {
   const listening = voice.phase === "recording" || voice.phase === "asking";
   const shell = $("shell"), collapsed = shell.classList.contains("collapsed");
   shell.classList.toggle("recording", listening);
-  document.querySelector(".dock").inert = collapsed && !listening;
   if (listening && ui.view.listen.target !== 1) {
     haptic("state");
     ui.view.command.to(0);
@@ -2622,7 +2673,7 @@ function syncViews() {
   ui.view.alone.to(collapsed ? 1 : 0);
   const talk = $("ask-mic");
   const stop = listening || voice.playing;
-  RookGlyphs.face(talk.querySelector(".art"), listening ? "wave" : stop ? "stop" : "mic");
+  for (const art of talk.querySelectorAll(".art")) RookGlyphs.face(art, listening ? "send" : stop ? "stop" : "mic");
   talk.dataset.face = stop ? "stop" : "talk";
   talk.setAttribute("aria-label", listening ? "Send" : voice.playing ? "Stop Rook speaking and talk" : "Talk to Rook");
   talk.setAttribute("aria-pressed", String(listening));
@@ -2636,6 +2687,7 @@ function setupTalk() {
   talk.addEventListener("pointerdown", (e) => {
     try { talk.setPointerCapture(e.pointerId); } catch { /* Already gone. */ }
     ui.view.press.to(1);
+    ui.sheets.themes.close();
     haptic("press");
     unlockAudio();
     ui.pressAt = performance.now();
@@ -2728,7 +2780,7 @@ async function toast(text, undo) {
 
 // Sheets: themes, settings, and Command Center's detail (drawn by command.js). The scrim follows the highest one.
 function scrimFor() {
-  const open = Object.values(ui.sheets).map((s) => (s.shown ? s.spring.value : 0));
+  const open = Object.values(ui.sheets).filter((s) => s !== ui.sheets.themes).map((s) => (s.shown ? s.spring.value : 0));
   const detail = ui.sheets.detail?.spring.value ?? 0;
   const scrim = document.querySelector(".scrim");
   scrim.style.opacity = (0.72 * Math.max(detail, ui.sheets.settings?.spring.value ?? 0)).toFixed(3);
@@ -2737,9 +2789,9 @@ function scrimFor() {
 
 // Each icon choice plays on Rook for 3.6 s.
 const THEME_FALLBACK = [
-  { name: "devs", title: "Devs", choices: { thinking: ["lattice", "astrolabe", "spinner"] } },
   { name: "koi-pond", title: "Koi Pond", choices: { thinking: ["pagoda-lantern", "paper-orb"],
                                                     speaking: ["floating-ink", "breath-pearls"] } },
+  { name: "devs", title: "Devs", choices: { thinking: ["lattice", "astrolabe", "spinner"] } },
   { name: "neo", title: "Neo", choices: { rest: ["horizon-halo", "mobius-crescent"],
                                           thinking: ["octahedron", "synthesis", "rosette"],
                                           speaking: ["crown", "halos", "struck-plate"] } },
@@ -2750,7 +2802,8 @@ const words = (slug) => String(slug).replace(/[-_]+/g, " ").replace(/^./, (c) =>
 
 function themeCatalog() {
   const known = Array.isArray(app.presence?.themes) && app.presence.themes.length ? app.presence.themes : THEME_FALLBACK;
-  return known.filter((t) => t && t.name && t.web !== false);
+  const place = (t) => THEME_FALLBACK.findIndex((x) => x.name === t.name) + 1 || 9;
+  return known.filter((t) => t && t.name && t.web !== false).sort((a, b) => place(a) - place(b));
 }
 
 function chosenIcon(theme, category) {
@@ -2786,6 +2839,29 @@ function picksFor(theme) {
   return box;
 }
 
+// What the theme draws beyond Rook itself: Devs' embers, or the flights' shadows on Koi Pond's water and Neo's glass.
+// Each is this phone's own choice.
+const EXTRAS = {
+  embers: { label: "Embers", hint: "Small flecks leave Rook as it moves", store: "rook.embers",
+            get on() { return window.RookStage?.engine?.shedding !== false; },
+            set on(v) { if (window.RookStage?.engine) RookStage.engine.shedding = v; } },
+  shadows: { label: "Flight shadows", hint: "One small shadow for each flight", store: "rook.shadows",
+             get on() { return window.RookSurface?.casting !== false; },
+             set on(v) { if (window.RookSurface) RookSurface.casting = v; } },
+};
+const extraOf = (theme) => (theme === "devs" ? "embers" : "shadows");
+
+function toggleOf(key, label, hint) {
+  const toggle = make("button", "toggle"), text = make("span", null, label);
+  toggle.type = "button";
+  toggle.dataset.toggle = key;
+  toggle.setAttribute("role", "switch");
+  if (hint) text.append(make("small", null, hint));
+  toggle.append(text, make("i"));
+  return toggle;
+}
+const extraToggle = (key) => toggleOf(key, EXTRAS[key].label, EXTRAS[key].hint);
+
 function drawThemes() {
   const sheet = $("themes");
   const now = $("shell").dataset.theme;
@@ -2807,15 +2883,8 @@ function drawThemes() {
     cards.append(card);
   }
   const body = make("div", "body");
-  body.append(cards, picksFor(now));
-  for (const [key, label] of [["sync", "Sync with desktop"], ["planet_colors", "Color each flight by its agent"]]) {
-    const toggle = make("button", "toggle");
-    toggle.type = "button";
-    toggle.dataset.toggle = key;
-    toggle.setAttribute("role", "switch");
-    toggle.append(label, make("i"));
-    body.append(toggle);
-  }
+  body.append(make("h2", null, "Themes"), cards, extraToggle(extraOf(now)), picksFor(now),
+    toggleOf("sync", "Sync with desktop"), toggleOf("planet_colors", "Color each flight by its agent"));
   sheet.replaceChildren(make("div", "grab"), body);
   refreshThemes();
 }
@@ -2872,6 +2941,8 @@ function drawAloft() {
   const pill = $("aloft"), arrives = pill.hidden && up.length > 0;
   pill.hidden = !up.length;
   pill.toggleAttribute("data-asking", need > 0);
+  window.RookSurface?.flights([...asking, ...up.filter((f) => f.state !== "asking")].slice(0, 4)
+    .map((f) => ({ id: String(f.id), helpers: f.children?.length ?? 0 })));
   RookGlyphs.lanes($("aloft-lanes"), [...asking, ...up.filter((f) => f.state !== "asking")].slice(0, 4).map((f) => ({
     id: String(f.id), state: f.state === "asking" ? "asking" : "working", agent: RookGlyphs.agentOf(f),
   })));
@@ -2881,8 +2952,10 @@ function drawAloft() {
 }
 
 // A theme changes grain by grain (RookTheme.setTheme loads the manifest and runs RookDust's disperse transition).
-function setTheme(name) {
-  $("shell").dataset.theme = name;
+function setTheme(name, animate = true) {
+  document.documentElement.dataset.theme = $("shell").dataset.theme = name;
+  document.querySelector('meta[name="theme-color"]').content = getComputedStyle($("shell")).getPropertyValue("--obsidian").trim();
+  window.RookSurface?.theme(name, animate);
   if (!window.RookTheme) window.RookDust?.setTheme?.(name, { transition: "disperse" });
   ui.key = "";
   wake();
@@ -2896,8 +2969,15 @@ function refreshThemes() {
   const choices = themeCatalog().find((t) => t.name === now)?.choices;
   if (old.dataset.choices !== JSON.stringify(choices ?? {})) {
     old.replaceWith(picksFor(now));
-    measure();
   }
+  const extra = extraOf(now);
+  let own = sheet.querySelector('[data-toggle="embers"], [data-toggle="shadows"]');
+  if (own.dataset.toggle !== extra) {
+    const next = extraToggle(extra);
+    own.replaceWith(next);
+    own = next;
+  }
+  own.setAttribute("aria-checked", String(EXTRAS[extra].on));
   for (const chips of sheet.querySelectorAll(".chips")) {
     const choice = chosenIcon(now, chips.firstElementChild.dataset.category);
     for (const chip of chips.children) {
@@ -2946,6 +3026,11 @@ function setupThemes() {
         store.set("theme_sync", app.themeSync);
         if (app.themeSync) showPresence(appearance(app.desktopPresence));
         else refreshThemes();
+      } else if (EXTRAS[toggle.dataset.toggle]) {
+        const extra = EXTRAS[toggle.dataset.toggle];
+        extra.on = !extra.on;
+        store.set(extra.store, extra.on);
+        refreshThemes();
       } else {
         changeAppearance({ planet_colors: toggle.getAttribute("aria-checked") !== "true" });
       }
@@ -2987,8 +3072,10 @@ function previewVoice(on) {
 }
 
 function openThemes() {
+  if (ui.sheets.themes.shown) return ui.sheets.themes.close();
   drawThemes();
   measure();
+  RookGlyphs.choose($("themes-open").querySelector(".art"), true);
   ui.sheets.themes.open();
   ui.view.themes.to(1);
   syncBackGuard();
@@ -3138,6 +3225,7 @@ function setupStage() {
     onclose: () => {
       if (ui.preview) { ui.preview = null; previewVoice(false); renderPresence(); }
       ui.view.themes.to(0);
+      RookGlyphs.choose($("themes-open").querySelector(".art"), false);
       settleBackGuard();
     },
   });
@@ -3145,13 +3233,20 @@ function setupStage() {
   document.querySelector(".scrim").addEventListener("click", () => {
     for (const s of Object.values(ui.sheets)) s.close();
   });
-  // An icon answers the finger at once, before the tap ends.
+  document.querySelector(".outside").addEventListener("click", () => ui.sheets.themes.close());
+  // An icon answers the finger at once, before the tap ends, and so does the bar under it.
   document.querySelector(".dock").addEventListener("pointerdown", (e) => {
-    RookGlyphs.play(e.target.closest("button")?.querySelector(".art"));
+    const slot = e.target.closest(".slot"), art = slot?.querySelector(".art");
+    if (!art) return;
+    RookGlyphs.play(art);
+    const at = art.getBoundingClientRect(), bar = e.currentTarget.getBoundingClientRect();
+    window.RookSurface?.tap(at.x + at.width / 2 - bar.x, at.y + at.height / 2 - bar.y);
+    wake();
   });
   document.querySelector(".stage-face").addEventListener("click", (e) => {
     const what = e.target.closest("[data-do]")?.dataset.do;
     if (what) haptic("press");
+    if (what !== "themes") ui.sheets.themes.close();
     ({ photo: () => $("attach-file").click(), type: () => openType(), themes: openThemes, command: () => go("command") })[what]?.();
   });
   document.querySelector(".command-face").addEventListener("click", (e) => {
@@ -3164,7 +3259,8 @@ function setupStage() {
   });
   $("back").addEventListener("click", () => {
     haptic("press");
-    if (window.RookCommand?.focused?.()) window.RookCommand.back();
+    if (ui.sheets.themes.shown) ui.sheets.themes.close();
+    else if (window.RookCommand?.focused?.()) window.RookCommand.back();
     else go("stage");
     settleBackGuard();
   });
@@ -3189,6 +3285,8 @@ function setupStage() {
     spring.jump = (...args) => { jump(...args); wake(); };
   }
   RookGlyphs.mount();
+  window.RookSurface?.mount({ ground: $("ground"), edge: $("edge") });
+  for (const extra of Object.values(EXTRAS)) extra.on = store.get(extra.store) !== false;
   measure();
   new ResizeObserver(() => { measure(); wake(); }).observe($("shell"));
   // The scroll place is kept here, so no frame has to ask for it and make the page work out its styles early.
@@ -3209,16 +3307,20 @@ function setupStage() {
           RookGlyphs.play(badge.parentElement.querySelector(".art"));
           RookMotion.animate(badge, [{ transform: "scale(.4)" }, { transform: "scale(1.18)", offset: 0.45 }, { transform: "none" }]);
         }
+        renderHeadline();
       },
       onFocusChange: (section) => {
         // The plate slides from one choice to the next, and appears in place when nothing was chosen.
         const lit = document.querySelector(".lit");
         lit.toggleAttribute("data-slide", Boolean(document.querySelector('.command-face [aria-pressed="true"]')));
         for (const b of document.querySelectorAll(".command-face [data-focus]")) {
-          b.setAttribute("aria-pressed", String(b.dataset.focus === section));
-          if (b.dataset.focus !== section) continue;
-          lit.dataset.at = section;
-          RookGlyphs.play(b.querySelector(".art"));
+          const art = b.querySelector(".art"), chosen = b.dataset.focus === section;
+          b.setAttribute("aria-pressed", String(chosen));
+          if (chosen) {
+            lit.dataset.at = section;
+            RookGlyphs.play(art);
+          }
+          RookGlyphs.choose(art, chosen);
         }
         commandKids = [...$("command").children];
         ui.key = "";
@@ -3417,7 +3519,7 @@ async function start() {
   app.themeSync = store.get("theme_sync") !== false;
   if (!app.themeSync) {
     app.presence = appearance(store.get("local_presence"));
-    $("shell").dataset.theme = app.presence.theme;
+    setTheme(app.presence.theme, false);
     $("dust").style.visibility = "hidden";
     Promise.resolve(window.RookTheme?.apply?.(app.presence, { transition: "none" }))
       .finally(() => { $("dust").style.visibility = ""; });
@@ -3464,7 +3566,7 @@ async function start() {
   setupCollapse();
   if (typeof window.RookTheme?.setCamera === "function") $("shell").classList.add("camera-engine");
   if (typeof RookPresence !== "undefined") {
-    RookPresence.load($("dust")).then(() => {
+    RookPresence.load($("dust"), { stage: window.RookStage?.engine }).then(() => {
       if (ui.pose) applyCamera(ui.pose);
       if (app.presence) window.RookTheme?.apply?.(app.presence);
       renderPresence();

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="devs">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
@@ -14,13 +14,14 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon.svg">
-<link rel="preload" as="font" href="/fonts/literata-latin-opsz-normal.woff2" type="font/woff2" crossorigin>
-<link rel="preload" as="font" href="/fonts/hanken-grotesk-latin-wght-normal.woff2" type="font/woff2" crossorigin>
+<link rel="preload" as="font" href="/fonts/geologica-latin-wght-normal.woff2" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/app.css">
 <script src="/native-bridge.js" defer></script>
 <script src="/motion.js" defer></script>
 <script src="/glyphs.js" defer></script>
+<script src="/surface.js" defer></script>
+<script src="/stillwater.js" defer></script>
 <script src="/presence.js" defer></script>
 <script src="/theme.js" defer></script>
 <script src="/pwa.js" defer></script>
@@ -30,6 +31,15 @@
 <body>
 
 <svg class="sprite" aria-hidden="true">
+  <linearGradient id="lit-body" gradientUnits="userSpaceOnUse" x1="12" y1="2.5" x2="12" y2="21.5">
+    <stop offset="0" stop-color="#17110a"/><stop offset=".42" stop-color="#26190a"/><stop offset=".74" stop-color="#6e4413"/><stop offset="1" stop-color="#d98e2c"/>
+  </linearGradient>
+  <linearGradient id="lit-rim" gradientUnits="userSpaceOnUse" x1="12" y1="3" x2="12" y2="21">
+    <stop offset="0" stop-color="#b87a29"/><stop offset="1" stop-color="#fbbd5e"/>
+  </linearGradient>
+  <filter id="ray-red" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB"><feColorMatrix values="1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0"/></filter>
+  <filter id="ray-green" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB"><feColorMatrix values="0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 1 0"/></filter>
+  <filter id="ray-blue" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB"><feColorMatrix values="0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 1 0"/></filter>
   <symbol id="i-thinking" viewBox="0 0 24 24"><path d="M12 3.2 19.6 7.6v8.8L12 20.8 4.4 16.4V7.6Z"/><path d="M4.4 7.6 12 12l7.6-4.4M12 12v8.8"/></symbol>
   <symbol id="i-reading" viewBox="0 0 24 24"><path d="M7.6 3.5h6.2l4.7 4.7v10.2a2.1 2.1 0 0 1-2.1 2.1H7.6a2.1 2.1 0 0 1-2.1-2.1V5.6a2.1 2.1 0 0 1 2.1-2.1Z"/><path d="M13.6 3.6v4.8h4.8M9 12.6h6M9 16.2h3.8"/></symbol>
   <symbol id="i-searching" viewBox="0 0 24 24"><circle cx="10.6" cy="10.6" r="6.2"/><path d="m15.3 15.3 4.9 4.9"/></symbol>
@@ -110,8 +120,10 @@
   </form>
 </main>
 
-<!-- One continuous place. Layers, bottom to top: words, veils, ember and grains, controls, sheets. -->
+<!-- One continuous place. Layers, bottom to top: the ground, words, Rook, controls, sheets. The bar stays over Themes. -->
 <div id="shell" class="shell" data-view="chat" data-link="up" data-theme="devs" hidden>
+  <div id="ground" class="ground" aria-hidden="true"></div>
+  <div class="wash" aria-hidden="true"></div>
   <main id="talk" class="talk" aria-label="What Rook says and does">
     <div class="air" aria-hidden="true"></div>
     <button id="collapse" class="collapse" type="button" aria-label="Hide the text" aria-controls="talk" aria-expanded="true">
@@ -124,11 +136,7 @@
 
   <div id="command" class="command" aria-label="Command Center" inert></div>
 
-  <div class="veil veil-top" aria-hidden="true"></div>
-  <div class="veil veil-bottom" aria-hidden="true"></div>
-
   <div id="sky" class="sky" aria-hidden="true">
-    <div class="ember"></div>
     <canvas id="dust" class="dust-canvas"></canvas>
   </div>
   <button id="presence" class="presence" type="button" aria-label="Talk to Rook" aria-describedby="presence-label"></button>
@@ -150,9 +158,20 @@
   <p id="presence-note" class="presence-note" role="status" hidden></p>
   <p id="caption" class="caption" hidden></p>
   <p id="live" class="live-caption" aria-live="polite"></p>
+  <div class="hearing"><time id="clock">0:00</time><span aria-hidden="true">Listening</span></div>
+  <div class="alone">
+    <button id="headline" class="headline" type="button" inert></button>
+    <button id="expand" class="expand" type="button" aria-label="Show the text" aria-controls="talk" aria-expanded="false" inert>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5.5 9.5 6.5 6.5 6.5-6.5"/></svg>
+      <span id="expand-flag" class="flag" hidden></span>
+    </button>
+  </div>
+
+  <div class="outside" aria-hidden="true"></div>
+  <section id="themes" class="sheet" role="dialog" aria-label="Themes" inert></section>
 
   <nav class="dock" aria-label="Controls">
-    <div class="tray" aria-hidden="true"></div>
+    <canvas id="edge" class="edge" aria-hidden="true"></canvas>
     <div class="slots stage-face">
       <button id="photo-open" class="slot" type="button" data-do="photo" hidden>
         <i class="art" data-art="photo" aria-hidden="true"></i><span>Photo</span>
@@ -186,18 +205,14 @@
     </div>
     <div class="slots listen-face">
       <button id="cancel" class="slot" type="button"><span>Cancel</span></button>
-      <time id="clock" class="clock">0:00</time>
     </div>
     <button id="ask-mic" class="talk-button" type="button" aria-pressed="false" aria-label="Talk to Rook">
-      <i class="art" data-art="talk" aria-hidden="true"></i>
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-send"/></svg>
+      <i class="lamp" aria-hidden="true"><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><i class="heat"></i></i>
+      <i class="pearl" aria-hidden="true"></i>
+      <i class="art" data-art="talk" data-face="mic" aria-hidden="true"></i>
+      <i class="art" data-art="send" aria-hidden="true"></i>
     </button>
   </nav>
-
-  <button id="expand" class="expand" type="button" aria-label="Show the text" aria-controls="talk" aria-expanded="false" inert>
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14.5 6-6 6 6"/></svg>
-    <span id="expand-flag" class="flag" hidden></span>
-  </button>
 
   <form id="ask-form" class="composer" aria-label="Message Rook">
     <p id="subject" class="subject" hidden><span id="subject-text"></span>
@@ -230,7 +245,6 @@
 
   <div id="toast" class="toast" role="status"></div>
   <div class="scrim" aria-hidden="true"></div>
-  <section id="themes" class="sheet" role="dialog" aria-label="Themes" inert></section>
   <section id="settings" class="sheet" role="dialog" aria-label="Settings" inert></section>
   <section id="detail" class="sheet" role="dialog" aria-modal="true" inert></section>
 

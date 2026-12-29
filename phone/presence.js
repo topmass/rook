@@ -51,7 +51,11 @@ const RookPresence = (() => {
   let camera = null;
   // Koi Pond and Neo (RookDust below): their rows, look and veil each frame, or null while only Devs draws.
   let hero = null;
+  // The phone's own look (RookStage.engine, phone/stillwater.js): finer grains, embers and the light below Rook. Null at
+  // the desk, and wherever WebGL 2 is missing.
+  let stage = null;
   const forms = {};
+  const fine = {};  // The stage's finer copy of each form, made when it is first drawn.
   let g = null;  // Each grain's constants.
   let x, y, vx, vy, depth, loose, tx, ty, tb, ox, oy, ob, zn, tz, oz;  // z: each grain's depth, -1 far to 1 near.
   let restIdx = [];
@@ -84,8 +88,11 @@ const RookPresence = (() => {
   }
 
   function useCanvas() {
-    dust = QUIET ? null : DustGL(canvas, data.look);
+    if (QUIET) stage = null;
+    const look = stage ? stage.refineLook(data.look) : data.look;
+    dust = QUIET ? null : DustGL(canvas, look, stage);
     stats.gl = Boolean(dust);
+    if (!dust) stage = null;
     if (!dust) {  // A canvas that once gave a WebGL context gives no 2D one: draw on a fresh one.
       const fresh = canvas.cloneNode();
       canvas.replaceWith(fresh);
@@ -94,7 +101,7 @@ const RookPresence = (() => {
     }
     canvas.addEventListener("webglcontextlost", (e) => e.preventDefault());  // A phone may take the chip back for a while.
     canvas.addEventListener("webglcontextrestored", () => {
-      dust = DustGL(canvas, data.look);  // A new context: its targets and the half-float check again.
+      dust = DustGL(canvas, look, stage);  // A new context: its targets and the half-float check again.
       stats.gl = Boolean(dust);
       draw();
     });
@@ -104,6 +111,7 @@ const RookPresence = (() => {
     canvas = target;
     animateAtRest = options.animateAtRest ?? false;
     anchorTop = options.anchorTop ?? null;
+    stage = options.stage ?? null;
     const res = await fetch("/forms.json", { cache: "force-cache" });
     data = await res.json();
     view.reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -140,6 +148,11 @@ const RookPresence = (() => {
       else if (f.type === "spin") forms[name] = { type: "spin", spin: f.spin, fit: f.fit, x: decode(f.x, 10), y: decode(f.y, 10), z: decode(f.z, 10) };
       else forms[name] = { type: "still", x: decode(f.x, 10), y: decode(f.y, 10), b: decode(f.b, 1000) };
     }
+    if (stage) {
+      g = stage.refineGrains(g, N);
+      N *= stage.DENSE;
+      warmForms();
+    }
     [x, y, vx, vy, depth, loose, tx, ty, tb, ox, oy, ob, zn, tz, oz] = Array.from({ length: 15 }, () => new Float32Array(N));
     allIdx = Array.from({ length: N }, (_, i) => i);
     restIdx = allIdx.filter((i) => i % data.restEvery === 0);
@@ -152,6 +165,18 @@ const RookPresence = (() => {
     view.formAt = -10;
     observer.observe(canvas);
     wake();
+  }
+
+  function formOf(name) {
+    const key = forms[name] ? name : "loop";
+    return stage ? fine[key] ??= stage.refineForm(forms[key]) : forms[key];
+  }
+
+  // The other forms are refined while nothing else happens, one at a time.
+  function warmForms() {
+    const later = window.requestIdleCallback ?? ((fn) => setTimeout(fn, 60));
+    const next = Object.keys(forms).find((name) => !fine[name]);
+    if (next) later(() => { if (stage) { formOf(next); warmForms(); } }, { timeout: 4000 });
   }
 
   function fit() {
@@ -190,7 +215,7 @@ const RookPresence = (() => {
   function targets(name, t, ox_, oy_, ob_, oz_) {
     // The WebGL flight layer draws the launch wave. Both sends gather into the same rotating ball.
     const sending = name === "breath" || name === "send_genesis";
-    const f = sending ? forms.sphere : forms[name] ?? forms.loop;
+    const f = formOf(sending ? "sphere" : name);
     const { sin, cos } = Math;
     oz_.fill(0);
     if (f.type === "loop2") {
@@ -840,14 +865,15 @@ const RookPresence = (() => {
 
   // The overlay's grain model for the dark theme: additive squares, bucketed by tone and by one of seven levels.
   const buckets = Array.from({ length: 32 }, () => []);
+  const DEVS_ONLY = { devs: 1 };
   const drawn = { N: 0, extra: null, extraN: 0, top: 0 };  // One frame's arguments to DustGL, kept so a frame makes none.
   // The layer's grains this frame: x, y, light, z, vx, vy each, and each one's tint in hues (see setLayer).
   let extra = { rows: null, hues: null, count: 0, offsetY: 0 };
   function draw(idx = view.form === "loop" && view.extra < 0.01 ? restIdx : allIdx) {
     // The form's centre on the canvas, in CSS px from its top, dropped by the layer's offset. A camera places it
     // and scales the engine itself, so the grains stay crisp at every size.
-    const left = peek?.surface.origin_x ?? width / 2;
     const lens = balanced();
+    const left = peek?.surface.origin_x ?? width / 2 + (lens?.x ?? 0);
     const top = lens ? lens.cy : peek ? peek.surface.origin_y : (anchorTop ?? height / 2) - surfaceTop + extra.offsetY;
     const s = lens ? scale * lens.s : scale;
     const frameStart = performance.now();
@@ -866,7 +892,9 @@ const RookPresence = (() => {
                                extraN: extra.count, light: lightMode.matches, front, envelope, reduce: view.reduce,
                                drawDevs: !h || Boolean(h.devs), devsVeil: h?.devsVeil ?? null, heroSets: h?.sets ?? null,
                                layerVeil: h?.layerVeil ?? null, cameraDpr: lens ? scale : 0,
-                               tone: h?.tone ? h.tone(dust) : null });
+                               tone: h?.tone ? h.tone(dust) : null,
+                               stage: stage && lens ? { mix: h?.mix ?? DEVS_ONLY, plane: lens.plane, depth: lens.depth,
+                                                        gloss: lens.gloss } : null });
         if (extra.portraits) {
           const { rows, hues, count } = extra.portraits;
           dust.draw({ ...drawn, extra: rows, extraHues: hues, extraN: count,
@@ -1011,6 +1039,7 @@ const RookPresence = (() => {
     const workStart = performance.now();
     const idx = hero && !hero.devs ? allIdx : step(t, dt);
     if (layer) extra = layer(t, dt);
+    if (stage) stageStep(dt, t);
     draw(idx);
     if (document.hidden) return halt();
     stats.frameMs = dt * 1000;
@@ -1021,12 +1050,26 @@ const RookPresence = (() => {
     // and like Devs they hold still once nothing has happened for REST_FLOW_SECONDS.
     const live = extra.count > 0 || Boolean(hero?.busy?.());
     const rest = !animateAtRest && !live && settled(t);
+    const slow = rest && !stage && (!hero || hero.devs);  // The phone's fine dust flows at the full rate until it holds still.
     if (!live && rest && t - view.changedAt > REST_FLOW_SECONDS) return halt();
     if (hero && !live && !animateAtRest && view.mood === "resting" && t - view.changedAt > REST_FLOW_SECONDS) return halt();
-    view.timed = QUIET || (rest && (!hero || hero.devs));
-    const fps = QUIET ? QUIET_FPS : rest && (!hero || hero.devs) ? REST_FPS : 0;
+    view.timed = QUIET || slow;
+    const fps = QUIET ? QUIET_FPS : slow ? REST_FPS : 0;
     if (fps) view.timer = setTimeout(() => { view.frame = requestAnimationFrame(tick); }, 1000 / fps);
     else view.frame = requestAnimationFrame(tick);
+  }
+
+  // The stage's own motion: each shape's size and middle, and the embers. The last embers go out before the loop holds still.
+  function stageStep(dt, t) {
+    stage.settle(dt, view.form, forms[view.form], stageMood(), view.reduce);
+    const devs = hero ? hero.mix().devs ?? 0 : 1;
+    const parting = view.mood === "resting" && t - view.changedAt > REST_FLOW_SECONDS - 4;
+    stage.embers.step(dt, { x, y, vx, vy, base: g.base, loop: view.form === "loop" ? 1 : 0,
+                            share: stage.shedding && !view.reduce && !parting ? devs * (1 - view.dim) : 0 });
+  }
+
+  function stageMood() {
+    return view.mood === "thinking" && view.kind === "speaking" ? "speaking" : view.mood;
   }
 
   function halt() {
@@ -1052,6 +1095,7 @@ const RookPresence = (() => {
       // No flight: the grains take their places at once, drawn once.
       const form = chooseForm(view.clock);
       if (form !== view.form) enterForm(form);
+      stage?.settle(0, view.form, forms[view.form], stageMood(), true);
       view.extra = view.form === "loop" ? 0 : 1;
       view.intensity = 0.85;
       targets(view.form, 0, tx, ty, tb, tz);
@@ -1131,7 +1175,8 @@ const RookPresence = (() => {
   // centring. No remount: the next frame draws at the new place and size.
   function setCamera(value) {
     const next = value && [value.s, value.cy].every(Number.isFinite) && value.s > 0
-      ? { s: value.s, cy: value.cy, rx: value.rx, ry: value.ry } : null;
+      ? { s: value.s, cy: value.cy, rx: value.rx, ry: value.ry, plane: value.plane ?? 0, depth: value.depth ?? 1,
+          gloss: value.gloss ?? 0 } : null;
     const capChange = Boolean(next) !== Boolean(camera);
     camera = next;
     if (capChange && canvas) fit();
@@ -1159,7 +1204,7 @@ const RookPresence = (() => {
     if (!rows || !look) return setHeroSource(null);
     const sets = [{ rows, count, look, active: 1792, ember: 0, veil: null }];
     const frame = { devs: false, devsVeil: null, layerVeil: null, sets, tone: (gl) => gl.toneOf(look) };
-    setHeroSource({ devs: false, balance: () => 1, frame: () => frame, mood() {}, level() {}, busy: () => false });
+    setHeroSource({ devs: false, mix: () => ({ neo: 1 }), balance: () => 1, frame: () => frame, mood() {}, level() {}, busy: () => false });
   }
 
   // The mood as the words Koi Pond and Neo take (scripts/particles-web Theme::form), as sendState tells Metal.
@@ -1178,6 +1223,7 @@ const RookPresence = (() => {
   function balanced() {
     if (!camera) return null;
     const b = hero?.balance?.() ?? 1.1;
+    if (stage) return stage.aim({ ...camera, s: camera.s * b }, hero?.mix?.() ?? DEVS_ONLY);
     return b === 1 ? camera : { ...camera, s: camera.s * b };
   }
 
@@ -1213,7 +1259,8 @@ window.RookPresence = RookPresence;
 // bold and gold, never clipped to white. Returns null where WebGL 2 or a half-float buffer is missing.
 // Koi Pond and Neo draw their rows (phone/dust-worker.js) through hero12, a port of koi_dust in
 // scripts/particles/src/dust.wgsl. A theme change veils each grain in at its own moment (see VEIL_GLSL).
-function DustGL(canvas, look) {
+// stage adds the phone's own passes (phone/stillwater.js).
+function DustGL(canvas, look, stage = null) {
   const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, depth: false,
                                            stencil: false, powerPreference: "low-power" });
   // Phones with Adreno and Mali GPUs often offer only the half-float extension. Either makes RGBA16F renderable.
@@ -1795,6 +1842,16 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
     return null;
   }
 
+  let more = null;
+  if (stage) {
+    try {
+      more = stage.passes({ gl, program, texture, veil: VEIL_GLSL, full: FULL_VERT });
+    } catch (error) {
+      console.warn("Rook dust: the phone's passes failed", error);
+      return null;
+    }
+  }
+
   const EXTRA = 4096;  // The most grains a layer adds (see setLayer): the flights' pool, with room to spare.
   let rows = null;
   let tints = null;
@@ -1905,7 +1962,10 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, s.N + extraN);
     }
     // Koi Pond and Neo: each live theme's rows through hero12, with its own look and side of the veil.
-    if (heroSets.length) {
+    if (more && s.stage) {
+      for (const set of heroSets) if (set.count) more.hero(set, s, origin, W, H, rookPx);
+      more.flecks(s, origin, W, H);
+    } else if (heroSets.length) {
       const hp = progs.hero;
       gl.useProgram(hp.p);
       gl.uniform1f(hp.u.scale, s.scale);
@@ -1935,7 +1995,7 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
 
     // On the phone the passes below cover only the rows of the screen that hold light. An empty pixel comes out
     // empty, so the picture is the same, and Rook in Command Center costs a fifth of a full screen.
-    const lit = s.cameraDpr && !s.strands.length ? litRows(s, origin[1], extraN, heroSets) : null;
+    const lit = s.cameraDpr && (!s.strands.length || more) ? litRows(s, origin[1], extraN, heroSets) : null;
     function pass(t, w, h, k) {
       if (t) target(t, w, h);
       else { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); }
@@ -1975,6 +2035,8 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.disable(gl.SCISSOR_TEST);
 
+    if (more && s.stage) return more.finish(s, tone, tex[0], tex[levels + 1], pass, origin, W, H);
+
     // The tone curve, onto the page.
     pass(null, W, H, 0);
     const toneProg = progs.tone;
@@ -2008,7 +2070,9 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
     see(rows, s.N + extraN, 6);
     for (const set of heroSets) if (set.rows) see(set.rows, set.count, 12);
     const room = 16 * s.scale + 48;  // The largest stretched grain, and the reach of the blur.
-    return top > bottom ? [0, 0] : [originY + top * s.scale - room, originY + bottom * s.scale + room];
+    if (top > bottom) return [0, 0];
+    const from = originY + top * s.scale - room, to = originY + bottom * s.scale + room;
+    return more && s.stage ? more.reach(s, from, to, originY) : [from, to];
   }
 
   // The helix's two strands, as mitred ribbons of light, under its grains.
@@ -2050,7 +2114,7 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
              tint: [l[168], l[169], l[170]], target: [l[172], l[173], l[174]] };
   }
 
-  return { draw, toneOf, devsTone, half, probe: probed };
+  return { draw, toneOf, devsTone, half, probe: probed, tones: more?.tones ?? null };
 }
 
 // RookDust: Koi Pond and Neo on the phone. Once a drawn frame the page asks phone/dust-worker.js for rows, and
@@ -2257,6 +2321,7 @@ const RookDust = (() => {
 
   function toneOf(name, dust) {
     if (name === "devs") return dust.devsTone;
+    if (dust.tones?.[name]) return dust.tones[name];
     const slot = slots.get(name);
     if (!slot?.look) return dust.devsTone;
     if (!slot.tone || slot.toneOf !== dust) {
@@ -2322,12 +2387,16 @@ const RookDust = (() => {
       for (const name of change ? [change.from, change.to] : [showing]) {  // The old under the new.
         const slot = name === "devs" ? null : slots.get(name);
         if (!slot?.rows || !slot.look) continue;
-        sets.push({ rows: slot.rows, count: slot.count, look: slot.look, active: 1792, ember: slot.ember,
+        sets.push({ name, rows: slot.rows, count: slot.count, look: slot.look, active: 1792, ember: slot.ember,
                     veil: side(name) });
       }
       const devsVeil = change && (change.from === "devs" || change.to === "devs") ? side("devs") : null;
       const layerVeil = change && FLIGHTS[change.from] !== FLIGHTS[change.to] ? [v, FLIGHTS[change.to] ? 1 : 2] : null;
-      return { devs: provider.devs, devsVeil, layerVeil, sets, tone };
+      return { devs: provider.devs, devsVeil, layerVeil, sets, tone, mix: provider.mix() };
+    },
+    // How much of each theme shows, adding up to 1.
+    mix() {
+      return change ? { [change.from]: 1 - veil(), [change.to]: veil() } : { [showing]: 1 };
     },
     mood(value) {
       command = value;
