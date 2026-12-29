@@ -367,9 +367,10 @@ def _create_database(path):
 
 _VALIDATED_INODES_LOCK = threading.Lock()
 _VALIDATED_INODES = set()
+_CHECKED_INODES = set()  # (device, inode, mailbox schema version) after all checks succeed.
 
 
-def _validate_existing_file(path):
+def _validate_existing_file(path, st=None):
     """Check readability and SQLite magic bytes before SQLite touches the file.
 
     Once an inode has been validated in this process, never open()+close() it again: on POSIX, closing any
@@ -378,7 +379,7 @@ def _validate_existing_file(path):
     causing subsequent reads in this process to fail with `OperationalError: disk I/O error`.
     """
     try:
-        st = os.stat(path)
+        st = st or os.stat(path)
     except OSError:
         raise Unavailable("The mailbox is unavailable: cannot read the database file.") from None
     if not os.access(path, os.R_OK):
@@ -386,7 +387,7 @@ def _validate_existing_file(path):
     key = (st.st_dev, st.st_ino)
     with _VALIDATED_INODES_LOCK:
         if key in _VALIDATED_INODES:
-            return
+            return key
     try:
         with open(path, "rb") as handle:
             header = handle.read(len(SQLITE_MAGIC))
@@ -396,6 +397,7 @@ def _validate_existing_file(path):
         raise Unavailable("The mailbox is unavailable: the database file is corrupt.")
     with _VALIDATED_INODES_LOCK:
         _VALIDATED_INODES.add(key)
+    return key
 
 
 def _migrate(conn, current_version):
@@ -429,13 +431,12 @@ def _connect(path=None, *, create=True):
     """Open one verified SQLite connection in WAL mode with a bounded busy timeout."""
     target = _db_path(path)
     try:
-        os.stat(target)
-        missing = False
+        st = os.stat(target)
     except FileNotFoundError:
-        missing = True
+        st = None
     except OSError:
         raise Unavailable("The mailbox is unavailable: cannot read the database file.") from None
-    if missing:
+    if st is None:
         if not create:
             yield None
             return
@@ -443,7 +444,7 @@ def _connect(path=None, *, create=True):
     if desk.IS_WINDOWS:
         desk.ensure_dir(target.parent)
         _chmod_private(target)
-    _validate_existing_file(target)
+    inode_key = _validate_existing_file(target, st)
     conn = None
     try:
         conn = sqlite3.connect(str(target), timeout=BUSY_TIMEOUT_MS / 1000.0, isolation_level=None)
@@ -456,37 +457,48 @@ def _connect(path=None, *, create=True):
             )
         if version < 1:
             raise Unavailable("The mailbox is unavailable: the database is not a Rook mailbox.")
-        check_row = conn.execute("PRAGMA quick_check(1)").fetchone()
-        if not check_row or check_row[0] != "ok":
-            raise Unavailable("The mailbox is unavailable: the database file is corrupt.")
-        tables = {
-            row[0]
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
-        }
-        if not REQUIRED_TABLES <= tables:
-            raise Unavailable("The mailbox is unavailable: the database schema is incomplete.")
-        if version < SCHEMA_VERSION:
-            _migrate(conn, version)
-        if not {"work_id", "kept", "revision"} <= {row[1] for row in conn.execute("PRAGMA table_info(items)")}:
-            with _write_tx(conn, target):
-                columns = {row[1] for row in conn.execute("PRAGMA table_info(items)")}
-                if "work_id" not in columns:
-                    conn.execute("ALTER TABLE items ADD COLUMN work_id TEXT")
-                if "revision" not in columns:
-                    conn.execute("ALTER TABLE items ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
-                if "kept" not in columns:
-                    conn.execute("ALTER TABLE items ADD COLUMN kept INTEGER NOT NULL DEFAULT 0")
-        try:
-            _single_asks(conn, target)
-        except (sqlite3.Error, MailboxError) as exc:  # A tidy-up only: the mailbox opens, and the next open tries again.
-            _say_once(f"mailbox: the one-time pass to single asks did not finish ({type(exc).__name__}). It tries again "
-                      "at the next open.")
-        mode = conn.execute("PRAGMA journal_mode").fetchone()[0].lower()
-        if mode != "wal":
-            conn.execute("PRAGMA journal_mode = WAL")
+        checked_key = (*inode_key, version)
+        with _VALIDATED_INODES_LOCK:
+            already_checked = checked_key in _CHECKED_INODES
+        if not already_checked:
+            check_row = conn.execute("PRAGMA quick_check(1)").fetchone()
+            if not check_row or check_row[0] != "ok":
+                raise Unavailable("The mailbox is unavailable: the database file is corrupt.")
+            tables = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+            }
+            if not REQUIRED_TABLES <= tables:
+                raise Unavailable("The mailbox is unavailable: the database schema is incomplete.")
+            if version < SCHEMA_VERSION:
+                _migrate(conn, version)
+                version = SCHEMA_VERSION
+                checked_key = (*inode_key, version)
+            if not {"work_id", "kept", "revision"} <= {row[1] for row in conn.execute("PRAGMA table_info(items)")}:
+                with _write_tx(conn, target):
+                    columns = {row[1] for row in conn.execute("PRAGMA table_info(items)")}
+                    if "work_id" not in columns:
+                        conn.execute("ALTER TABLE items ADD COLUMN work_id TEXT")
+                    if "revision" not in columns:
+                        conn.execute("ALTER TABLE items ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+                    if "kept" not in columns:
+                        conn.execute("ALTER TABLE items ADD COLUMN kept INTEGER NOT NULL DEFAULT 0")
+            single_ok = True
+            try:
+                _single_asks(conn, target)
+            except (sqlite3.Error, MailboxError) as exc:
+                single_ok = False
+                _say_once(f"mailbox: the one-time pass to single asks did not finish ({type(exc).__name__}). It tries again "
+                          "at the next open.")
+            mode = conn.execute("PRAGMA journal_mode").fetchone()[0].lower()
+            if mode != "wal":
+                conn.execute("PRAGMA journal_mode = WAL")
+            _chmod_private(target)
+            if single_ok:
+                with _VALIDATED_INODES_LOCK:
+                    _CHECKED_INODES.add(checked_key)
         conn.execute("PRAGMA synchronous = NORMAL")
         conn.execute("PRAGMA foreign_keys = ON")
-        _chmod_private(target)
     except Unavailable:
         if conn is not None:
             conn.close()
@@ -2244,12 +2256,19 @@ def check():
 def _run_check_body(root, now, relay_script):
         db = root / "state/rook/mailbox.db"
 
+        def fresh_process(path):
+            # An older Rook changed this fixture. The next Rook starts with no cached checks for it.
+            st = path.stat()
+            with _VALIDATED_INODES_LOCK:
+                _CHECKED_INODES.discard((st.st_dev, st.st_ino, SCHEMA_VERSION))
+
         revisions = root / "revisions/mailbox.db"
         item = add("reminder", "Call back", path=revisions)
         key = item["id"]
         assert item["revision"] == 1
         with _connect(revisions) as conn:
             conn.execute("ALTER TABLE items DROP COLUMN revision")
+        fresh_process(revisions)
         snoozed = snooze(key, now=now, until=now + 60, expected_revision=1, path=revisions)
         assert snoozed["revision"] == 2
         for change in (snooze, dismiss):
@@ -2276,6 +2295,7 @@ def _run_check_body(root, now, relay_script):
                 journal.add_promise(conn, number, "Report the result")
             conn.execute("ALTER TABLE items DROP COLUMN work_id")
             conn.execute("ALTER TABLE items DROP COLUMN kept")
+        fresh_process(linked)
         first = add("update", "Ready", work_id=1, path=linked)
         second = capture("update", "Ready", work_id="2", path=linked)
         # Follow-up updates on the same work item or thread update in place and preserve original created time.
@@ -2591,6 +2611,7 @@ def _run_check_body(root, now, relay_script):
                 return conn.execute("SELECT * FROM items ORDER BY id").fetchall()
             finally:
                 conn.close()
+        fresh_process(db_old)
         before = rows_of(db_old)
         real_allocate, calls = _allocate_id, []
 
@@ -2633,6 +2654,7 @@ def _run_check_body(root, now, relay_script):
                          (json.dumps(["T: Newer?", "T: Ship it?"]),))
             conn.execute("UPDATE items SET summary = 'T: Keep it? (+1 earlier)', request = ? WHERE id = ?",
                          (json.dumps(["T: Newest?", "T: Keep it?"]), split["T: Keep it?"]["id"]))
+        fresh_process(db_old)
         again = sorted(item["summary"] for item in items(states=("snoozed", "open"), path=db_old, now=now + 300)
                        if item["thread"] == "t-old")
         assert again == sorted(["T: Newer?", "T: Ship it?", cut_words, "T: Newest?", "T: Keep it?", "T: Alone?"]), again
@@ -2647,6 +2669,7 @@ def _run_check_body(root, now, relay_script):
                     "INSERT INTO items (id, kind, source_key, state, summary, detail, machine, thread, request, "
                     "created, updated, observed_at) VALUES (?, 'decision', ?, 'open', ?, '', 'oak', 't-odd', ?, ?, ?, ?)",
                     (item_id, f"decision:odd:{item_id}", "T: stacked (+1 earlier)", json.dumps(asks), made, now, now))
+        fresh_process(db_odd)
         import io
         from contextlib import redirect_stderr
         said = io.StringIO()
@@ -2661,6 +2684,7 @@ def _run_check_body(root, now, relay_script):
         with _connect(db_odd) as conn:
             assert json.loads(conn.execute("SELECT value FROM mailbox_meta WHERE key = 'unsplit'").fetchone()[0]) == [
                 "mb-o1", "mb-o3"]
+        fresh_process(db_odd)
         holder = sqlite3.connect(str(db_odd), isolation_level=None)
         holder.execute("BEGIN IMMEDIATE")
         try:

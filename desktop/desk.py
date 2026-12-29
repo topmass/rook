@@ -1334,18 +1334,48 @@ def _mac_load_libs():
     return _MAC_AUDIO_LIBS["ca"], _MAC_AUDIO_LIBS["cmio"]
 
 
+_MAC_LIBPROC = None
+
+
+def _mac_proc_pidpath(pid):
+    """Read a process's executable path through libproc, or return an empty string if unavailable."""
+    global _MAC_LIBPROC
+    import ctypes
+    try:
+        if _MAC_LIBPROC is None:
+            lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            lib.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+            lib.proc_pidpath.restype = ctypes.c_int
+            _MAC_LIBPROC = lib
+        buf = ctypes.create_string_buffer(4096)
+        n = _MAC_LIBPROC.proc_pidpath(int(pid), buf, len(buf))
+        if n > 0:
+            return buf.value.decode("utf-8", "replace")
+    except (OSError, AttributeError, ValueError):
+        pass
+    return ""
+
+
 def _mac_pid_commands(pids, timeout=0.4):
-    """Resolve full command lines for a list of PIDs in one bounded ps call. Returns {pid: cmdline}."""
+    """Use libproc on macOS and ask ps only for commands that libproc could not resolve."""
     import subprocess
     if not pids:
         return {}
-    pid_arg = ",".join(str(int(p)) for p in pids)
+    out = {}
+    missing = []
+    for pid in map(int, pids):
+        if IS_MAC and (path := _mac_proc_pidpath(pid)):
+            out[pid] = path
+        else:
+            missing.append(str(pid))
+    if not missing:
+        return out
+    pid_arg = ",".join(missing)
     try:
         done = subprocess.run(["/bin/ps", "-p", pid_arg, "-o", "pid=,command="],
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
-        return {}
-    out = {}
+        return out
     for line in done.stdout.splitlines():
         parts = line.strip().split(None, 1)
         if len(parts) == 2 and parts[0].isdigit():
@@ -2234,14 +2264,49 @@ class _Mac(_HelperDesktop):
     # Per thread, the last mpris_list read by bundle id, and when it goes stale: after the read's own time-out.
     # mpris_properties uses each row once.
     _player_pass = threading.local()
+    _were_playing = False  # Successive polls can run on different worker threads.
 
-    def _mac_players(self, timeout):
+    def _mac_scriptable_player_outputting(self):
+        """Return whether Spotify or Music plays sound, or None if CoreAudio cannot tell."""
+        from ctypes import byref, c_int32, c_uint32
+
+        _Addr = _mac_address_type()
+        try:
+            ca, _ = _mac_load_libs()
+            procs = _mac_audio_u32_list(ca, 1, _Addr(_mac_fourcc("prs#"), _mac_fourcc("glob"), 0))
+            if not isinstance(procs, list):
+                return None
+            out_addr = _Addr(_mac_fourcc("piro"), _mac_fourcc("glob"), 0)
+            pid_addr = _Addr(_mac_fourcc("ppid"), _mac_fourcc("glob"), 0)
+            out_pids = []
+            for po in procs:
+                out, size = c_uint32(), c_uint32(4)
+                if ca.AudioObjectGetPropertyData(po, byref(out_addr), 0, None, byref(size), byref(out)) != 0:
+                    return None
+                if out.value != 1:
+                    continue
+                pid, size = c_int32(), c_uint32(4)
+                if ca.AudioObjectGetPropertyData(po, byref(pid_addr), 0, None, byref(size), byref(pid)) != 0 or pid.value <= 0:
+                    return None
+                out_pids.append(pid.value)
+            if not out_pids:
+                return False
+            cmds = _mac_pid_commands(out_pids)
+            if any("spotify" in cmd.lower() or "/music.app/" in cmd.lower() for cmd in cmds.values()):
+                return True
+            return False if all(cmds.get(pid) for pid in out_pids) else None
+        except (OSError, AttributeError):
+            return None
+
+    def _mac_players(self, timeout, *, include_silent=False):
         """Read every running scriptable player in one osascript call: {bundle id: {status, volume, title, artist,
         album}}. None when the call fails or runs past timeout, so the players count as absent for that pass."""
         import json
         import subprocess
         if os.environ.get("ROOK_DISABLE_MEDIA") == "1":
             return None
+        if not include_silent and not self._were_playing and self._mac_scriptable_player_outputting() is False:
+            return {}
         try:
             done = subprocess.run(["osascript", "-l", "JavaScript", "-e", _MAC_READ_PLAYERS, *(p[2] for p in self._players)],
                                   stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
@@ -2262,6 +2327,7 @@ class _Mac(_HelperDesktop):
                 "volume": max(0, min(100, round(volume))),
                 **{key: row[key] if isinstance(row.get(key), str) else "" for key in ("title", "artist", "album")},
             }
+        self._were_playing = any(row["status"] == "Playing" for row in players.values())
         return players
 
     def _mac_player_command(self, player, args, timeout):
@@ -2403,7 +2469,7 @@ class _Mac(_HelperDesktop):
         mine = self._player_pass
         row = mine.rows.pop(player[2], None) if getattr(mine, "stale_at", 0) >= time.monotonic() else None
         if row is None:  # Not read in this pass, such as resume_if_still_paused's check: read it now.
-            row = (self._mac_players(timeout) or {}).get(player[2])
+            row = (self._mac_players(timeout, include_silent=True) or {}).get(player[2])
         if row is None:
             return {}
         return {"PlaybackStatus": row["status"], "Metadata": {
@@ -2429,7 +2495,8 @@ class _Mac(_HelperDesktop):
         """Spotify and Music with their own volume, then every other app that plays sound now, from CoreAudio. macOS
         has no volume per app, so another app is marked fixed: media.py counts it as audible but never ducks it. None
         when the player read fails, so a restore keeps its note and tries again."""
-        rows = self._mac_players(timeout)
+        # A volume restore also needs the current volume of a paused player.
+        rows = self._mac_players(timeout, include_silent=not include_fixed)
         if rows is None:
             return None
         streams = [{"index": index, "corked": row["status"] != "Playing", "mute": False,
@@ -6110,6 +6177,7 @@ def _check():
 
             os.environ["PATH"] = f"{fake_bin}:{saved_env['PATH'] or ''}"
             mac = _Mac()
+            mac._mac_scriptable_player_outputting = lambda: None  # Exercise the script with no live CoreAudio input.
             assert not mac.supports_overlay and not mac.supports_capture and not mac.supports_hyprland
             assert not mac.has_keys() and mac.desktop_capabilities() == {
                 "hyprland": False, "overlay": False, "capture": False, "grim": False,
