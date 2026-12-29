@@ -335,7 +335,8 @@ function drawStep(step) {
 
 const openTrails = new Set();  // Turns whose folded trail the owner opened, so a redraw keeps it open.
 
-// The trail while the turn runs: lines are appended, never redrawn, so only the newest one moves.
+// The trail while the turn runs: one line that changes as Rook moves on, with every step folded under it. When the
+// answer arrives, one quiet line says what Rook did. Both open on a tap, and an open trail stays open.
 function drawTrail(slot, x, steps, done) {
   const shape = done ? "fold" : "live";
   if (!steps.length) {
@@ -347,24 +348,26 @@ function drawTrail(slot, x, steps, done) {
     slot.trailShape = shape;
     slot.trailCount = 0;
     slot.list = make("ol", "trail-list");
+    const fold = make("details", `trail trail-${shape}`);
+    fold.open = openTrails.has(x.turn);
+    fold.addEventListener("toggle", () => {
+      if (fold.open) openTrails.add(x.turn);
+      else openTrails.delete(x.turn);
+    });
+    const summary = make("summary", "trail-summary");
+    const chevron = icon("dot", "icon trail-chevron");
+    chevron.replaceChildren(chevronPath());
     if (shape === "live") {
-      slot.trail.replaceChildren(slot.list);
+      slot.ticker = make("span", "ticker");
+      slot.tally = make("span", "trail-tally");
+      summary.append(slot.ticker, slot.tally, chevron);
     } else {
-      const fold = make("details", "trail");
-      fold.open = openTrails.has(x.turn);
-      fold.addEventListener("toggle", () => {
-        if (fold.open) openTrails.add(x.turn);
-        else openTrails.delete(x.turn);
-      });
-      const summary = make("summary", "trail-summary");
       const marks = make("span", "trail-marks");
       for (const name of [...new Set(steps.map(stepIcon))].slice(0, 3)) marks.append(icon(name));
-      const chevron = icon("dot", "icon trail-chevron");
-      chevron.replaceChildren(chevronPath());
       summary.append(marks, make("span", "trail-said", summarise(steps)), chevron);
-      fold.append(summary, slot.list);
-      slot.trail.replaceChildren(fold);
     }
+    fold.append(summary, slot.list);
+    slot.trail.replaceChildren(fold);
   }
   if (slot.trailFirst !== steps[0]) {  // The oldest lines were dropped: draw the list again.
     slot.list.replaceChildren();
@@ -374,7 +377,28 @@ function drawTrail(slot, x, steps, done) {
   for (const step of steps.slice(slot.trailCount)) slot.list.append(drawStep(step));
   slot.trailCount = steps.length;
   slot.list.querySelector(".step-now")?.classList.remove("step-now");
-  if (shape === "live") slot.list.lastElementChild?.classList.add("step-now");
+  if (shape === "live") {
+    slot.list.lastElementChild?.classList.add("step-now");
+    tick(slot, steps.at(-1), steps.length);
+  }
+}
+
+// The ticker holds one line. A new step glides up into it while the line before leaves upward, inside a box of one
+// fixed height, so nothing around it moves. Quick steps cut a leaving line short.
+function tick(slot, step, n) {
+  if (slot.ticker.dataset.step === String(step.n)) return;
+  slot.ticker.dataset.step = step.n;
+  slot.tally.textContent = n > 1 ? `${n} steps` : "";
+  const line = make("span", "ticker-line");
+  line.append(icon(stepIcon(step)), make("span", "ticker-label", step.label ?? ""));
+  for (const old of [...slot.ticker.children]) {
+    if (old.classList.contains("leaving") || RookMotion.reduced()) old.remove();
+    else {
+      old.classList.add("leaving");
+      old.addEventListener("animationend", (e) => e.target === old && old.remove());
+    }
+  }
+  slot.ticker.append(line);
 }
 
 function chevronPath() {

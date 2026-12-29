@@ -533,6 +533,18 @@ time, .num { font-variant-numeric: tabular-nums; }
 .icon.trail-chevron { inline-size: 16px; block-size: 16px; transition: rotate 240ms var(--ease-out); }
 .trail[open] .trail-chevron { rotate: 90deg; }
 .trail[open] .trail-list { margin-block: 2px 6px; }
+.trail { interpolate-size: allow-keywords; }
+.trail::details-content { block-size: 0; overflow: clip; }
+.trail[open]::details-content { block-size: auto; }
+
+/* The live line: the step glides through one clipped box of fixed height. The count and chevron hold the far end. */
+.trail-live summary { display: flex; }
+.ticker { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; block-size: 24px; overflow: clip; }
+.ticker-line { grid-area: 1 / 1; display: flex; align-items: center; gap: 10px; min-inline-size: 0; }
+.ticker-line .icon { flex: none; inline-size: 20px; block-size: 20px; color: var(--gold); }
+.ticker-label { min-inline-size: 0; overflow: clip; white-space: nowrap; text-overflow: ellipsis; font: 450 16px/24px var(--sans); color: var(--ivory); }
+.ticker-line.leaving { opacity: 0; }
+.trail-tally { flex: none; font-variant-numeric: tabular-nums; }
 
 /* Empty: Rook, the ring, and one line. */
 .talk .empty {
@@ -1296,8 +1308,13 @@ body > .rook-pwa-alerts-btn { display: none; }
   .collapsed :is(.talk, .dock, .veil-bottom), .expand { transition: opacity 300ms linear, visibility 0s linear 300ms; }
   .collapsed .expand { transition: opacity 300ms linear 200ms, visibility 0s; }
   .step-now { animation: step-in 480ms var(--ease-out); }
-  .step-now .icon, .pending-grains, .draft-grain { animation: glimmer 1.6s linear 480ms infinite alternate; }
+  .step-now .icon, .ticker-line .icon, .pending-grains, .draft-grain { animation: glimmer 1.6s linear 480ms infinite alternate; }
+  .ticker-line { animation: tick-in var(--spring-settle) both; }
+  .ticker-line.leaving { animation: tick-out 200ms var(--ease-leave) both; }
+  .trail::details-content { transition: block-size 280ms var(--ease-out), content-visibility 280ms allow-discrete; }
 }
 
 @keyframes step-in { from { opacity: 0; translate: 0 4px; } }
 @keyframes glimmer { from { opacity: .35; } }
+@keyframes tick-in { from { opacity: 0; translate: 0 70%; } to { opacity: 1; translate: 0; } }
+@keyframes tick-out { from { opacity: 1; translate: 0; } to { opacity: 0; translate: 0 -70%; } }

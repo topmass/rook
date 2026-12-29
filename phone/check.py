@@ -1611,6 +1611,11 @@ def check_live(phone, base, hook):
     assert phone.js(f"document.querySelector({json.dumps(turn_of(turn, '.draft'))}) === null"), "A tool call left a draft."
     assert phone.js(f"document.querySelectorAll({json.dumps(turn_of(turn, '.step-now'))}).length") == 1
     assert phone.js(text_of("#presence-label")) == "Sending to a thread", phone.js(text_of("#presence-label"))
+    # While the turn runs, one line shows the newest step and the full list stays folded under it.
+    phone.wait(f"{text_of(turn_of(turn, '.ticker-line:not(.leaving) .ticker-label'))} === "
+               f"{json.dumps(standin.STEPS[-1]['label'])}", why="The live line did not show the newest step.")
+    assert phone.js(f"document.querySelector({json.dumps(turn_of(turn, '.step'))}).checkVisibility()") is False, \
+        "The live trail showed every step."
 
     # A phone that attaches mid-turn shows the snapshot's activity at once.
     phone.go(base)
