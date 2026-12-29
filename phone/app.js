@@ -2286,13 +2286,13 @@ function syncViews() {
   const talk = $("ask-mic");
   const stop = listening || voice.playing;
   talk.dataset.face = stop ? "stop" : "talk";
-  talk.setAttribute("aria-label", listening ? "Send" : voice.playing ? "Stop Rook" : "Talk to Rook");
+  talk.setAttribute("aria-label", listening ? "Send" : voice.playing ? "Stop Rook speaking and talk" : "Talk to Rook");
   talk.setAttribute("aria-pressed", String(listening));
   talk.dataset.phase = voice.phase;
 }
 
 // Talk: tap to start and tap to send, or hold for more than 260 ms and let go to send. Pressing Talk while Rook
-// speaks stops Rook.
+// speaks stops Rook and starts listening.
 function setupTalk() {
   const talk = $("ask-mic");
   talk.addEventListener("pointerdown", (e) => {
@@ -2301,7 +2301,10 @@ function setupTalk() {
     haptic("press");
     unlockAudio();
     ui.pressAt = performance.now();
-    if (voice.playing || voice.queue) { stopSpeech(); ui.pressAt = 0; return; }
+    if (voice.playing || voice.queue) {
+      stopSpeech();  // Then talk, from any view, as a tap on the presence or a talk key at the desk does.
+      if (voice.phase === "recording" || voice.phase === "asking") { ui.pressAt = 0; return; }
+    }
     if (voice.phase === "recording") { ui.pressAt = -1; return; }
     if (voice.phase === "asking") { ui.pressAt = 0; return; }
     if ($("shell").dataset.view === "center") go("stage");
@@ -2318,9 +2321,9 @@ function setupTalk() {
   talk.addEventListener("click", (e) => {
     if (e.detail !== 0) return;
     unlockAudio();
-    if (voice.phase === "recording") finishRecording("tap");
-    else if (voice.playing || voice.queue) stopSpeech();
-    else if (voice.phase !== "asking") startRecording();
+    if (voice.phase === "recording") return finishRecording("tap");
+    if (voice.playing || voice.queue) stopSpeech();
+    if (voice.phase !== "asking") startRecording();
   });
   $("cancel").addEventListener("click", () => { haptic("dismiss"); cancelRecording(); });
 }

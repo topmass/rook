@@ -384,6 +384,7 @@
     const scale = parseFloat(getComputedStyle(from).fontSize) / parseFloat(style.fontSize);
     const flyer = el("p", "flyer", to.textContent);
     flyer.setAttribute("aria-hidden", "true");
+    flyer.style.inlineSize = `${end.width}px`;  // Wrap as the heading wraps, so a long title flies in on its final lines.
     detail.el.parentNode.append(flyer);
     const at = flyer.getBoundingClientRect();
     const finish = () => {
