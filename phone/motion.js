@@ -194,6 +194,15 @@
       };
       el.addEventListener("pointerup", letGo);
       el.addEventListener("pointercancel", letGo);
+      // A touch pull would start the page's own pan, which cancels the pointer, so only the grab bar could close the
+      // sheet. Hold the pan back while the sheet has the finger, or while a pull goes down from the top of the body.
+      let start = null;
+      el.addEventListener("touchstart", (e) => { start = { clientX: e.touches[0].clientX, clientY: e.touches[0].clientY }; }, { passive: true });
+      el.addEventListener("touchmove", (e) => {
+        if (!grip || !start || !e.cancelable) return;
+        const dx = e.touches[0].clientX - start.clientX, dy = e.touches[0].clientY - start.clientY;
+        if (grip.on || (Math.abs(dy) > 4 && Math.abs(dy) > Math.abs(dx) && (dy > 0 || !grip.body))) e.preventDefault();
+      }, { passive: false });
     }
     open() {
       if (!this.shown) this.from = document.activeElement;

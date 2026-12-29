@@ -409,6 +409,10 @@ time, .num { font-variant-numeric: tabular-nums; }
 .answer pre code { font: inherit; color: var(--ink); }
 .answer li + li { margin-block-start: 6px; }
 .answer li::marker { color: var(--gold); }
+.answer a, .prose a { color: var(--gold-pale); text-decoration: underline; text-decoration-color: oklch(82% .13 80 / .45); text-underline-offset: 3px; overflow-wrap: anywhere; }
+.answer a:active, .prose a:active { color: var(--ivory); }
+/* No italic face ships, so emphasis takes the browser's slant. */
+:is(.answer, .prose, #command, #detail) em { font-synthesis: style; }
 
 /* Word by word while Rook speaks: unread words are quiet and each turns ivory as Rook reaches it. */
 .word { transition: color 260ms linear; }
@@ -1067,7 +1071,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   align-content: start;
 }
 .flight .planet-art { inline-size: 52px; block-size: 52px; margin: -2px 0 2px -7px; }
-.flight strong { font: 600 15.5px/20px var(--sans); color: var(--ivory); overflow: clip; text-overflow: ellipsis; white-space: nowrap; }
+.flight > strong { font: 600 15.5px/20px var(--sans); color: var(--ivory); overflow: clip; text-overflow: ellipsis; white-space: nowrap; }
 .flight span { margin-block-start: 2px; font: 400 13px/17px var(--sans); color: var(--quiet); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: clip; }
 .flight .asking { color: var(--asking); }
 .flight time { position: absolute; inset-block-start: 14px; inset-inline-end: 14px; font: 450 12.5px/16px var(--sans); color: var(--quiet); }
@@ -1080,9 +1084,9 @@ time, .num { font-variant-numeric: tabular-nums; }
   padding: 14px;
 }
 :is([data-focus-on="flights"] .flight, .flight:only-child) .planet-art { grid-area: 1 / 1 / 3; margin: -4px 0 -4px -4px; }
-.flight:only-child strong { padding-inline-end: 64px; }
+.flight:only-child > strong { padding-inline-end: 64px; }
 [data-focus-on="flights"] .flight { grid-template-columns: 54px 1fr auto; }
-[data-focus-on="flights"] .flight strong { grid-area: 1 / 2; align-self: baseline; padding-inline-end: 0; }
+[data-focus-on="flights"] .flight > strong { grid-area: 1 / 2; align-self: baseline; padding-inline-end: 0; }
 [data-focus-on="flights"] .flight time { position: static; grid-area: 1 / 3; align-self: baseline; }
 [data-focus-on="flights"] .flight span { grid-area: 2 / 2 / 3 / -1; }
 .planet-art { display: block; flex: none; overflow: visible; }
@@ -1110,7 +1114,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .face:active { background: oklch(94% .03 88 / .045); }
 .face:focus-visible { outline-offset: -3px; border-radius: 20px; }
 .face > svg { inline-size: 22px; block-size: 22px; color: var(--quiet); }
-.face strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: clip; font: 550 15.5px/21px var(--sans); color: var(--ivory); text-wrap: pretty; }
+.face > span > strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: clip; font: 550 15.5px/21px var(--sans); color: var(--ivory); text-wrap: pretty; }
 .face .meta { display: flex; flex-wrap: wrap; column-gap: 10px; margin-block-start: 2px; font: 400 13px/18px var(--sans); color: var(--quiet); }
 .face time { font: 450 13px/21px var(--sans); color: var(--quiet); white-space: nowrap; }
 .row .acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 16px 52px; }
@@ -1170,6 +1174,14 @@ time, .num { font-variant-numeric: tabular-nums; }
 .flyer { position: absolute; margin: 0; transform-origin: 0 0; pointer-events: none; will-change: transform; }
 .prose { font: 400 16.5px/26px var(--sans); color: var(--ink); text-wrap: pretty; white-space: pre-wrap; }
 .prose > * + * { margin-block-start: 14px; }
+.prose :is(ul, ol) { padding-inline-start: 1.25em; }
+.prose li + li { margin-block-start: 6px; }
+.prose li::marker { color: var(--gold); }
+.prose h3 { font: 600 16.5px/26px var(--sans); color: var(--ivory); }
+.prose strong { font-weight: 600; color: var(--ivory); }
+.prose code { font: 550 .92em/1 var(--mono); color: var(--gold-pale); overflow-wrap: anywhere; }
+.prose pre { padding: 12px 14px; border-radius: 14px; background: var(--slab); box-shadow: inset 0 0 0 1px var(--hairline); overflow-x: auto; font: 450 13.5px/20px var(--mono); }
+.prose pre code { font: inherit; color: var(--ink); }
 .about { margin-block-start: 24px; font: 400 15px/22px var(--sans); }
 .about div { display: flex; justify-content: space-between; gap: 20px; padding-block: 12px; border-block-start: 1px solid var(--hairline); }
 .about dt { color: var(--quiet); flex: none; }

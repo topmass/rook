@@ -91,24 +91,57 @@ function make(tag, cls, text) {
   return el;
 }
 
-// Answers are text with a little markdown: paragraphs, lists, fenced code, inline code, bold and headings.
-function inline(tag, text) {
-  const el = make(tag);
-  for (const part of text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/)) {
-    if (!part) continue;
-    if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) el.append(make("code", null, part.slice(1, -1)));
-    else if (part.length > 4 && part.startsWith("**") && part.endsWith("**")) el.append(make("strong", null, part.slice(2, -2)));
-    else el.append(part);
+// Answers are text with a little markdown: paragraphs, lists, fenced code, headings, and inline code, links, bold and
+// italics. Code and links are set aside first, so emphasis never reaches inside them. Every part is a DOM node made
+// from text, and only an http or https address becomes a link. With links off, a link keeps only its words.
+const INLINE = new RegExp([
+  /(`[^`\n]+`)/, /\[([^\]\n]+)\]\((https?:\/\/[^\s()]+)\)/, /(https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]])/,
+  /\*\*(\S(?:.*?\S)?)\*\*/,
+  // Underscores and single stars need no letter before them, so snake_case stays as it is. The letter before is kept.
+  /(^|[^\w*])(?:__(\S(?:.*?\S)?)__(?!\w)|\*([^\s*](?:.*?[^\s*])?)\*(?![\w*])|_([^\s_](?:.*?[^\s_])?)_(?!\w))/,
+].map((re) => re.source).join("|"), "g");
+
+function spans(text, links = true) {
+  text = String(text);
+  const out = [];
+  let at = 0;
+  for (const m of text.matchAll(INLINE)) {
+    const [whole, code, label, href, bare, bold, before, ...emphasis] = m;
+    if (m.index > at) out.push(text.slice(at, m.index));
+    at = m.index + whole.length;
+    if (code) out.push(make("code", null, code.slice(1, -1)));
+    else if (href || bare) {
+      const words = label ? spans(label, false) : [bare.replace(/^https?:\/\/(?:www\.)?/, "")];
+      if (!links) { out.push(...words); continue; }
+      const a = make("a");
+      a.href = href || bare;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.append(...words);
+      out.push(a);
+    } else {
+      if (before) out.push(before);
+      const el = make(bold !== undefined || emphasis[0] !== undefined ? "strong" : "em");
+      el.append(...spans(bold ?? emphasis.find((x) => x !== undefined), links));
+      out.push(el);
+    }
   }
+  if (at < text.length) out.push(text.slice(at));
+  return out;
+}
+
+function inline(tag, text, cls) {
+  const el = make(tag, cls);
+  el.append(...spans(text));
   return el;
 }
 
-function renderAnswer(text, root, markLead = true) {
+function renderAnswer(text, root, markLead = true, breaks = false) {
   const lines = String(text).replace(/\r\n?/g, "\n").split("\n");
   const item = /^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/;
   let para = [];
   const endPara = () => {
-    if (para.length) root.append(inline("p", para.join(" ")));
+    if (para.length) root.append(inline("p", para.join(breaks ? "\n" : " ")));
     para = [];
   };
   for (let i = 0; i < lines.length;) {
@@ -1989,9 +2022,9 @@ function renderWork(error) {
     const list = make("ul", "work-list");
     for (const w of items) {
       const li = make("li", "work-item");
-      li.append(make("p", "work-project label", w.project || "No project"), make("p", "work-wish", w.wish ?? ""));
-      if (w.news) li.append(make("p", "work-news", w.news));
-      if (w.try) li.append(make("p", "work-try", w.try));
+      li.append(make("p", "work-project label", w.project || "No project"), inline("p", w.wish ?? "", "work-wish"));
+      if (w.news) li.append(inline("p", w.news, "work-news"));
+      if (w.try) li.append(inline("p", w.try, "work-try"));
       list.append(li);
     }
     group.append(list);
@@ -2824,7 +2857,7 @@ function setupStage() {
     RookCommand.mount({
       root: $("command"),
       detailEl: $("detail"),
-      api, newId, toast, haptic,
+      api, newId, toast, haptic, renderAnswer, spans,
       compose: ({ subject, text }) => openType({ subject, text }),
       setCount: (n, mail) => {
         for (const [badge, count] of [[$("needs"), n], [$("mail-count"), mail]]) {

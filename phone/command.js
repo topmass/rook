@@ -20,6 +20,9 @@
   const words = (s) => String(s || "").replaceAll("_", " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
   const count = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"];
   const say = (n, one, many) => `${count[n] || n} ${n === 1 ? one : many}`;
+  // Titles and one-line notes show their inline markdown as plain styled words, with no links inside a button.
+  const md = (text) => ctx.spans(text, false);
+  const rich = new Set(["Waiting on", "Next"]);
 
   function el(tag, cls, ...children) {
     const node = document.createElement(tag);
@@ -130,13 +133,14 @@
     const [label, tone, glyph, main] = status(type, item);
     let row;
     if (type === "flight") {
-      row = el("button", "flight", planet(item), age(item), el("strong", "", displayTitle(item)), el("span", tone, item.doing || label));
+      row = el("button", "flight", planet(item), age(item), el("strong", "", ...md(displayTitle(item))),
+        el("span", tone, ...md(item.doing || label)));
     } else {
       const meta = el("span", "meta", el("span", tone, label));
       for (const value of [type === "pr" && "#" + item.number, item.project, type === "work" && item.commit]) {
         if (value) meta.append(el("span", "", value));
       }
-      const face = el("button", "face", icon(glyph, tone), el("span", "", el("strong", "", displayTitle(item)), meta), age(item));
+      const face = el("button", "face", icon(glyph, tone), el("span", "", el("strong", "", ...md(displayTitle(item))), meta), age(item));
       const slide = el("div", "slide", face);
       row = el("div", "row", slide);
       if (type === "mail") {
@@ -339,7 +343,9 @@
   }
 
   function prose(text) {
-    return el("div", "prose", ...String(text || "").split(/\r?\n\s*\r?\n/).map((p) => el("p", "", p)));
+    const node = el("div", "prose");
+    ctx.renderAnswer(String(text || ""), node, false, true);
+    return node;
   }
 
   function about(name, item, rows) {
@@ -347,7 +353,7 @@
       item.project === other.project && ((title(item) && title(item) === title(other)) || (item.thread && item.thread === other.thread)));
     if (ambiguous) rows.push(["Computer", item.machine]);
     return el("dl", "about", ...rows.filter(([, value]) => value != null && value !== "").map(([key, value, tone]) =>
-      el("div", "", el("dt", "", key), el("dd", tone, value))));
+      el("div", "", el("dt", "", key), el("dd", tone, ...(rich.has(key) ? md(value) : [value])))));
   }
 
   async function loadBrief(item, body) {
@@ -386,7 +392,7 @@
     const end = to.getBoundingClientRect(), style = getComputedStyle(to);
     const hidden = new DOMMatrix(getComputedStyle(detail.el).transform).m42;
     const scale = parseFloat(getComputedStyle(from).fontSize) / parseFloat(style.fontSize);
-    const flyer = el("p", "flyer", to.textContent);
+    const flyer = el("p", "flyer", ...[...to.childNodes].map((node) => node.cloneNode(true)));
     flyer.setAttribute("aria-hidden", "true");
     flyer.style.inlineSize = `${end.width}px`;  // Wrap as the heading wraps, so a long title flies in on its final lines.
     detail.el.parentNode.append(flyer);
@@ -406,15 +412,15 @@
     const [label, tone, glyph, main] = status(type, item);
     const kind = el("p", "kind", type === "flight" ? planet(item) : icon(glyph, tone),
       el("span", tone, label), age(item, type === "mail" || type === "pr"));
-    const heading = el("h2", "", displayTitle(item)), body = el("div", "body", kind, heading);
+    const heading = el("h2", "", ...md(displayTitle(item))), body = el("div", "body", kind, heading);
     const foot = type === "mail" ? mailActions(main, true) : el("div", "foot");
     const project = ["Project", item.project], thread = ["Thread", item.thread];
     if (type === "flight") {
       const children = item.children || [];
       const stepIcon = (state) => state === "asking" ? icon("ask", "asking") : icon("running");
       const steps = children.map((child) => el("li", "", stepIcon(child.state),
-        [child.title, child.doing].filter(Boolean).join(": ")));
-      if (item.doing) steps.push(el("li", "", stepIcon(item.state), item.doing));
+        el("span", "", ...md([child.title, child.doing].filter(Boolean).join(": ")))));
+      if (item.doing) steps.push(el("li", "", stepIcon(item.state), el("span", "", ...md(item.doing))));
       body.append(el("ul", "trail", ...steps), about("flights", item, [
         ["Agent", [words(item.agent), item.model].filter(Boolean).join(" · ")], ["Helpers", children.length],
         project, ["App", item.orchestrator === "t3" ? "T3" : item.orchestrator],
