@@ -52,6 +52,8 @@ for asset in ("flights.js", "command.js", "theme.js", "orrery.js", "dust-themes.
               "dust-themes.wasm", "dust-themes.json"):
     if (HERE / asset).is_file():
         FILES[f"/{asset}"] = asset
+for asset in ("command", "flights", "mailbox", "photo", "prs", "talk", "themes", "type", "work"):
+    FILES[f"/assets/icons/{asset}.webp"] = f"assets/icons/{asset}.webp"
 # The stage's own files, served from the repo's stage folder as the real server serves them.
 FILES.update({"/stage/stage.js": "../stage/stage.js", "/stage/stage.css": "../stage/stage.css",
               "/stage/art/rook-dust.js": "../stage/art/rook-dust.js"})

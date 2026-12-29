@@ -73,6 +73,18 @@ time, .num { font-variant-numeric: tabular-nums; }
   color: var(--ink);
 }
 .icon-button:active { background: var(--slab-high); }
+.topbar .icon-button { position: relative; isolation: isolate; color: var(--ink); }
+.topbar .icon-button:active { background: none; color: var(--ivory); }
+.topbar .icon-button::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  z-index: -1;
+  border-radius: 50%;
+  background: linear-gradient(var(--slab-press), var(--slab-high));
+  box-shadow: inset 0 1px 0 var(--highlight), 0 4px 10px -4px var(--shadow);
+}
+.topbar .icon-button .icon { inline-size: 21px; block-size: 21px; stroke-width: 1.8; }
 
 /* Pairing, and on the native app, choosing which Rook to pair with. */
 .pair {
@@ -277,7 +289,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 [data-link="down"] .link .dot { background: var(--asking); }
 [data-link="connecting"] .link .dot { background: var(--gold); }
 #back { position: absolute; inset-inline-start: 8px; visibility: hidden; opacity: 0; }
-#gear { margin-inline-start: auto; color: var(--quiet); }
+#gear { margin-inline-start: auto; }
 
 /* Rook's state, under Rook, as the desktop's label. */
 .presence-label {
@@ -577,7 +589,29 @@ time, .num { font-variant-numeric: tabular-nums; }
   color: var(--asking);
 }
 
-/* The dock. Talk never moves; only the four slots around it change. */
+/* The 3D icons. Each is a sheet of 48 frames in 8 columns; frame 1 is the resting pose and RookMotion.play runs the rest.
+ * The object fills two thirds of its frame, so it can swing without being cut, and the margin takes that room back. */
+.art {
+  display: block;
+  flex: none;
+  inline-size: 60px;
+  block-size: 60px;
+  margin: -10px;
+  background-size: 800% 600%;
+  background-position: 0 0;
+  pointer-events: none;
+}
+.art[data-art="photo"] { background-image: url("/assets/icons/photo.webp"); }
+.art[data-art="type"] { background-image: url("/assets/icons/type.webp"); }
+.art[data-art="themes"] { background-image: url("/assets/icons/themes.webp"); }
+.art[data-art="command"] { background-image: url("/assets/icons/command.webp"); }
+.art[data-art="flights"] { background-image: url("/assets/icons/flights.webp"); }
+.art[data-art="mailbox"] { background-image: url("/assets/icons/mailbox.webp"); }
+.art[data-art="prs"] { background-image: url("/assets/icons/prs.webp"); }
+.art[data-art="work"] { background-image: url("/assets/icons/work.webp"); }
+.art[data-art="talk"] { background-image: url("/assets/icons/talk.webp"); }
+
+/* The dock: one unbroken bar. Talk is a key set into its middle and never moves; only the four slots around it change. */
 .dock {
   position: absolute;
   inset-inline: 12px;
@@ -592,15 +626,16 @@ time, .num { font-variant-numeric: tabular-nums; }
   position: absolute;
   inset: 0;
   border-radius: var(--radius-sheet);
-  background: linear-gradient(var(--slab-high), var(--slab));
-  box-shadow: inset 0 1px 0 oklch(94% .03 88 / .13), inset 0 0 0 1px var(--hairline), 0 14px 34px -10px var(--shadow);
+  background: linear-gradient(oklch(22.5% .011 268), oklch(18% .01 268));
+  box-shadow: inset 0 1px 0 oklch(94% .03 88 / .14), 0 1px 2px oklch(0% 0 none / .6), 0 16px 32px -12px var(--shadow);
 }
 .slots {
+  --middle: calc(var(--talk-inline) + 8px);
   position: absolute;
   inset: 0;
   padding-inline: 8px;
   display: grid;
-  grid-template-columns: 1fr 1fr 88px 1fr 1fr;
+  grid-template-columns: 1fr 1fr var(--middle) 1fr 1fr;
   will-change: transform, opacity;
 }
 .slots > :nth-child(1) { grid-column: 1; }
@@ -616,41 +651,49 @@ time, .num { font-variant-numeric: tabular-nums; }
   display: grid;
   justify-items: center;
   align-content: center;
-  gap: 3px;
+  gap: 1px;
   grid-row: 1;
-  font: 550 11.5px/14px var(--sans);
+  font: 600 11.5px/14px var(--sans);
   color: var(--quiet);
 }
-.slot .icon { color: var(--ink); }
 .slot:active { color: var(--ivory); }
-.slot[aria-pressed="true"], .slot[aria-pressed="true"] .icon { color: var(--gold-pale); }
-.command-face [data-focus][aria-pressed="true"]::before {
-  content: "";
-  position: absolute;
-  inset: 6px 0;
+.slot[aria-pressed="true"] { color: var(--ivory); }
+
+/* The chosen section: one lit plate that slides from slot to slot, under the icons. */
+.slots > .lit {
+  --at: 0;
+  --past: 0px;
+  grid-area: 1 / 1;
   z-index: -1;
-  border-radius: 20px;
-  background: color-mix(in oklch, var(--gold) 14%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--gold) 32%, transparent);
+  margin-block: 6px;
+  border-radius: 30px;
+  background: color-mix(in oklch, var(--gold) 15%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in oklch, var(--gold-pale) 26%, transparent);
+  translate: calc(var(--at) * 100% + var(--past)) 0;
+  scale: .8;
+  opacity: 0;
 }
-.command-face [data-focus][aria-pressed="true"]:active::before { background: color-mix(in oklch, var(--gold) 24%, transparent); }
+.slots:has([aria-pressed="true"]) > .lit { scale: 1; opacity: 1; }
+.lit[data-at="mailbox"] { --at: 1; }
+.lit[data-at="prs"] { --at: 2; --past: var(--middle); }
+.lit[data-at="work"] { --at: 3; --past: var(--middle); }
 .badge {
   position: absolute;
-  inset-block-start: 8px;
-  inset-inline-start: calc(50% + 7px);
-  min-inline-size: 18px;
-  block-size: 18px;
+  inset-block-start: 5px;
+  inset-inline-start: calc(50% + 13px);
+  min-inline-size: 17px;
+  block-size: 17px;
   padding-inline: 5px;
   border-radius: 9px;
   background: var(--gold);
   color: var(--on-gold);
-  font: 700 11px/18px var(--sans);
+  font: 700 11px/17px var(--sans);
   text-align: center;
   font-variant-numeric: tabular-nums;
   box-shadow: 0 0 0 2.5px var(--slab-high);
 }
 .badge:empty { display: none; }
-.listen-face { grid-template-columns: 1fr 88px 1fr; align-items: center; }
+.listen-face { grid-template-columns: 1fr calc(var(--talk-inline) + 64px) 1fr; align-items: center; }
 .listen-face > #cancel { grid-column: 1; }
 .listen-face > .clock { grid-column: 3; }
 .listen-face .slot, .listen-face .clock {
@@ -662,40 +705,42 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .command-face, .listen-face { visibility: hidden; opacity: 0; }
 
+/* Talk: a gold key, its corners concentric with the bar's. While Rook hears you it widens, and the bars rise with your voice. */
 .talk-button {
   position: absolute;
-  inset-block-start: -8px;
-  inset-inline-start: calc(50% - var(--talk-size) / 2);
-  inline-size: var(--talk-size);
-  block-size: var(--talk-size);
-  border-radius: 50%;
+  inset-block: 8px;
+  inset-inline: 0;
+  margin-inline: auto;
+  inline-size: calc(var(--talk-inline) + 64px * var(--wide, 0));
+  border-radius: calc(var(--radius-sheet) - 8px);
   display: grid;
   place-items: center;
   color: var(--on-gold);
   touch-action: none;
-  background: radial-gradient(110% 110% at 32% 12%, oklch(94% .07 92), oklch(87% .11 85) 34%, oklch(79% .135 76) 76%, oklch(74% .138 70));
-  box-shadow: inset 0 1px 1px oklch(99% .02 95 / .8), inset 0 -2px 5px oklch(48% .11 55 / .45),
-    0 0 0 5px var(--obsidian), 0 0 0 6px oklch(82% .13 80 / .26), 0 10px 30px 2px oklch(75% .14 72 / .22);
+  background: linear-gradient(oklch(88% .115 87), oklch(81% .135 78) 60%, oklch(77% .135 74));
+  box-shadow: inset 0 1px 0 oklch(97% .05 95 / .85), inset 0 -2px 3px oklch(52% .12 60 / .5),
+    0 1px 2px oklch(0% 0 none / .55), 0 6px 12px -6px oklch(0% 0 none / .7);
   will-change: transform;
 }
-.talk-button .mic { inline-size: 32px; block-size: 32px; stroke-width: 1.75; }
-.talk-button .mic, .talk-button .halt { grid-area: 1 / 1; transition: opacity 160ms linear; }
-.talk-button .halt { inline-size: 24px; block-size: 24px; border-radius: 7px; background: currentColor; opacity: 0; }
-.talk-button[data-face="stop"] .mic { opacity: 0; }
-.talk-button[data-face="stop"] .halt { opacity: 1; }
-.talk-button:disabled { cursor: progress; }
-.talk-ring {
-  position: absolute;
-  inset-block-start: -8px;
-  inset-inline-start: calc(50% - var(--talk-size) / 2);
-  inline-size: var(--talk-size);
-  block-size: var(--talk-size);
-  border-radius: 50%;
-  background: radial-gradient(closest-side, oklch(82% .13 80 / .30) 58%, oklch(82% .13 80 / .10) 82%, transparent);
-  opacity: 0;
-  pointer-events: none;
-  will-change: transform, opacity;
+.talk-button > * { grid-area: 1 / 1; transition: opacity 160ms linear; }
+.talk-button .halt { inline-size: 22px; block-size: 22px; border-radius: 7px; background: currentColor; }
+.talk-button .hearing { display: flex; align-items: center; gap: 4px; }
+.hearing i {
+  --reach: .55;
+  inline-size: 5px;
+  block-size: 30px;
+  border-radius: 3px;
+  background: currentColor;
+  scale: 1 calc(.2 + .8 * min(1, var(--level, 0) * var(--reach)));
+  transition: scale 200ms linear;
 }
+.hearing i:nth-child(2), .hearing i:nth-child(4) { --reach: 1; transition-duration: 110ms; }
+.hearing i:nth-child(3) { --reach: 1.4; transition-duration: 50ms; }
+.hearing .icon { inline-size: 26px; block-size: 26px; margin-inline-start: 14px; stroke-width: 2.2; }
+.talk-button :is(.halt, .hearing), .talk-button[data-face="stop"] .art { opacity: 0; }
+.talk-button[data-face="stop"]:not([data-phase="recording"], [data-phase="asking"]) .halt { opacity: 1; }
+.talk-button[data-face="stop"]:is([data-phase="recording"], [data-phase="asking"]) .hearing { opacity: 1; }
+.talk-button:disabled { cursor: progress; }
 
 /* Rook only: the arrow at the bottom brings the words back. */
 .expand {
@@ -953,9 +998,9 @@ time, .num { font-variant-numeric: tabular-nums; }
 .summary h1 { font: 440 25px/31px var(--serif); letter-spacing: -.012em; color: var(--ivory); text-wrap: balance; }
 .summary p { margin-block-start: 4px; font: 400 15px/21px var(--sans); color: var(--quiet); }
 .summary .stale { color: var(--asking); }
-.section { padding-block-start: 16px; }
+.section { padding-block-start: 22px; }
 .section > header { display: flex; align-items: center; block-size: 44px; margin-block: -6px 0; padding-inline: var(--gutter) 8px; }
-.section h2 { font: 600 17px/22px var(--sans); color: var(--ivory); }
+.section h2 { font: 650 20px/26px var(--sans); letter-spacing: -.012em; color: var(--ivory); }
 .section h2 span { margin-inline-start: 7px; font-weight: 450; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .all { margin-inline-start: auto; block-size: 44px; padding-inline: 12px; font: 550 14px/20px var(--sans); color: var(--quiet); }
 .all:active { color: var(--ivory); }
@@ -1030,7 +1075,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   inset: 0;
   pointer-events: none;
   border-radius: inherit;
-  box-shadow: inset 0 1px 0 var(--highlight), inset 0 0 0 1px var(--hairline);
+  box-shadow: inset 0 1px 0 var(--highlight);
 }
 .row { position: relative; }
 .row + .row::before { content: ""; position: absolute; z-index: 1; inset-block-start: 0; inset-inline: 52px 0; block-size: 1px; background: var(--hairline); }
@@ -1051,7 +1096,16 @@ time, .num { font-variant-numeric: tabular-nums; }
 .slide { position: relative; background: var(--slab); }
 .row:not(.pulled) .slide { background: none; }
 .pulled .under { visibility: visible; }
-.command .empty { padding: 22px 20px; font: 400 15px/22px var(--sans); color: var(--quiet); }
+.command .empty {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 18px;
+  padding: 18px 20px;
+  font: 450 15px/22px var(--sans);
+  color: var(--ink);
+}
+.command .empty .art { inline-size: 72px; block-size: 72px; pointer-events: auto; }
 .find {
   display: none;
   margin: 0 12px 12px;
@@ -1224,8 +1278,12 @@ body > .rook-pwa-alerts-btn { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .answer-pill, .act, .button, .chip, .theme .look, .send, .flight, .host { transition: scale 260ms var(--ease-out), background-color 160ms linear; }
   .answer-pill:active, .act:active, .button:active, .chip:active, .theme:active .look, .send:active, .flight:active, .host:active { scale: .97; transition-duration: 90ms; }
-  .slot .icon { transition: scale 260ms var(--ease-out); }
-  .slot:active .icon { scale: .88; transition-duration: 90ms; }
+  .slot .art { transition: scale 260ms var(--ease-out); }
+  .slot:active .art { scale: .92; transition-duration: 90ms; }
+  .lit { transition: scale var(--spring-settle), opacity 160ms linear; }
+  .lit[data-slide] { transition: translate var(--spring-camera), scale var(--spring-settle), opacity 160ms linear; }
+  .topbar .icon-button::before { transition: scale 260ms var(--ease-out); }
+  .topbar .icon-button:active::before { scale: .92; transition-duration: 90ms; }
   [data-toggle] i::before { transition: translate 320ms var(--ease-out); }
   .collapsed :is(.talk, .dock, .veil-bottom), .expand { transition: opacity 300ms linear, visibility 0s linear 300ms; }
   .collapsed .expand { transition: opacity 300ms linear 200ms, visibility 0s; }

@@ -110,10 +110,6 @@
   </symbol>
   <!-- The interface's own line icons: a solid stroke for the shape, a dotted stroke for its dust. -->
   <symbol id="i-type" viewBox="0 0 24 24"><path d="M12 4.5v15M9 4.5h6M9 19.5h6"/><path d="M4 8.5v7M20 8.5v7" stroke-width="1.8" stroke-dasharray="0 3.4"/></symbol>
-  <symbol id="i-themes" viewBox="0 0 24 24"><path d="M12 3.4a8.6 8.6 0 1 0 0 17.2Z"/><path d="M12 3.4a8.6 8.6 0 0 1 0 17.2" stroke-width="1.9" stroke-dasharray="0 3"/></symbol>
-  <symbol id="i-command" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="2.2"/><path d="M4.6 15.2h14.8M4.6 19.4h9" stroke-width="1.9" stroke-dasharray="0 3"/></symbol>
-  <symbol id="i-flights" viewBox="0 0 24 24"><circle cx="11" cy="13" r="4"/><path d="M4.2 17.6C1.6 20.6 6 20.8 12 16.4S22.6 5.6 19.6 4.6c-1.4-.5-3.6.4-6 2.2" stroke-width="1.9" stroke-dasharray="0 3"/></symbol>
-  <symbol id="i-mailbox" viewBox="0 0 24 24"><path d="M3.8 13.4 6.4 6a2 2 0 0 1 1.9-1.3h7.4A2 2 0 0 1 17.6 6l2.6 7.4V17a2.2 2.2 0 0 1-2.2 2.2H6A2.2 2.2 0 0 1 3.8 17Z"/><path d="M4.4 13.4h4.2c.4 1.8 1.7 2.7 3.4 2.7s3-.9 3.4-2.7h4.2"/><path d="M9.2 8.6h5.8" stroke-width="1.8" stroke-dasharray="0 2.8"/></symbol>
   <symbol id="i-pr" viewBox="0 0 24 24"><circle cx="6.5" cy="5.8" r="2.3"/><circle cx="6.5" cy="18.2" r="2.3"/><circle cx="17.5" cy="18.2" r="2.3"/><path d="M6.5 8.4v7.2"/><path d="M17.5 15.4V9.6c0-2.4-1.4-3.8-3.8-3.8h-1.9" stroke-width="1.9" stroke-dasharray="0 2.9"/></symbol>
   <symbol id="i-work" viewBox="0 0 24 24"><path d="M12 3.6 20.4 8 12 12.4 3.6 8Z"/><path d="m3.9 12.2 8.1 4.2 8.1-4.2" stroke-width="1.9" stroke-dasharray="0 2.9"/><path d="m3.9 16.2 8.1 4.2 8.1-4.2" stroke-width="1.9" stroke-dasharray="0 2.9"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 8h8M17.5 8H20M4 16h2.5M12 16h8"/><circle cx="14.7" cy="8" r="2.6"/><circle cx="9.3" cy="16" r="2.6"/></symbol>
@@ -202,41 +198,46 @@
     <div class="tray" aria-hidden="true"></div>
     <div class="slots stage-face">
       <button id="photo-open" class="slot" type="button" data-do="photo" hidden>
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-photo"/></svg><span>Photo</span>
+        <i class="art" data-art="photo" aria-hidden="true"></i><span>Photo</span>
       </button>
       <button id="type-open" class="slot" type="button" data-do="type" aria-controls="ask-form">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-type"/></svg><span>Type</span>
+        <i class="art" data-art="type" aria-hidden="true"></i><span>Type</span>
       </button>
       <button id="themes-open" class="slot" type="button" data-do="themes" aria-controls="themes">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-themes"/></svg><span>Themes</span>
+        <i class="art" data-art="themes" aria-hidden="true"></i><span>Themes</span>
       </button>
       <button id="command-open" class="slot" type="button" data-do="command" aria-controls="command">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-command"/></svg><span>Command</span>
+        <i class="art" data-art="command" aria-hidden="true"></i><span>Command</span>
         <b id="needs" class="badge"></b>
       </button>
     </div>
     <div class="slots command-face">
       <button class="slot" type="button" data-focus="flights" aria-pressed="false">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-flights"/></svg><span>Flights</span>
+        <i class="art" data-art="flights" aria-hidden="true"></i><span>Flights</span>
       </button>
       <button class="slot" type="button" data-focus="mailbox" aria-pressed="false">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-mailbox"/></svg><span>Mailbox</span>
+        <i class="art" data-art="mailbox" aria-hidden="true"></i><span>Mailbox</span>
         <b id="mail-count" class="badge"></b>
       </button>
       <button class="slot" type="button" data-focus="prs" aria-pressed="false">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pr"/></svg><span>PRs</span>
+        <i class="art" data-art="prs" aria-hidden="true"></i><span>PRs</span>
       </button>
       <button class="slot" type="button" data-focus="work" aria-pressed="false">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-work"/></svg><span>Work</span>
+        <i class="art" data-art="work" aria-hidden="true"></i><span>Work</span>
       </button>
+      <i class="lit" aria-hidden="true"></i>
     </div>
     <div class="slots listen-face">
       <button id="cancel" class="slot" type="button"><span>Cancel</span></button>
       <time id="clock" class="clock">0:00</time>
     </div>
-    <div class="talk-ring" aria-hidden="true"></div>
     <button id="ask-mic" class="talk-button" type="button" aria-pressed="false" aria-label="Talk to Rook">
-      <svg class="mic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-mic"/></svg><i class="halt" aria-hidden="true"></i>
+      <i class="art" data-art="talk" aria-hidden="true"></i>
+      <i class="halt" aria-hidden="true"></i>
+      <span class="hearing" aria-hidden="true">
+        <i></i><i></i><i></i><i></i><i></i>
+        <svg class="icon" viewBox="0 0 24 24"><use href="#i-send"/></svg>
+      </span>
     </button>
   </nav>
 

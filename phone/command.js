@@ -239,7 +239,11 @@
     else if (!rows.length) {
       const empty = s.missing ? `This Rook does not share ${name === "prs" ? "PRs" : name} yet.`
         : name === "work" && query ? "No work matches your search." : s.empty;
-      list.replaceChildren(el("p", "empty", empty));
+      const art = el("i", "art");
+      art.dataset.art = name;
+      art.setAttribute("aria-hidden", "true");
+      art.onpointerdown = () => motion.play(art);
+      list.replaceChildren(el("p", "empty", art, el("span", "", empty)));
     } else {
       const type = { flights: "flight", mailbox: "mail", prs: "pr", work: "work" }[name];
       // The horizontal flight strip is one row.

@@ -2665,7 +2665,7 @@ def matrix(scratch, out=None):
                         continue
                     response = event["params"]["response"]
                     path = urlsplit(response["url"]).path
-                    if path.endswith((".css", ".js", ".json", ".wasm", ".svg", ".webmanifest")) and path != "/sw.js":
+                    if path.endswith((".css", ".js", ".json", ".wasm", ".svg", ".webp", ".webmanifest")) and path != "/sw.js":
                         assert response["status"] < 400, f"Missing asset: {path}"
                     if path in ("/snapshot", "/events", "/pair", "/work", "/mailbox") or path.startswith("/center/"):
                         assert response["mimeType"] != "text/html", f"HTML response from {path}"

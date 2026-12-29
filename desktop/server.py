@@ -128,6 +128,8 @@ for _asset in ("command.js", "theme.js", "orrery.js", "dust-themes.js", "dust-wo
     if (DEFAULT_STATIC_DIR / _asset).is_file():
         _mime = {"wasm": "application/wasm", "json": "application/json; charset=utf-8"}
         STATIC_FILES[f"/{_asset}"] = (_asset, _mime.get(_asset.rsplit(".", 1)[1], "text/javascript; charset=utf-8"))
+for _asset in ("command", "flights", "mailbox", "photo", "prs", "talk", "themes", "type", "work"):  # The 3D icons.
+    STATIC_FILES[f"/assets/icons/{_asset}.webp"] = (f"assets/icons/{_asset}.webp", "image/webp")
 # The desktop presence page is available only when a local presence token is set.
 PRESENCE_FILES: dict[str, tuple[str, str]] = {
     "/presence": ("presence.html", "text/html; charset=utf-8"),

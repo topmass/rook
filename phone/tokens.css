@@ -57,7 +57,7 @@
 
   /* Space, shape and reach. */
   --gutter: max(20px, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
-  --radius-sheet: 34px;
+  --radius-sheet: 36px;
   --radius-group: 24px;
   --radius-flight: 22px;
   --target: 44px;
@@ -67,10 +67,10 @@
   --safe-bottom-raw: var(--system-bar-bottom, env(safe-area-inset-bottom, 0px));
   --safe-bottom: max(var(--safe-bottom-raw), 18px);
   --bar-block: 44px;
-  --dock-block: 68px;
+  --dock-block: 72px;
   --dock-gap: max(calc(var(--safe-bottom) - 6px), 12px);
   --dock-top: calc(var(--dock-gap) + var(--dock-block));
-  --talk-size: 80px;
+  --talk-inline: clamp(72px, 20vw, 84px);
 
   /* Motion. The spring curves come from phone/motion.js (k and c), sampled into linear(). */
   --ease-out: cubic-bezier(.16, 1, .3, 1);

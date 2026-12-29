@@ -2036,7 +2036,7 @@ const ui = {
     press: new Spring(0, "press"),
   },
   poses: {}, W: 390, H: 844, SAFE: 0, level: 0, ringLevel: 0, last: 0, key: "", pressAt: 0, zoom: 1,
-  airAt: 0, landed: false, preview: null, sheets: {}, guard: false, ignorePop: false,
+  airAt: 0, landed: false, crossed: false, preview: null, sheets: {}, guard: false, ignorePop: false,
 };
 
 function measure() {
@@ -2119,7 +2119,7 @@ function frame(dt) {
   pose = { ...pose, cx: ui.W / 2 };
   ui.pose = pose;
 
-  // The voice level: a ring behind Talk grows from 1.08 to 1.70, smoothed at 16 per second.
+  // The voice level: the bars in Talk rise with it, smoothed at 16 per second.
   ui.ringLevel = mix(ui.ringLevel, voice.phase === "recording" ? ui.level : 0, 1 - Math.exp(-dt * 16));
   const key = [pose.s, pose.cy, pose.rx, pose.ry, c, l, t, k, a, read, v.press.value, ui.ringLevel, ui.W, ui.H]
     .map((n) => n === 0 || n === 1 ? n : n.toFixed(3)).join(" ");
@@ -2146,18 +2146,34 @@ function frame(dt) {
   if (c > 0.999 && !ui.landed) { ui.landed = true; haptic("state"); }
   if (c < 0.5) ui.landed = false;
 
-  // The faces set their own visibility, so they also fade out with the collapse, as the dock around them does.
+  // The faces set their own visibility, so they also fade out with the collapse, as the dock around them does. Between
+  // the two views the icons change over one after another, and those of the view that opens play as they rise.
   const away = (1 - smooth(0, 0.5, l)) * (1 - smooth(0, 0.4, a));
-  move(document.querySelector(".stage-face"), 0, 10 * c, (1 - smooth(0, 0.5, c)) * away, true);
-  move(document.querySelector(".command-face"), 0, -10 * (1 - c), smooth(0.5, 1, c) * away, true);
+  const faces = { stage: document.querySelector(".stage-face"), command: document.querySelector(".command-face") };
+  move(faces.stage, 0, 0, (c < 0.7 ? 1 : 0) * away, true);
+  move(faces.command, 0, 0, (c > 0.3 ? 1 : 0) * away, true);
+  faces.stage.querySelectorAll(".slot").forEach((slot, i) => {
+    const gone = smooth(0.06 * i, 0.4 + 0.06 * i, c);
+    move(slot, 0, 12 * gone, 1 - gone);
+  });
+  faces.command.querySelectorAll(".slot").forEach((slot, i) => {
+    const here = smooth(0.34 + 0.06 * i, 0.76 + 0.06 * i, c);
+    move(slot, 0, 16 * (1 - here), here);
+  });
+  if (c > 0.4 !== ui.crossed) {
+    ui.crossed = c > 0.4;
+    const arts = faces[ui.crossed ? "command" : "stage"].querySelectorAll(".art");
+    if (ui.crossed) arts.forEach((art, i) => RookMotion.play(art, i * 70));
+    else RookMotion.play($("command-open").querySelector(".art"));
+  }
   move(document.querySelector(".listen-face"), 0, 0, smooth(0.5, 1, l) * (1 - smooth(0, 0.4, a)), true);
   move($("live"), 0, 18 * (1 - l), smooth(0.4, 1, l));
   move($("back"), -10 * (1 - c), 0, smooth(0.5, 1, c), true);
   $("link").style.opacity = (1 - smooth(0, 0.4, c)).toFixed(3);
-  $("ask-mic").style.transform = `scale(${(1 - 0.06 * v.press.value).toFixed(4)})`;
-  const ring = document.querySelector(".talk-ring");
-  ring.style.opacity = (l * 0.9).toFixed(3);
-  ring.style.transform = `scale(${(1.08 + ui.ringLevel * 0.62).toFixed(4)})`;
+  const talkKey = $("ask-mic").style;
+  talkKey.transform = `scale(${(1 - 0.05 * v.press.value).toFixed(4)})`;
+  talkKey.setProperty("--wide", l.toFixed(3));
+  talkKey.setProperty("--level", ui.ringLevel.toFixed(3));
   move($("ask-form"), 0, 10 * (1 - k), k, true);
   const dock = document.querySelector(".dock");
   dock.style.opacity = (1 - smooth(0, 0.6, k)).toFixed(3);
@@ -2285,6 +2301,7 @@ function syncViews() {
   ui.view.ring.to((app.presence?.flights?.length ?? 0) > 0 ? 1 : 0);
   const talk = $("ask-mic");
   const stop = listening || voice.playing;
+  if (!stop && talk.dataset.face === "stop") RookMotion.play(talk.querySelector(".art"));
   talk.dataset.face = stop ? "stop" : "talk";
   talk.setAttribute("aria-label", listening ? "Send" : voice.playing ? "Stop Rook speaking and talk" : "Talk to Rook");
   talk.setAttribute("aria-pressed", String(listening));
@@ -2356,6 +2373,7 @@ function openType({ subject = null, text = null } = {}) {
 
 function closeType() {
   ui.view.type.to(0);
+  RookMotion.play($("type-open").querySelector(".art"));
   $("ask-text").blur();
   settleBackGuard();
 }
@@ -2750,11 +2768,15 @@ function setupSwipe() {
 function setupStage() {
   ui.sheets.themes = new RookMotion.Sheet($("themes"), {
     onmove: scrimFor,
-    onclose: () => { ui.view.themes.to(0); settleBackGuard(); },
+    onclose: () => { ui.view.themes.to(0); RookMotion.play($("themes-open").querySelector(".art")); settleBackGuard(); },
   });
   ui.sheets.settings = new RookMotion.Sheet($("settings"), { onmove: scrimFor, onclose: settleBackGuard });
   document.querySelector(".scrim").addEventListener("click", () => {
     for (const s of Object.values(ui.sheets)) s.close();
+  });
+  // An icon answers the finger at once, before the tap ends.
+  document.querySelector(".dock").addEventListener("pointerdown", (e) => {
+    RookMotion.play(e.target.closest("button")?.querySelector(".art"));
   });
   document.querySelector(".stage-face").addEventListener("click", (e) => {
     const what = e.target.closest("[data-do]")?.dataset.do;
@@ -2802,12 +2824,23 @@ function setupStage() {
       api, newId, toast, haptic,
       compose: ({ subject, text }) => openType({ subject, text }),
       setCount: (n, mail) => {
-        $("needs").textContent = n ? String(n) : "";
-        $("mail-count").textContent = mail ? String(mail) : "";
+        for (const [badge, count] of [[$("needs"), n], [$("mail-count"), mail]]) {
+          const more = count > Number(badge.textContent);
+          badge.textContent = count ? String(count) : "";
+          if (!more) continue;
+          RookMotion.play(badge.parentElement.querySelector(".art"));
+          RookMotion.animate(badge, [{ transform: "scale(.4)" }, { transform: "scale(1.18)", offset: 0.45 }, { transform: "none" }]);
+        }
       },
       onFocusChange: (section) => {
+        // The plate slides from one choice to the next, and appears in place when nothing was chosen.
+        const lit = document.querySelector(".lit");
+        lit.toggleAttribute("data-slide", Boolean(document.querySelector('.command-face [aria-pressed="true"]')));
         for (const b of document.querySelectorAll(".command-face [data-focus]")) {
           b.setAttribute("aria-pressed", String(b.dataset.focus === section));
+          if (b.dataset.focus !== section) continue;
+          lit.dataset.at = section;
+          RookMotion.play(b.querySelector(".art"));
         }
         commandKids = [...$("command").children];
         ui.key = "";
