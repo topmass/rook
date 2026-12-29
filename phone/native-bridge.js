@@ -46,7 +46,7 @@
       forget: async () => false,
       onChange: unsubscribe,
     },
-    background: { get: async () => false, set: async () => false },
+    background: { get: async () => false, set: async () => false, onOpen: unsubscribe },
     keyboard: { onChange: unsubscribe },
   };
 
@@ -471,6 +471,7 @@
   if (background) {
     bridge.background.get = async () => (await background.get()).enabled;
     bridge.background.set = async (enabled) => (await background.set({ enabled: Boolean(enabled) })).enabled;
+    bridge.background.onOpen = (callback) => listen(background, "open", callback);
   }
   bridge.keyboard.onChange = (callback) => {
     const show = listen(plugins.Keyboard, "keyboardDidShow", ({ keyboardHeight }) =>

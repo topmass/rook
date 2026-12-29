@@ -683,6 +683,8 @@ class PhoneSession:
         """Return 'phone' when thin clients should auto-play/notify for this event, else 'desktop'."""
         if turn and turn in self._desktop_spoken_turns:
             return "desktop"
+        if turn and turn in getattr(self.c, "reach_turns", ()):  # Rook's reach() sent this unprompted turn here.
+            return "phone"
         origin = self._turn_origin.get(turn) if turn else None
         if origin:
             client = origin.get("client") or ""

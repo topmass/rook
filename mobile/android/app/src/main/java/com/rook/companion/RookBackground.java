@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -26,7 +27,11 @@ import org.json.JSONObject;
 public final class RookBackground extends Service {
     private static final String CHANNEL = "rook-activity";
     private static final int NOTIFICATION = 1;
+    private static final String UPDATES = "rook-updates";
+    private static final int UPDATE = 2;
+    static final String OPEN_UPDATE = "com.rook.companion.OPEN_UPDATE";
     private static volatile boolean enabled;
+    private static volatile boolean visible;
     private static String state = "Connected to Rook";
     private static int flights;
 
@@ -57,6 +62,29 @@ public final class RookBackground extends Service {
         private void permissionChanged(PluginCall call) {
             if (getPermissionState("notifications") == PermissionState.GRANTED) enable();
             get(call);
+        }
+
+        @Override
+        protected void handleOnResume() {
+            visible = true;
+            NotificationManager manager = getContext().getSystemService(NotificationManager.class);
+            for (android.service.notification.StatusBarNotification shown : manager.getActiveNotifications()) {
+                if (shown.getId() == UPDATE) manager.cancel(shown.getTag(), UPDATE);
+            }
+        }
+
+        @Override
+        protected void handleOnPause() {
+            visible = false;
+        }
+
+        @Override
+        protected void handleOnNewIntent(Intent intent) {
+            if (!OPEN_UPDATE.equals(intent.getAction())) return;
+            String turn = intent.getStringExtra("turn");
+            // The Bridge sends the launch Intent again when an Activity is recreated.
+            if (getActivity().getIntent() == intent) getActivity().setIntent(new Intent(Intent.ACTION_MAIN));
+            notifyListeners("open", new JSObject().put("turn", turn == null ? "" : turn), true);
         }
 
         private void enable() {
@@ -132,9 +160,11 @@ public final class RookBackground extends Service {
 
     static synchronized void event(Context context, JSObject event) {
         String type = event.optString("type");
-        if (!type.equals("request") && !type.equals("presence")) return;
+        if (!type.equals("request") && !type.equals("presence") && !type.equals("notice")) return;
         try {
             JSONObject body = new JSONObject(event.optString("data"));
+            if (body.optString("route").equals("phone")) alert(context, type, body);
+            if (type.equals("notice")) return;
             if (type.equals("request")) {
                 state = active(body.optString("state")) ? body.optString("text", "Rook is working") : "Connected to Rook";
             } else {
@@ -143,6 +173,31 @@ public final class RookBackground extends Service {
             }
             update(context);
         } catch (org.json.JSONException ignored) { }
+    }
+
+    // Rook routed this answer or notice to the phone: while the app is out of sight, it shows as a notification.
+    private static void alert(Context context, String type, JSONObject body) {
+        if (visible || !NotificationManagerCompat.from(context).areNotificationsEnabled()) return;
+        if (type.equals("request") && !body.optString("state").equals("answered")) return;
+        String text = type.equals("request") ? body.optString("answer") : body.optString("text", body.optString("summary"));
+        text = text.trim().split("\\n\\s*\\n", 2)[0].trim();
+        if (text.isEmpty() || text.equalsIgnoreCase("PASS")) return;
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel = new NotificationChannel(UPDATES, "Rook updates", NotificationManager.IMPORTANCE_HIGH);
+            context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
+        }
+        String turn = body.optString("turn");
+        Intent intent = new Intent(context, MainActivity.class).setAction(OPEN_UPDATE).putExtra("turn", turn)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent open = PendingIntent.getActivity(context, turn.hashCode(), intent,
+            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification note = new NotificationCompat.Builder(context, UPDATES).setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Rook").setContentText(text).setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build();
+        try {
+            NotificationManagerCompat.from(context).notify(turn.isEmpty() ? "notice" : turn, UPDATE, note);
+        } catch (SecurityException ignored) { /* The owner took the notification permission away. */ }
     }
 
     private static boolean active(String state) {

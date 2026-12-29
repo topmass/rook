@@ -2845,6 +2845,16 @@ function setupNative() {
       native.share.ack?.(id);
     }
   }));
+  // A tapped update notification opens the conversation and plays the update if it was not heard yet.
+  off(() => native.background.onOpen?.(({ turn }) => {
+    const open = () => {
+      for (let i = 0; i < 8 && anythingOpen(); i++) closeTop();
+      go("stage");
+      if (turn) window.RookWalkaway?.handleNotificationTap?.(turn);
+    };
+    if (document.visibilityState === "visible") open();
+    else document.addEventListener("visibilitychange", open, { once: true });
+  }));
   // Another Rook chosen: everything this page holds belongs to the old one, so the page starts again.
   off(() => native.hosts.onChange?.(() => location.reload()));
   if (!native.isNative) return;

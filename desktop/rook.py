@@ -3510,6 +3510,8 @@ class Companion:
     backend_silent_turns = frozenset()
     front_relay_turns = frozenset()
     phone_turns = frozenset()  # Turns a device sent, whose answers go to that device and are not spoken here.
+    reach_next = None  # Where reach() sent the unprompted turn being handed over now: its submit takes it.
+    reach_turns = ()  # The latest unprompted turns reach() sent to a phone: quiet here, routed to the phone.
     turn_clients = MappingProxyType({})  # turn: the device that sent it. __init__ gives each Companion its own.
     phone_task = None  # The phone server's start, which runs beside Rook's own.
     away_asked = None  # When the owner's last request came from a device, until one comes from the desk. Wall time.
@@ -6064,6 +6066,9 @@ class Companion:
         if client:
             self.phone_turns.add(turn)
             self.turn_clients[turn] = client
+        elif self.reach_next == "phone" and source not in ("spoken", "typed"):
+            self.reach_turns = (*self.reach_turns, turn)[-32:]
+        self.reach_next = None
         if inbox_entries:
             # Delivered atomically with the request row in SQLite; without a store, drop from inbox.json now.
             self.inbox.forget(inbox_entries, persist=not self.journal)
@@ -8747,7 +8752,7 @@ class Companion:
         return bool(
             self.phone
             and self.turn_source not in ("spoken", "typed", "test")
-            and self.phone.is_away_routed()
+            and (self.latest_turn in self.reach_turns or self.phone.is_away_routed())
         )
 
     def can_speak_stream(self):
@@ -17169,7 +17174,7 @@ class Companion:
         spoke = now - (self.spoke_at or 0)
         quiet = min(spoke, now - self.last_matt_wall) >= NUDGE_QUIET_SECONDS
         closed = now - self.flow_closed_at <= NUDGE_CLOSED_SECONDS and spoke >= NUDGE_SPEECH_SECONDS
-        if not (quiet or closed) or delivery("nudge", away=not self.matt_here(await self.screen_locked()))[0] != "deliver":
+        if not (quiet or closed) or delivery("nudge", away=self.reach(await self.screen_locked()) is None)[0] != "deliver":
             return None
         state = await self.mail(nudge_items, now)
         if not state:
@@ -17286,6 +17291,17 @@ class Companion:
                     self.held_timers.pop((arrived, text), None)
                 self.inbox.done(arrived, event, text)
 
+    def reach(self, locked):
+        """Where Rook can reach the owner now for an unprompted turn: "desk", "phone", or None, so the turn waits.
+        The one presence-routing seam. The desk comes first while the owner is there (matt_here). Else a paired phone
+        with an open link reaches them, so a locked or idle desk stays quiet and the update goes to the phone. Later
+        sources, such as room sensors and speakers, belong here too."""
+        if self.matt_here(locked):
+            return "desk"
+        if self.phone and self.phone.has_connected_client():
+            return "phone"
+        return None
+
     def matt_here(self, locked):
         """Whether the owner is there: the screen is not locked, and a key or a request of theirs is newer than
         PRESENCE_SECONDS. One from before a restart counts, from presence.json. None from before the machine
@@ -17376,7 +17392,7 @@ class Companion:
                     # once a second here, while the turn waits; the check at the hand-over below reads it again.
                     if probed_at is None or time.monotonic() - probed_at >= 1:
                         probed_at, locked = time.monotonic(), await self.screen_locked()
-                    facts["away"] = self.hold_seen["away"] = not self.matt_here(locked)
+                    facts["away"] = self.hold_seen["away"] = self.reach(locked) is None
                 if clear() and held_since is not None:
                     held += time.monotonic() - held_since
                     held_since, self.holding, self.back_at = None, False, time.time()
@@ -17502,7 +17518,8 @@ class Companion:
                 async with self.turn_lock:  # Held from the last checks to the submit, so no other turn slips in.
                     await self.ensure_agent()
                     probed_at, locked = time.monotonic(), await self.screen_locked()
-                    if delivery(event, urgent, **self.dark_states(), away=not self.matt_here(locked),
+                    self.reach_next = self.reach(locked)  # The submit under this lock takes it.
+                    if delivery(event, urgent, **self.dark_states(), away=self.reach_next is None,
                                 busy=bool(self.busy_with(quiet=True)), gap=bool(self.speech_gap()))[0] != "deliver":
                         aborted = True  # Something changed meanwhile: the next pass tries again.
                     elif not urgent and not video_released and time.monotonic() - media_checked_at > 0.5:
@@ -17567,7 +17584,7 @@ class Companion:
                     return False
                 continue
         finally:
-            self.deliver_hold_reason = self.deliver_head = None
+            self.deliver_hold_reason = self.deliver_head = self.reach_next = None
             self.deliver_handing = False
             self.clear_held_notice("deliver")
 
