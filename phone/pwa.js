@@ -416,7 +416,9 @@
 
   async function initWalkawayToggle() {
     if (native) {
-      const enabled = await native.background.get().catch(() => false);
+      let enabled = await native.background.get().catch(() => false);
+      // The app stays linked, notifies and talks in the background unless the owner turned that off here.
+      if (!enabled && !controller.hasExplicitPreference()) enabled = await native.background.set(true).catch(() => false);
       controller.setEnabled(enabled, { explicit: false });
       // The native app serves its own files: a worker left from an older build is taken away.
       try {
