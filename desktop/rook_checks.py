@@ -5828,7 +5828,8 @@ def check_dark():
         # Under Antigravity, the sentence before the first tool comes once, even when the owner repeats themselves.
         import antigravity_home
         assert "first sentence once in a turn" in antigravity_home.edit(
-            Path(__file__).read_text(), antigravity_home.PROMPT, "desktop/rook.py")
+            Path(__file__).read_text() + "\n" + (Path(__file__).parents[1] / "prompts/tool-checkins.md").read_text(),
+            antigravity_home.PROMPT, "desktop/rook.py and prompts/tool-checkins.md")
         # The owner's own dark off marks the turn, so its answer gets the brief of what was held.
         await c.submit("Good morning, I'm up.", source="spoken")
         woke = c.latest_turn
@@ -6458,6 +6459,11 @@ def check_dark():
             c.notices_heard(list(c.morning_ids))
             c.inbox.take(("back",))
             # The wake carries each thread's last send and the open items, and goes when the mode ends.
+            # It goes only while a watched thread runs or waits on a question, as t-acme does here.
+            had_watcher = hasattr(c, "watcher")
+            saved_watcher = getattr(c, "watcher", None)
+            c.watcher = SimpleNamespace(entries={(here, "t-acme"): {
+                "machine": here, "thread": "t-acme", "needs_only": True, "busy": False, "asked": True}})
             c.last_key = 0.0
             await handsoff_on()
             c.handsoff_wake_at = 0.0
@@ -6471,8 +6477,6 @@ def check_dark():
             assert "you last sent to it" in wake and "mb-1, question from thread t-acme" in wake, wake
             # Passive idle needs_only build threads with an empty mailbox do not queue empty overnight wakes.
             c.inbox.take(("wake",))
-            had_watcher = hasattr(c, "watcher")
-            saved_watcher = getattr(c, "watcher", None)
             c.watcher = SimpleNamespace(entries={(here, "t-idle-build"): {
                 "machine": here, "thread": "t-idle-build", "needs_only": True, "busy": False, "title": "Idle Build"}})
             real_facts = c.store_write_async
@@ -8700,7 +8704,7 @@ def check_speech():
                 Companion.send_font(c)
                 saved_font["font"] = "garamond"
                 Companion.send_font(c)
-                colors = {"flight_titles": "always", "planet_colors": False, "companion_home": None, "pack": "devs",
+                colors = {"flight_titles": "always", "planet_colors": False, "icons": {}, "companion_home": None, "pack": "devs",
                           "pack_manifest": json.loads((settings.THEMES_DIR / "devs/manifest.json").read_text())}
                 assert [json.loads(line) for line in piped] == [
                     {"event": "overlay", "overlay": {"font": "mono", "flights_view": "hover", **colors}},
@@ -21862,7 +21866,7 @@ def check_desktop():
             asr_lock=PriorityLock(), pipeline=None,
             save_presence=lambda force=False: None, talk_keys=set(), chord_keys=set(), talk_key_names=[],
             log=lambda *a, **k: None, show=lambda *a, **k: None,
-            stop_voice=lambda: None, silence=lambda s: None,
+            stop_voice=lambda: None, silence=lambda s, accidental=False: None,
             restore_media_duck=lambda: None, maybe_restore_media_duck=lambda **k: None,
             finish_deferred=lambda **k: None,
             harness=SimpleNamespace(
