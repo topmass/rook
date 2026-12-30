@@ -23079,14 +23079,14 @@ def _check_points_pack():
     scene.handle({"state": "speaking", "flights_view": "hover"}, 1.0)
     scene.handle({"send": [{"id": "k-sp-launch", "name": "Research", "launch": True, "outcome": "pending"}]}, 1.02)
     assert scene.dispatch is None and scene.state == "speaking"
-    scene.handle({"send": [{"id": "k-sp-launch", "outcome": "landed", "flight": "nobara-pc/t-res"}]}, 1.50)
+    scene.handle({"send": [{"id": "k-sp-launch", "outcome": "landed", "flight": "oak/t-res"}]}, 1.50)
     scene.handle({"flights": [
         dict(id="a", name="Build", state="working", agent="codex"),
-        dict(id="nobara-pc/t-res", name="Research", state="working", agent="claude"),
+        dict(id="oak/t-res", name="Research", state="working", agent="claude"),
     ]}, 1.52)
     scene.step(1.54, engine=engine)
     engine.flights(scene)
-    assert any(e["effect"] == "launch" and e["thread_id"] == "nobara-pc/t-res" for e in engine.pending), engine.pending
+    assert any(e["effect"] == "launch" and e["thread_id"] == "oak/t-res" for e in engine.pending), engine.pending
     # Send to an already-active thread while speaking emits effect="send" for the Skipping Stone.
     engine.pending.clear()
     scene.handle({"send": [{"id": "k-sp-send", "name": "Build", "flight": "a", "launch": False, "outcome": "pending"}]}, 2.0)
@@ -23098,15 +23098,15 @@ def _check_points_pack():
     scene.handle({"state": "thinking", "flights_view": "always"}, 3.0)
     scene.handle({"send": [{"id": "k-td-launch", "name": "Teardown", "launch": True, "outcome": "pending"}]}, 3.02)
     scene.handle({"state": "speaking"}, 3.10)
-    scene.handle({"send": [{"id": "k-td-launch", "outcome": "landed", "flight": "nobara-pc/t-td"}]}, 3.50)
+    scene.handle({"send": [{"id": "k-td-launch", "outcome": "landed", "flight": "oak/t-td"}]}, 3.50)
     scene.handle({"flights": [
         dict(id="a", name="Build", state="working", agent="codex"),
-        dict(id="nobara-pc/t-res", name="Research", state="working", agent="claude"),
-        dict(id="nobara-pc/t-td", name="Teardown", state="working", agent="codex"),
+        dict(id="oak/t-res", name="Research", state="working", agent="claude"),
+        dict(id="oak/t-td", name="Teardown", state="working", agent="codex"),
     ]}, 3.52)
     scene.step(3.54, engine=engine)
     engine.flights(scene)
-    assert any(e["effect"] == "launch" and e["thread_id"] == "nobara-pc/t-td" for e in engine.pending), engine.pending
+    assert any(e["effect"] == "launch" and e["thread_id"] == "oak/t-td" for e in engine.pending), engine.pending
     # Devs stays untouched: switching back clears Koi handoffs and sends while speaking emit no effect.
     scene.handle({"theme": "devs"}, scene.last)
     engine.select(scene)
