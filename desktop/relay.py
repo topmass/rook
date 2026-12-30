@@ -606,7 +606,7 @@ def settings_command(argv):
             mark = " (current)" if name == current else ""
             utter(f"  {name}{mark}: {settings.MEDIUM_VOICE_LOOKS.get(name) or 'your own voice'}")
         if health.get("custom_voices_dir"):
-            utter(f"To add your own medium voice, put a WAV clip in {health['custom_voices_dir']}.")
+            utter(f"To add your own medium voice, put a WAV or MP3 clip in {health['custom_voices_dir']}.")
         return
     if command == "sounds":
         saved = read_settings()[0]

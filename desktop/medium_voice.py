@@ -60,9 +60,11 @@ TEMPERATURE = {"default": 0.9, "min": 0.5, "max": 1.2}  # The same limits as the
 CLIP_FADE_MS = 30
 # Cap MLX's reusable Metal buffer pool on Mac so buffers stay warm between sentences without growing unbounded.
 MLX_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
-# The user's own voices: <name>.wav or <name>/ref.wav in custom_voice_dir(), each with an optional .txt of the
-# clip's exact words. Without the words a voice clones from the speaker embedding alone, a looser likeness.
+# The user's own voices: <name>.wav or <name>/ref.wav (or .mp3) in custom_voice_dir(), each with an optional .txt of
+# the clip's exact words, else the words in default.txt there. Without words a voice clones from the speaker embedding
+# alone, a looser likeness.
 CUSTOM_RESCAN_SECONDS = 2.0
+CUSTOM_CLIP_TYPES = (".wav", ".mp3")  # A .wav wins when both hold one name. ffmpeg decodes an .mp3.
 CUSTOM_LUFS = -22.5  # A clip's loudness sets its voice's loudness. The built-in clips sit at -20 to -24 LUFS.
 CUSTOM_PEAK = 10 ** (-1 / 20)  # A -1 dBFS sample-peak ceiling. A gentle limiter holds it when the gain would clip.
 _custom = {"at": float("-inf"), "dir": None, "voices": {}}
@@ -80,11 +82,12 @@ def custom_voices():
         return _custom["voices"]
     found = {}
     with contextlib.suppress(OSError):
-        for entry in sorted(folder.iterdir()):
-            clip = entry / "ref.wav" if entry.is_dir() else entry
+        for entry in sorted(folder.iterdir(), key=lambda e: (e.stem, e.suffix.lower() != ".wav", e.name)):
+            clip = next((entry / f"ref{t}" for t in CUSTOM_CLIP_TYPES if (entry / f"ref{t}").is_file()),
+                        entry) if entry.is_dir() else entry
             name = re.sub(r"[^a-z0-9]+", "-", (entry.name if entry.is_dir() else entry.stem).lower().replace("'", ""))
             name = name.strip("-")
-            if (clip.suffix.lower() == ".wav" and clip.is_file() and name and name not in found
+            if (clip.suffix.lower() in CUSTOM_CLIP_TYPES and clip.is_file() and name and name not in found
                     and name not in VOICES and name not in MEDIUM_VOICE_RENAMES):
                 found[name] = clip
     _custom.update(at=time.monotonic(), dir=folder, voices=found)
@@ -100,11 +103,13 @@ def custom_voice(name):
         return None
     words = clip.with_suffix(".txt")
     words = words.read_text().strip() if words.is_file() else ""
+    shared = custom_voice_dir() / "default.txt"  # One set of words for every voice whose own .txt is missing or empty.
+    words = words or (shared.read_text().strip() if shared.is_file() else "")
     size, mtime = clip.stat().st_size, clip.stat().st_mtime_ns
     cache = desk.cache_dir() / "rook/custom-voices"
     out = cache / f"{name}.{size}-{mtime}.wav"
     if not out.exists():
-        audio = level(*read_wav(clip))
+        audio = level(*(read_mp3(clip) if clip.suffix.lower() == ".mp3" else read_wav(clip)))
         cache.mkdir(parents=True, exist_ok=True)
         for old in cache.glob(f"{name}.*.wav"):  # A name holds only letters, digits and hyphens, so the dot ends it.
             old.unlink(missing_ok=True)
@@ -116,6 +121,22 @@ def custom_voice(name):
             copy.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
         os.replace(part, out)
     return str(out), words or None
+
+
+def read_mp3(path):
+    """(mono float32 samples, SAMPLE_RATE) from an MP3 file, decoded by ffmpeg."""
+    import subprocess
+    name = Path(path).name
+    try:
+        done = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "1",
+                               "-ar", str(SAMPLE_RATE), "-"], capture_output=True, check=True)
+    except FileNotFoundError:
+        raise ValueError(f"Rook needs ffmpeg to read {name}. Install ffmpeg or save the clip as a WAV file.") from None
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"ffmpeg cannot read {name}: {error.stderr.decode(errors='replace').strip()}") from None
+    if len(done.stdout) < 4:
+        raise ValueError(f"{name} holds no audio")
+    return np.frombuffer(done.stdout[:len(done.stdout) // 4 * 4], "<f4").copy(), SAMPLE_RATE
 
 
 def read_wav(path):
@@ -564,6 +585,9 @@ def check_load():
             clip.setsampwidth(2)
             clip.setframerate(rate)
             clip.writeframes((np.repeat(tone, 2) * 32767).astype("<i2").tobytes())
+    for name in ("Radio Host.mp3", "My_Voice.mp3"):  # A stand-in ffmpeg decodes them. The .wav of my-voice wins.
+        (own / name).write_bytes(b"ID3")
+    decoded = SimpleNamespace(stdout=tone[::2].astype("<f4").tobytes())
 
     other = next(name for name in VOICES if name != DEFAULT_VOICE)
     audio = np.array([0.25, -0.25], dtype=np.float32)
@@ -630,12 +654,13 @@ def check_load():
                 cache = scratch / f"cache-{mac}"
                 with patch.dict(os.environ, ROOK_CUSTOM_VOICES_DIR=str(own), XDG_CACHE_HOME=str(cache)):
                     health = json.loads(request("GET", "/health")[1])
-                    assert health["custom_voices"] == ["desk-lamp", "my-voice"], health["custom_voices"]
-                    assert health["voices"] == sorted([*VOICES, "desk-lamp", "my-voice"]), health["voices"]
+                    assert health["custom_voices"] == ["desk-lamp", "my-voice", "radio-host"], health["custom_voices"]
+                    assert health["voices"] == sorted([*VOICES, "desk-lamp", "my-voice", "radio-host"])
                     assert health["custom_voices_dir"] == str(own)
                     assert not cache.exists() and list(engine.refs) == [other, DEFAULT_VOICE]  # Not prepared yet.
                     assert request("POST", "/tts", {"voice": "my-voice", "text": "Mine."})[0] == 200
                     copy = next((cache / "rook/custom-voices").glob("my-voice.*.wav"))
+                    assert custom_voices()["my-voice"].suffix == ".wav"
                     assert list(engine.refs) == [other, DEFAULT_VOICE, str(copy)] and ref_loader.call_count == 3
                     leveled, copy_rate = read_wav(copy)
                     assert copy_rate == SAMPLE_RATE and abs(loudness(leveled, SAMPLE_RATE) - CUSTOM_LUFS) < 0.3
@@ -644,7 +669,26 @@ def check_load():
                     (own / "My_Voice.txt").write_text("These are my words.\n")
                     assert request("POST", "/tts", {"voice": "my-voice", "text": "Mine again."})[0] == 200
                     assert ref_loader.call_count == 3 and synthesis.call_args.kwargs["ref_text"] == "These are my words."
+                    (own / "default.txt").write_text("Shared words.\n")  # The voice's own words still win.
+                    assert request("POST", "/tts", {"voice": "my-voice", "text": "Mine."})[0] == 200
+                    assert synthesis.call_args.kwargs["ref_text"] == "These are my words."
+                    (own / "My_Voice.txt").write_text("\n")  # An empty .txt falls back to default.txt.
+                    assert request("POST", "/tts", {"voice": "my-voice", "text": "Mine."})[0] == 200
+                    assert synthesis.call_args.kwargs["ref_text"] == "Shared words."
                     (own / "My_Voice.txt").unlink()
+                    assert "default" not in json.loads(request("GET", "/health")[1])["custom_voices"]
+                    with patch("subprocess.run", side_effect=FileNotFoundError):  # No ffmpeg: the default speaks.
+                        assert request("POST", "/tts", {"voice": "radio-host", "text": "Hi."})[0] == 200
+                    assert not list((cache / "rook/custom-voices").glob("radio-host.*"))
+                    with patch("subprocess.run", return_value=decoded) as ffmpeg:
+                        assert request("POST", "/tts", {"voice": "radio-host", "text": "Hi."})[0] == 200
+                    assert ffmpeg.call_args.args[0][:1] == ["ffmpeg"] and str(SAMPLE_RATE) in ffmpeg.call_args.args[0]
+                    leveled, _ = read_wav(next((cache / "rook/custom-voices").glob("radio-host.*.wav")))
+                    assert abs(loudness(leveled, SAMPLE_RATE) - CUSTOM_LUFS) < 0.3
+                    assert synthesis.call_args.kwargs["ref_text"] == "Shared words."
+                    assert request("POST", "/tts", {"voice": "desk-lamp", "text": "Lamp."})[0] == 200
+                    assert synthesis.call_args.kwargs["ref_text"] == "Shared words."
+                    (own / "default.txt").unlink()
                     assert request("POST", "/tts", {"voice": "desk-lamp", "text": "Lamp."})[0] == 200
                     assert len(list(engine.refs)) == 3 and "desk-lamp" in list(engine.refs)[-1]  # One custom at a time.
                 if mac:
