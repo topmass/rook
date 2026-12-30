@@ -679,6 +679,80 @@ class TurnDecision:
     reason: str = ""
 
 
+class HeadsetVad:
+    """Follow speech in AirType's append-only, mono 16 kHz recording."""
+
+    def __init__(self, min_speech_s: float):
+        import onnxruntime as ort
+
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = options.inter_op_num_threads = 1
+        # The 16 kHz model from silero-vad 6.2.3 runs locally, including on the first click.
+        model = _HERE.parent / "assets/silero-vad/silero_vad_16k_op15.onnx"
+        self.session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
+        self.state = np.zeros((2, 1, 128), dtype=np.float32)
+        self.buffer = np.zeros(64, dtype=np.float32)
+        self.cursor = self.samples = self.run = 0
+        self.min_samples = round(min_speech_s * SAMPLE_RATE)
+        self.first_speech: int | None = None
+        self.last_speech = 0
+
+    def update(self, capture):
+        with capture._audio_lock:
+            chunks = capture._audio_data[self.cursor:]
+            self.cursor += len(chunks)
+        if not chunks:
+            return
+        # Silero needs 64 samples of context before each 512 new samples. PipeWire sends 320 at a time.
+        audio = np.concatenate([self.buffer, *(chunk.reshape(-1) for chunk in chunks)])
+        pos = 0
+        while pos + 576 <= audio.size:
+            probability, self.state = self.session.run(None, {
+                "input": audio[None, pos:pos + 576], "state": self.state, "sr": np.array(SAMPLE_RATE, dtype=np.int64),
+            })
+            pos += 512
+            self.samples += 512
+            self.run = self.run + 512 if probability.item() >= 0.5 else 0
+            if self.run >= self.min_samples:
+                if self.first_speech is None:
+                    self.first_speech = self.samples - self.run
+                self.last_speech = self.samples
+        self.buffer = audio[pos:].copy()
+
+    @property
+    def quiet_s(self) -> float:
+        # A possible new word delays sending until classified. A brief spike never restarts the pause.
+        return (self.samples - self.last_speech) / SAMPLE_RATE if self.last_speech and not self.run else 0.0
+
+    def turn_audio(self, capture) -> np.ndarray:
+        # Keep Smart Turn's usual 200 ms tail after speech, even when the room stays loud.
+        end = self.last_speech + round(0.20 * SAMPLE_RATE)
+        with capture._audio_lock:
+            chunks = capture._audio_data[:self.cursor]
+        return np.concatenate(chunks).reshape(-1)[max(0, end - WINDOW_SAMPLES):end]
+
+    def check(self, capture, decider: TurnDecider | None, now: float, max_speech_s: float) -> TurnDecision | None:
+        last = self.last_speech
+        self.update(capture)
+        if decider is None or self.first_speech is None:
+            return None
+        if self.last_speech != last:
+            decider.reset()
+        speech_s = (self.last_speech - self.first_speech) / SAMPLE_RATE
+        if not self.quiet_s or speech_s >= max_speech_s:
+            return None
+        decision = decider.step(self.quiet_s, speech_s, now, lambda: self.turn_audio(capture))
+        if decision.action != "complete":
+            return None
+        # Speech can resume during Smart Turn or the trailing-clause transcript.
+        last = self.last_speech
+        self.update(capture)
+        if self.last_speech != last or self.run:
+            decider.reset()
+            return None
+        return decision
+
+
 class TurnDecider:
     """Pause decision controller sitting behind the VAD gate in listen_after().
 
@@ -973,6 +1047,43 @@ def run_check() -> None:
                 return TurnResult(complete=False, probability=0.0, elapsed_ms=1.0, error=item)
             prob = float(item)
             return TurnResult(complete=prob >= threshold, probability=prob, elapsed_ms=12.0, error=None)
+
+    # A loud hiss and repeated metallic taps must not start speech or extend a headset pause.
+    voice = _linear_resample(*_read_wav_float32(_HERE.parent / "assets/voices/medium/caramel.wav"))[:2 * SAMPLE_RATE]
+    noise = np.random.default_rng(7).normal(0, 0.03, SAMPLE_RATE).astype(np.float32)
+    noise += 0.5 * np.sin(2 * np.pi * 2300 * t1) * np.exp(-30 * (t1 % 0.4))
+    capture = FakeCapture([])
+    vad = HeadsetVad(0.12)
+    detector = FakeDetector([0.1, 0.98])
+    decider = TurnDecider(detector, initial_pause_s=1.6, max_wait_s=6.0)
+
+    def feed(*parts):
+        pcm = np.concatenate(parts).reshape(-1, 320, 1)
+        capture._audio_data.extend(pcm)
+        return vad.check(capture, decider, time.monotonic(), 15)
+
+    assert feed(noise) is None and vad.first_speech is None
+    assert feed(voice, noise) is None and detector.calls == 0
+    assert feed(noise) is None and detector.calls == 1
+    assert feed(noise) is None and detector.calls == 1  # Keep waiting on an unfinished thought.
+    assert feed(voice) is None and vad.quiet_s < 0.5
+
+    clips = []
+
+    def resume_during_check(audio):
+        clips.append((audio, vad.last_speech))
+        capture._audio_data.extend(voice.reshape(-1, 320, 1))
+        return "Done."
+
+    decider.tail_text_fn = resume_during_check
+    assert feed(noise, noise) is None and detector.calls == 2 and vad.quiet_s < 0.5
+    clip, last = clips[0]
+    end = last + round(0.20 * SAMPLE_RATE)
+    assert np.array_equal(clip, np.concatenate(capture._audio_data).ravel()[end - WINDOW_SAMPLES:end])
+    decider.tail_text_fn = None
+    assert feed(noise, noise).action == "complete" and detector.calls == 3
+    decider = None
+    assert feed(voice, np.tile(noise, 7)) is None and vad.quiet_s >= 6.0
 
     audio_calls = [0]
 

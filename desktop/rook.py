@@ -15333,84 +15333,30 @@ class Companion:
                     )
                     decider.tail_text_fn = self.listen_tail_text
 
-                heard_at = first_speech_since = quiet_since = None
-                loud_since = speech_since = None
-                noise_samples = []
-                noise_floor = 0.0
                 started_wait = time.monotonic()
+                vad = await asyncio.to_thread(turn_end.HeadsetVad, LISTEN_AFTER_RUN_SECONDS)
                 last_call_poll = started_wait
                 while not released.is_set():
-                    now, level = time.monotonic(), self.level
-                    # Calibrate ambient HFP mic noise floor from the quietest frames during the first 0.5 s.
-                    if heard_at is None and now - started_wait < 0.50 and level > 0.0:
-                        noise_samples.append(level)
-                        noise_floor = min(noise_samples)
-                    speech_thresh = max(LISTEN_AFTER_LEVEL, noise_floor * 2.5)
-                    quiet_thresh = max(LISTEN_AFTER_QUIET, noise_floor * 1.6)
-                    loud_since = (loud_since or now) if level >= quiet_thresh else None
-                    speech_since = (speech_since or now) if level >= speech_thresh else None
-                    loud = loud_since is not None and now - loud_since >= LISTEN_AFTER_RUN_SECONDS
-                    speech = speech_since is not None and now - speech_since >= LISTEN_AFTER_RUN_SECONDS
-                    if heard_at is None:
-                        if speech:
-                            first_speech_since = speech_since
-                            heard_at = now
-                    elif speech:
-                        heard_at, quiet_since = now, None
-                        if decider is not None:
-                            decider.reset()
-                    elif loud:
-                        quiet_since = None
-                        if decider is not None:
-                            decider.reset()
-                    elif quiet_since is None:
-                        quiet_since = now
-
+                    now = time.monotonic()
                     if now - started_wait >= limit_seconds:
                         released.set()
                         break
-                    if heard_at is None and now - started_wait >= headset.NO_SPEECH_CANCEL_SECONDS:
+                    decision = await asyncio.to_thread(vad.check, capture, decider, now, SMART_TURN_SPEECH_SECONDS)
+                    if released.is_set():
+                        break
+                    if vad.first_speech is None and now - started_wait >= headset.NO_SPEECH_CANCEL_SECONDS:
                         released.cancelled = True
                         released.set()
                         self.log("headset_silence", reason="no_speech_timeout", seconds=round(now - started_wait, 1))
                         break
-                    if (quiet_since is not None and decider is not None
-                            and first_speech_since is not None and loud_since is None
-                            and heard_at - first_speech_since < SMART_TURN_SPEECH_SECONDS):
-                        quiet_s = now - quiet_since
-                        speech_seconds = heard_at - first_speech_since
-                        if decider.due(quiet_s, speech_seconds, now) is None:
-                            infer_began = time.monotonic()
-                            capture_ref = capture
-                            audio_fn = lambda: turn_end.trim_trailing_silence(
-                                turn_end.snapshot_capture_audio(
-                                    capture_ref, max_seconds=turn_end.WINDOW_SECONDS + quiet_s
-                                ),
-                                max_tail_s=0.20,
-                                rms_threshold=quiet_thresh,
-                            )
-                            decision = await asyncio.to_thread(decider.check, now, audio_fn)
-                            if decision.action == "complete":
-                                infer_elapsed = time.monotonic() - infer_began
-                                still_quiet = (
-                                    not released.is_set()
-                                    and self.level < quiet_thresh
-                                    and turn_end.tail_is_quiet(
-                                        capture_ref,
-                                        infer_elapsed + 0.05,
-                                        rms_threshold=quiet_thresh,
-                                    )
-                                )
-                                if still_quiet:
-                                    released.set()
-                                    self.log("headset_silence", reason="turn_complete",
-                                             seconds=round(quiet_s, 2),
-                                             smart_turn_p=round(decision.probability, 4) if decision.probability is not None else None)
-                                    break
-                                decider.reset()
-                    if quiet_since is not None and now - quiet_since >= headset.POST_SPEECH_SILENCE_SECONDS:
+                    if decision is not None:
                         released.set()
-                        self.log("headset_silence", reason="post_speech_pause", seconds=round(now - quiet_since, 1))
+                        self.log("headset_silence", reason="turn_complete", seconds=round(vad.quiet_s, 2),
+                                 smart_turn_p=round(decision.probability, 4) if decision.probability is not None else None)
+                        break
+                    if vad.quiet_s >= headset.POST_SPEECH_SILENCE_SECONDS:
+                        released.set()
+                        self.log("headset_silence", reason="post_speech_pause", seconds=round(vad.quiet_s, 1))
                         break
                     if now - last_call_poll >= headset.CALL_HOLD_POLL_INTERVAL:
                         last_call_poll = now
