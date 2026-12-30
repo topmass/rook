@@ -178,7 +178,10 @@ Rook's light mode is disabled across all platforms. Rook always runs in dark mod
 
 - "Use your medium voice" means `relay.py set voice_engine medium`.
 - "Use Pocket Watch" or "switch to Copper Kettle" means `relay.py set voice_medium "<name>"`, then `relay.py set voice_engine medium`. Confirm once, as in "Changing the voice".
-- To add their own medium voice, the person puts a WAV clip of one speaker in the folder `relay.py voices` names, by default `~/.config/rook/voices/` on the medium voice's computer. The clip `my-voice.wav` is the voice `my-voice`. An MP3 clip works too. A `my-voice.txt` beside it, with the clip's exact words, gives a closer likeness. Without one, Rook uses the words in `default.txt` in that folder. Remind them to use only a voice they have the right to copy.
+- To add their own medium voice, the person puts a WAV or MP3 clip of one speaker in the folder `relay.py voices` names, by default `~/.config/rook/voices/` on the medium voice's computer. The clip `my-voice.wav` or `my-voice.mp3` is the voice `my-voice`.
+- Recommend a text file with the same name beside the clip, such as `my-voice.txt`, that holds the exact words the clip speaks. It is optional, but the voice sounds far better and closer to the speaker when the words match the clip. Without it, Rook clones from the sound of the voice alone.
+- A power user may add their own `default.txt` to that folder. Its words then serve every clip that has no text file of its own, so it suits only clips that all speak the same words. Rook ships none, so never assume one exists.
+- Remind them to use only a voice they have the right to copy.
 - "Go back to your small voice" means `relay.py set voice_engine small`. It frees the medium voice server's graphics card.
 - When the medium voice server is down or slow, a sentence uses the small voice. `relay.py get voice_engine` counts those sentences. Tell ⟦owner⟧ when it shows any.
 - Speed, volume, and expressiveness change both voices. Each 10 speed points is about 4% on the medium voice.

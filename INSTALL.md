@@ -193,4 +193,8 @@ The NVIDIA Open Model License is not an open-source licence. Read it before you 
 
 The repo holds twelve medium voice reference clips in `assets/voices/medium/`, each with its reference line in a `.txt` file when it differs from the default. They were made with Qwen3-TTS VoiceDesign ([model card](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign), Apache-2.0).
 
-To add your own medium voice, put a WAV clip of one person speaking in `~/.config/rook/voices/` on the computer that runs the medium voice. Name the clip for the voice, such as `my-voice.wav`. An MP3 clip works too. A `my-voice.txt` beside it, with the clip's exact words, gives a closer likeness. Without one, Rook uses the words in `default.txt` in that folder. Rook finds a new clip with no restart. `relay.py voices` lists your voices and the folder. Use only a voice you have the right to copy.
+To add your own medium voice, put a WAV or MP3 clip of one person speaking in `~/.config/rook/voices/` on the computer that runs the medium voice. Name the clip for the voice, such as `my-voice.wav` or `my-voice.mp3`.
+
+We recommend a text file with the same name beside the clip, such as `my-voice.txt`, with the exact words the clip speaks. It is optional, but the voice sounds far better and closer to the speaker when the words match. Without it, Rook clones from the sound of the voice alone. If all your clips speak the same words, you can put those words once in a `default.txt` in the same folder. Clips without their own text file then use it.
+
+Rook finds a new clip with no restart. `relay.py voices` lists your voices and the folder. Use only a voice you have the right to copy.
