@@ -59,6 +59,35 @@ const RookStage = (() => {
     return near;
   }
 
+  // Each new grain lies between a grain and one of its near neighbours, so an edge stays an edge.
+  function pairs(x, y, z) {
+    const n = x.length, N = n * DENSE;
+    const near = neighbours(x, y, z), mate = new Uint16Array(N), at = new Float32Array(N);
+    for (let i = 0; i < N; i++) { mate[i] = near[(i % n) * 5 + Math.floor(rnd() * 5)]; at[i] = i < n ? 0 : rnd(); }
+    return { mate, at };
+  }
+
+  // Pick neighbours in the first live frame. Depth spans about 46 form units on either side of the centre.
+  function refineLive(rows) {
+    const n = rows.length / 4, N = n * DENSE;
+    const axis = (k, scale) => Float32Array.from({ length: n }, (_, i) => rows[4 * i + k] * scale);
+    const { mate, at } = pairs(axis(0, 1), axis(1, 1), axis(3, 46));
+    const stray = () => Float32Array.from({ length: N }, (_, i) => i < n ? 0 : gauss() * 0.22);
+    const dx = stray(), dy = stray();
+    return (frame, x, y, b, z) => {
+      for (let i = 0; i < N; i++) {
+        const g = (i % n) * 4, m = mate[i] * 4;
+        const vx = frame[m] - frame[g], vy = frame[m + 1] - frame[g + 1];
+        // When text wraps or a page turns, ease back to the grain instead of bridging the gap.
+        const u = at[i] * Math.min(1, 64 / (vx * vx + vy * vy));
+        x[i] = frame[g] + vx * u + dx[i];
+        y[i] = frame[g + 1] + vy * u + dy[i];
+        b[i] = frame[g + 2] + (frame[m + 2] - frame[g + 2]) * u;
+        z[i] = frame[g + 3] + (frame[m + 3] - frame[g + 3]) * u;
+      }
+    };
+  }
+
   // One of the desktop's forms, with ten grains for each of its own.
   function refineForm(f) {
     const n = (f.x ?? f.along ?? f.u).length, N = n * DENSE;
@@ -75,9 +104,7 @@ const RookStage = (() => {
                oz: fill((g, more) => f.oz[g] * 0.8 + (more ? gauss() * 0.8 : 0)) };
     }
     if (!f.x) return { ...f, ...Object.fromEntries(Object.entries(f).filter(([, v]) => v instanceof Float32Array).map(([k, v]) => [k, fill((g) => v[g])])) };
-    // Each new grain lies between a grain and one of its near neighbours, so an edge stays an edge.
-    const near = neighbours(f.x, f.y, f.z), mate = new Uint16Array(N), at = new Float32Array(N);
-    for (let i = 0; i < N; i++) { mate[i] = near[(i % n) * 5 + Math.floor(rnd() * 5)]; at[i] = i < n ? 0 : rnd(); }
+    const { mate, at } = pairs(f.x, f.y, f.z);
     const between = (v, stray) => { let i = -1; return fill((g, more) => { i++; return v[g] + (v[mate[i]] - v[g]) * at[i] + (more ? gauss() * stray : 0); }); };
     const out = { ...f, x: between(f.x, 0.22), y: between(f.y, 0.22) };
     if (f.z) out.z = between(f.z, 0.22);
@@ -707,7 +734,7 @@ void main() {
     };
   }
 
-  const engine = { DENSE, refineLook, refineGrains, refineForm, settle, aim, embers, passes, shedding: true };
+  const engine = { DENSE, refineLook, refineGrains, refineForm, refineLive, settle, aim, embers, passes, shedding: true };
   return { engine };
 })();
 window.RookStage = RookStage;

@@ -1,4 +1,4 @@
-// A thin wrapper over phone/dust-themes.wasm, the desktop's Koi Pond and Neo choreography (scripts/particles-web).
+// A thin wrapper over phone/dust-themes.wasm, the desktop's Devs, Koi Pond and Neo choreography (scripts/particles-web).
 // phone/dust-worker.js loads it with importScripts, and the Node checks require it. Every call re-reads the wasm memory,
 // because any call may grow it and detach the old views.
 "use strict";
@@ -80,7 +80,14 @@
       };
     }
 
-    return { abi, create, memory: () => x.memory.buffer.byteLength };
+    // The view is valid until the next call. Older cached modules lack the Devs export.
+    function devsTargets(name, now, age) {
+      if (!x.rook_devs_targets) return null;
+      const ptr = withText(name, (p, n) => x.rook_devs_targets(p, n, now, age));
+      return ptr ? new Float32Array(x.memory.buffer, ptr, 640 * 4) : null;
+    }
+
+    return { abi, create, devsTargets, memory: () => x.memory.buffer.byteLength };
   }
 
   const api = { ABI, HERO, STRIDE, INPUTS, LOOK_ROWS, instantiate };

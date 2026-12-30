@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build Koi Pond and Neo for the phone: phone/dust-themes.wasm and phone/dust-themes.json.
+"""Build Devs, Koi Pond and Neo for the phone: phone/dust-themes.wasm and phone/dust-themes.json.
 
   python3 scripts/particles-web/build.py            build the wasm and write its manifest
   python3 scripts/particles-web/build.py --check    fail when the wasm or its manifest is stale (fast, no Cargo)
@@ -32,7 +32,7 @@ JSON_OUT = ROOT / "phone" / "dust-themes.json"
 ABI = 1
 EXPORTS = ["rook_abi_version", "rook_alloc", "rook_free", "rook_theme_new", "rook_theme_config", "rook_theme_warm",
            "rook_theme_form", "rook_theme_roster", "rook_theme_effect", "rook_theme_step", "rook_theme_rows",
-           "rook_theme_layout"]
+           "rook_theme_layout", "rook_devs_targets"]
 
 
 def manifests():
@@ -43,11 +43,11 @@ def sources():
     """Every file the wasm is built from, then the desktop files whose glue lib.rs ports."""
     built = [HERE / "Cargo.toml", HERE / "Cargo.lock", HERE / "src" / "lib.rs"]
     src = PARTICLES / "src"
-    built += [src / n for n in ("json.rs", "pack.rs", "thinking.rs", "voice.rs")]
+    built += [src / n for n in ("json.rs", "pack.rs", "sketch.rs", "thinking.rs", "voice.rs")]
     modules = re.findall(r'particles/src/(\w+)/mod\.rs"', (HERE / "src/lib.rs").read_text())
     for module in sorted(modules):
         built += sorted((src / module).rglob("*.rs"))
-    built += [PARTICLES / "activities.txt", PARTICLES / "voice.z", PARTICLES / "thinking.z"]
+    built += [PARTICLES / "activities.txt", PARTICLES / "voice.z", PARTICLES / "thinking.z", PARTICLES / "sketch.z"]
     built += manifests()
     ported = [src / n for n in ("lib.rs", "presence.rs", "orbit.rs", "gpu.rs")]
     return built + ported

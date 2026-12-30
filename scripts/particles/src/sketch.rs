@@ -327,7 +327,8 @@ fn sketch(
     start: Option<&[Target]>,
     out: &mut [Target],
 ) {
-    let shift = seed.phase(now, t);
+    // The phone handles the flight from the loop and needs the same neighbours on every visit.
+    let shift = if cfg!(target_arch = "wasm32") { 0 } else { seed.phase(now, t) };
     let [fit, cx, cy] = seed.fit;
     let [shape_scale, dx, dy] = seed.form_fit;
     let light = unit([-0.42, -0.62, 0.66]);

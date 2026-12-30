@@ -5,9 +5,9 @@
   "inputs": 16,
   "look_rows": 51,
   "wasm": "dust-themes.wasm",
-  "wasm_bytes": 899866,
-  "wasm_sha256": "86a5b3d649f801b25d54f031e7d384e4afeb3945744aa36e893904406f4dcd00",
-  "source_hash": "5307f42de2c50cec05f71afef6b20e6a33858e586c8cb4d2e3a480e618933f32",
+  "wasm_bytes": 1492515,
+  "wasm_sha256": "05e2c2029bf7e6853946f6573b6250ca6f76882af796e0c306b5e347013ba852",
+  "source_hash": "6cca01e6122a31247ea2c4232f49b43ffb5af1cc638ba48dc3bcc37847fb535f",
   "imports": 0,
   "exports": [
     "rook_abi_version",
@@ -21,7 +21,8 @@
     "rook_theme_effect",
     "rook_theme_step",
     "rook_theme_rows",
-    "rook_theme_layout"
+    "rook_theme_layout",
+    "rook_devs_targets"
   ],
   "themes": {
     "koi-pond": "koi_pond",
@@ -33,6 +34,7 @@
     "scripts/particles-web/src/lib.rs",
     "scripts/particles/src/json.rs",
     "scripts/particles/src/pack.rs",
+    "scripts/particles/src/sketch.rs",
     "scripts/particles/src/thinking.rs",
     "scripts/particles/src/voice.rs",
     "scripts/particles/src/koi/agents.rs",
@@ -66,6 +68,7 @@
     "scripts/particles/activities.txt",
     "scripts/particles/voice.z",
     "scripts/particles/thinking.z",
+    "scripts/particles/sketch.z",
     "themes/devs/manifest.json",
     "themes/koi-pond/manifest.json",
     "themes/neo/manifest.json",

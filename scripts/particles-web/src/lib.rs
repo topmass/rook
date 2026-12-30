@@ -1,5 +1,5 @@
-//! Koi Pond and Neo choreography for the phone: the desktop engine's own theme code, compiled to WebAssembly with no
-//! imports and run in a Web Worker (phone/dust-worker.js). The theme modules below are the desktop sources, included
+//! The phone runs Devs targets on the page and Koi Pond and Neo in a Web Worker (phone/dust-worker.js).
+//! The wasm has no imports. The theme modules below are the desktop sources, included
 //! by path, so the desktop stays the single source of truth. Only the glue that the desktop keeps in files with GPU
 //! code (the voice levels of `Timeline` in lib.rs, the form choice of `Presence` in presence.rs, the pond bounds of
 //! `Orbit` in orbit.rs, and the calls of `gpu.rs`) is ported here, and build.py hashes those files too, so a change
@@ -17,6 +17,8 @@ mod koi;
 mod neo;
 #[path = "../../particles/src/pack.rs"]
 mod pack;
+#[path = "../../particles/src/sketch.rs"]
+mod sketch;
 #[path = "../../particles/src/thinking.rs"]
 mod thinking;
 #[path = "../../particles/src/voice.rs"]
@@ -514,6 +516,30 @@ pub extern "C" fn rook_free(ptr: *mut u8, len: usize) {
     if !ptr.is_null() {
         drop(unsafe { Vec::from_raw_parts(ptr, 0, len.max(1)) });
     }
+}
+
+/// The page reads these 640 [x, y, brightness, z] rows before the next call.
+#[unsafe(no_mangle)]
+pub extern "C" fn rook_devs_targets(ptr: *const u8, len: usize, now: f32, age: f32) -> *const f32 {
+    static PACK: std::sync::OnceLock<pack::Pack> = std::sync::OnceLock::new();
+    thread_local! {
+        static ROWS: std::cell::RefCell<[[f32; 4]; 640]> = const { std::cell::RefCell::new([[0.; 4]; 640]) };
+    }
+    let pack = PACK.get_or_init(|| {
+        let manifest = include_str!("../../../themes/devs/manifest.json");
+        pack::Pack::new(Json::parse(manifest.as_bytes()).unwrap()).unwrap()
+    });
+    let name = text(ptr, len);
+    let form = pack.form(name);
+    ROWS.with_borrow_mut(|out| {
+        if thinking::targets(form, name, now, age, out)
+            || sketch::targets(form.persp, name, now, age, None, &mut [0.; 640], out)
+        {
+            out.as_ptr().cast()
+        } else {
+            std::ptr::null()
+        }
+    })
 }
 
 /// A new theme with no manifest yet. Free it with `rook_free(handle, 0)` never: themes live for the worker's life.

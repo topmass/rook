@@ -31,6 +31,9 @@ const RookPresence = (() => {
   const turns = {};  // Each rotation's appearances, as the desktop's FORM_ROTATIONS counts them.
 
   let data = null;
+  let devs = null;
+  // The phone flies the grains itself. Desktop sketches land by 2 s and the four rows finish at 2.6 s.
+  const SETTLED_AGE = 3;
   let thinking = [];
   let N = 0;
   let canvas = null;
@@ -62,7 +65,7 @@ const RookPresence = (() => {
   let allIdx = [];
 
   const view = {
-    form: "loop", prev: "loop", formAt: -Infinity, mood: "resting", kind: null, thinkingSince: null, preview: false,
+    form: "loop", prev: "loop", formAt: -Infinity, prevAt: -Infinity, mood: "resting", kind: null, thinkingSince: null, preview: false,
     loosen: 0, pace: 1, intensity: 0.85, share: 0.035, extra: 0, level: 0, heard: new Array(32).fill(0),
     voice: 0, dim: 0, err: 0, changedAt: 0, clock: 0, last: null, timer: null, frame: null, reduce: false,
     // Rook's voice while it speaks: the newest level and when it came, the envelope, and a wave for each syllable.
@@ -130,6 +133,17 @@ const RookPresence = (() => {
     sendState();
   }
 
+  async function loadDevs() {
+    try {
+      if (!window.RookDustThemes) return;
+      const load = window.RookNative?.fetch ?? fetch;
+      const res = await load("/dust-themes.wasm", { cache: "force-cache" });
+      if (res.ok) devs = (await RookDustThemes.instantiate(res)).devsTargets;
+    } catch {
+      // The baked forms still work without WebAssembly.
+    }
+  }
+
   function startCanvas() {
     useCanvas();
     N = data.grains;
@@ -151,8 +165,8 @@ const RookPresence = (() => {
     if (stage) {
       g = stage.refineGrains(g, N);
       N *= stage.DENSE;
-      warmForms();
     }
+    loadDevs().then(warmForms);
     [x, y, vx, vy, depth, loose, tx, ty, tb, ox, oy, ob, zn, tz, oz] = Array.from({ length: 15 }, () => new Float32Array(N));
     allIdx = Array.from({ length: N }, (_, i) => i);
     restIdx = allIdx.filter((i) => i % data.restEvery === 0);
@@ -174,9 +188,16 @@ const RookPresence = (() => {
 
   // The other forms are refined while nothing else happens, one at a time.
   function warmForms() {
+    if (!stage) return;
     const later = window.requestIdleCallback ?? ((fn) => setTimeout(fn, 60));
-    const next = Object.keys(forms).find((name) => !fine[name]);
-    if (next) later(() => { if (stage) { formOf(next); warmForms(); } }, { timeout: 4000 });
+    const next = Object.keys(forms).find((name) => !fine[name] && !forms[name].refine);
+    if (next) later(() => {
+      if (!stage) return;
+      const rows = devs?.(next, 0, SETTLED_AGE);
+      if (rows) forms[next].refine ??= stage.refineLive(rows);
+      else formOf(next);
+      warmForms();
+    }, { timeout: 4000 });
   }
 
   function fit() {
@@ -212,7 +233,22 @@ const RookPresence = (() => {
   }
 
   // Where each grain belongs in a form at time t, as the overlay's _form_targets has it.
-  function targets(name, t, ox_, oy_, ob_, oz_) {
+  function targets(name, t, ox_, oy_, ob_, oz_, since = view.formAt) {
+    const rows = devs?.(name, view.reduce ? 0 : t, SETTLED_AGE + (view.reduce ? 0 : t - since));
+    if (rows) {
+      if (stage) {
+        const refine = forms[name].refine ??= stage.refineLive(rows);
+        refine(rows, ox_, oy_, ob_, oz_);
+      } else {
+        for (let i = 0, j = 0; i < N; i++, j += 4) {
+          ox_[i] = rows[j];
+          oy_[i] = rows[j + 1];
+          ob_[i] = rows[j + 2];
+          oz_[i] = rows[j + 3];
+        }
+      }
+      return;
+    }
     // The WebGL flight layer draws the launch wave. Both sends gather into the same rotating ball.
     const sending = name === "breath" || name === "send_genesis";
     const f = formOf(sending ? "sphere" : name);
@@ -539,7 +575,7 @@ const RookPresence = (() => {
 
     targets(view.form, t, tx, ty, tb, tz);
     const moving = t - view.formAt < 0.3 + Math.max(fly, 0.3);
-    if (moving) targets(view.prev, t, ox, oy, ob, oz);
+    if (moving) targets(view.prev, t, ox, oy, ob, oz, view.prevAt);
     const pace = view.pace;
     // A long step splits into steps of at most 0.034 s, shorter for stiffer springs, so the springs stay stable.
     const limit = Math.min(0.034, 0.075 / (pace * STIFF));
@@ -1124,6 +1160,7 @@ const RookPresence = (() => {
       turns[key] = (turns[key] ?? -1) + 1;
     }
     view.prev = view.form;
+    view.prevAt = view.formAt;
     view.form = form;
   }
 
