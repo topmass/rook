@@ -6,15 +6,15 @@
 
 const RookStage = (() => {
   const DENSE = 10;  // Each desktop grain becomes ten fine ones on the phone.
-  // Finer and crisper grains, in true gold to champagne (linear light), with less glow.
+  // Finer grains than the desktop's, with its soft falloff, sparkles, glow and gold (themes/devs/manifest.json).
   const LOOK = {
-    sprite_base_px: 0.40, sprite_span_px: 0.74, sprite_floor_px: 0.46, sprite_far_floor_px: 0.36, depth_size_gain: 0.42,
-    gaussian_k: 0.25, spark_radius_px: 0.8, spark_k: 2.2, sparkle_fraction: 0.035, sparkle_boost: 1.9, energy_gain: 1.2,
-    bloom_strength: 0.24, bloom_threshold: 0.62, bloom_knee: 0.3, bloom_tint: [1, 0.80, 0.42],
-    tonemap_exposure: 1.35, highlight_target: [1, 0.91, 0.64], highlight_knee: 1.3, highlight_cap: 0.62,
+    sprite_base_px: 0.8, sprite_span_px: 1.1, sprite_floor_px: 0.7, sprite_far_floor_px: 0.55, depth_size_gain: 0.42,
+    gaussian_k: 2.6, spark_radius_px: 1.8, spark_k: 3.0, sparkle_fraction: 0.1, sparkle_boost: 2.25, energy_gain: 1.2,
+    bloom_strength: 0.42, bloom_threshold: 0.46, bloom_knee: 0.34, bloom_tint: [1, 0.78, 0.3],
+    tonemap_exposure: 1.52, highlight_target: [1, 0.89, 0.54], highlight_knee: 1.3, highlight_cap: 0.48,
   };
-  const GOLD = [[1, 0.55, 0.10], [1, 0.69, 0.22], [1, 0.83, 0.42]];
-  const GOLD_SPARK = [1, 0.93, 0.70];
+  const GOLD = [[1, 0.5, 0.05], [1, 0.66, 0.13], [1, 0.8, 0.28]];
+  const GOLD_SPARK = [1, 0.92, 0.62];
   // The glow and tone of the two other materials. Koi's beads carry their own colours, so its curve is a straight line.
   const TONES = {
     "koi-pond": { knee: [0.9, 0.3], bloom: [0, 1.35], hot: [1.3, 0, 1], tint: [1, 1, 1], target: [1, 1, 1] },
@@ -115,8 +115,8 @@ const RookStage = (() => {
   // How large each shape stands, and what puts its middle on the stage's middle (form units), so no change of shape
   // looks like a move. Shapes without a line here are measured.
   const TRIM = {
-    devs: { loop: [1, 0.2, 6.7], helix: [0.89, 0.2, 0.25], rook: [0.72, 0.2, 0.4], lattice: [0.92, 0, -7.2],
-            sphere: [0.82, -0.3, 0.85], breath: [0.82, -0.3, 0.85], send_genesis: [0.82, -0.3, 0.85] },
+    devs: { loop: [1, 0.2, 6.7], helix: [0.89, 0.2, 0.25], rook: [0.63, 0.2, 0.4], lattice: [0.8, 0, -7.2],
+            sphere: [0.71, -0.3, 0.85], breath: [0.71, -0.3, 0.85], send_genesis: [0.71, -0.3, 0.85] },
     "koi-pond": { resting: [0.96, 0, 9], listening: [1.25, 0, -6], other: [0.98, 0, 0] },
     neo: { resting: [1.3, 0, 8], listening: [1.15, 0, -5], speaking: [1.1, 0, 0], other: [1.05, 0, 0] },
   };
@@ -125,7 +125,7 @@ const RookStage = (() => {
     if (!shape?.x) return TRIM.devs.sphere;
     const span = (list) => { const s = Float32Array.from(list).sort(); return [s[Math.floor(s.length * 0.02)], s[Math.floor(s.length * 0.98)]]; };
     const [l, r] = span(shape.x), [t, b] = span(shape.y);
-    return TRIM.devs[form] = [Math.min(1, 78 / (b - t), 108 / (r - l)), -(l + r) / 2, -(t + b) / 2];
+    return TRIM.devs[form] = [Math.min(1, 68 / (b - t), 94 / (r - l)), -(l + r) / 2, -(t + b) / 2];
   }
   const trims = { devs: [...TRIM.devs.loop], "koi-pond": [...TRIM["koi-pond"].resting], neo: [...TRIM.neo.resting] };
   let dive = 0.32;  // The koi rests nose up, tail down.

@@ -1925,8 +1925,9 @@ void main() { result = copy == 1 ? texelFetch(src_tex, ivec2(0), 0) : vec4(0.25,
     if (!W || !H || gl.isContextLost()) return;
     const drawDevs = s.drawDevs !== false;
     const heroSets = s.heroSets || [];
-    // Keep the phone's bloom pyramid fixed as the camera moves.
-    const levels = !s.cameraDpr && s.scale >= 3 ? 3 : 2;
+    // Keep the phone's bloom pyramid fixed as the camera moves. The phone draws Devs about seven device pixels to a form
+    // unit, so its glow goes two levels deeper to reach as far around a shape as the desktop's does.
+    const levels = s.cameraDpr && (s.stage?.mix.devs ?? 0) >= 0.5 ? 4 : !s.cameraDpr && s.scale >= 3 ? 3 : 2;
     const spread = s.cameraDpr ? Math.min(1, s.cameraDpr / 3) : 1;
     if (size[0] !== W || size[1] !== H || dims.length !== levels + 1) {
       for (const t of tex) gl.deleteTexture(t);
