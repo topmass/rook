@@ -12,6 +12,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { Console, Desk, Pairing, type Binding, type Live, type Mission, type OwnerEvent } from "./contract.ts";
 import { Markdown, webAddress, Written } from "./markdown.tsx";
 import { rook, RookApp } from "./plugin.ts";
+import { RookStage, type Theme } from "./stillwater.tsx";
 import styles from "./rook.module.css";
 
 const messages = rook.messages({ en: { title: "Rook" } });
@@ -39,10 +40,12 @@ function RookView(_props: AppProps) {
 	if (pairing.kind === "failed") return <ErrorLine text={pairing.error} />;
 	if (pairing.kind === "unavailable") return <NotAvailable />;
 	if (pairing.kind !== "ready") return null;
-	return <Pair held={pairing.held}>{(pair, settings) => {
+	const pack = console.kind === "ready" ? console.held.data.live.theme : undefined;
+	const theme = pack === "koi-pond" || pack === "neo" ? pack : "devs";
+	return <Pair held={pairing.held} theme={theme}>{(pair, settings) => {
 		if (console.kind === "failed") return <ErrorLine text={console.error} />;
 		if (console.kind !== "ready") return null;
-		return <DeskView key={pair.installation_id} pair={pair} held={console.held} settings={settings} />;
+		return <DeskView theme={theme} key={pair.installation_id} pair={pair} held={console.held} settings={settings} />;
 	}}</Pair>;
 }
 
@@ -99,7 +102,8 @@ function Moment({ at }: { at: number }) {
 	</time>;
 }
 
-function Pair({ held, children }: {
+function Pair({ held, theme, children }: {
+	theme: Theme;
 	held: Held<typeof Pairing, readonly ["status"]>;
 	children: (pair: Binding, settings: ReactNode) => ReactNode;
 }) {
@@ -124,7 +128,7 @@ function Pair({ held, children }: {
 		}}>{minted ? "Create a new code" : "Create pairing code"}</Button>
 		<ErrorLine text={action.error} />
 	</section>;
-	return children(pair, <PairingSettings pair={pair} action={action}
+	return children(pair, <PairingSettings theme={theme} pair={pair} action={action}
 		rotate={async () => {
 			const result = await action.run(ctx => held.plain.rotate({}, ctx));
 			if (result.kind === "done") setMinted(result.value);
@@ -132,7 +136,8 @@ function Pair({ held, children }: {
 		unpair={async () => { await action.run(ctx => held.plain.revoke(ctx)); }} />);
 }
 
-function PairingSettings({ pair, action, rotate, unpair }: {
+function PairingSettings({ pair, theme, action, rotate, unpair }: {
+	theme: Theme;
 	pair: Binding; action: Action; rotate: () => Promise<void>; unpair: () => Promise<void>;
 }) {
 	const popup = usePopup();
@@ -146,7 +151,7 @@ function PairingSettings({ pair, action, rotate, unpair }: {
 		</Popover.Trigger>
 		<Popover.Portal>
 			<Popover.Positioner align="end" sideOffset={6}>
-				<Popover.Popup className={`${styles.theme} ${styles.popover}`} data-pairing-settings="">
+				<Popover.Popup className={`${styles.theme} ${styles.popover}`} data-theme={theme} data-pairing-settings="">
 					<header>
 						<Popover.Title>Pairing</Popover.Title>
 						<Popover.Close render={<IconButton className={styles.gear} aria-label="Close pairing settings" />}>
@@ -286,7 +291,10 @@ function Flight({ row, nested, settled }: { row: Row; nested?: boolean; settled?
 		child !== null && typeof child === "object" && !Array.isArray(child)) : [];
 	const subCount = nested ? 0 : countSubagents(row);
 	return <article className={nested ? styles.flight : `${styles.panel} ${styles.flight}`}
-		data-flight-card="" data-settled={settled ? "" : undefined}>
+		data-flight-card="" data-settled={settled ? "" : undefined} data-tone={tone(status)}>
+		{!nested && <span className={styles.lanes} data-agent={word(row.agent).toLowerCase()} aria-hidden="true">
+			{[row, ...subagents].map((_, i) => <i key={i} />)}
+		</span>}
 		<div className={styles.titleRow}>
 			<strong>{title}</strong>
 			{subCount > 0 && <span className={styles.badge} data-subagent-count="">
@@ -487,6 +495,7 @@ function PullRequestRow({ row, archived, exiting, onArchive, onUnarchive }: {
 		<div className={styles.feedClip}>
 			<article className={`${styles.panel} ${styles.prRow}`} data-pull-request="" data-priority={tier}
 				data-archived={archived ? "" : undefined} data-tone={prAccentTone(row, archived)}>
+				<Glyph name="prs" />
 				<div className={styles.prMain}>
 					<div className={styles.titleRow}>
 						{number && <code className={styles.number}>#{number}</code>}
@@ -506,7 +515,12 @@ function PullRequestRow({ row, archived, exiting, onArchive, onUnarchive }: {
 					{archived ? <Button className={styles.button} hierarchy="tertiary" data-pr-unarchive=""
 						onClick={onUnarchive}>Unarchive</Button>
 						: <Button className={styles.button} hierarchy="tertiary" data-pr-archive="" disabled={exiting}
-							onClick={onArchive}>Archive</Button>}
+							onClick={onArchive} aria-label="Archive" title="Archive">
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+								<rect x="3.4" y="4.6" width="17.2" height="4.6" rx="1.6" />
+								<path d="M5 9.4v7.8a2.4 2.4 0 0 0 2.4 2.4h9.2a2.4 2.4 0 0 0 2.4-2.4V9.4M9.8 13h4.4" />
+							</svg>
+						</Button>}
 				</div>
 			</article>
 		</div>
@@ -667,7 +681,7 @@ function WorkLedger({ rows, snapshotAt, empty }: { rows: readonly Row[]; snapsho
 				<circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" />
 			</svg>
 			<input type="search" className={styles.searchInput} data-work-search="" aria-label="Search work"
-				placeholder="Search work by title, project, status, or summary..." value={query}
+				placeholder="Search work" value={query}
 				onChange={event => setQuery(event.currentTarget.value)} />
 			{needle && <span className={styles.searchCount}>{filtered.length} of {sorted.length}</span>}
 			{query && <button type="button" className={styles.searchClear} aria-label="Clear work search"
@@ -747,6 +761,13 @@ function mailTone(row: Row): Tone {
 	return "idle";
 }
 
+function mailAction(row: Row, action: "dismiss" | "snooze"): OwnerEvent {
+	return { kind: "mailbox_action", payload: {
+		item_id: row.item_id as string | number, revision: row.revision as string | number,
+		action, ...(action === "snooze" ? { until: Date.now() + 3600000 } : {}),
+	} };
+}
+
 function MailCard({ row, send, entering, exiting, onDismissStart, onDismissFail }: {
 	row: Row; send: Send; entering?: boolean; exiting?: boolean;
 	onDismissStart: () => void; onDismissFail: () => void;
@@ -775,12 +796,7 @@ function MailCard({ row, send, entering, exiting, onDismissStart, onDismissFail 
 		if (busy || exiting) return;
 		setBusy(true);
 		if (action === "dismiss") onDismissStart();
-		const result = await send({
-			kind: "mailbox_action", payload: {
-				item_id: row.item_id as string | number, revision: row.revision as string | number,
-				action, ...(action === "snooze" ? { until: Date.now() + 3600000 } : {}),
-			},
-		});
+		const result = await send(mailAction(row, action));
 		if (result.kind !== "done") {
 			setBusy(false);
 			if (action === "dismiss") onDismissFail();
@@ -920,7 +936,81 @@ const sections = [
 ] as const;
 type Source = (typeof sections)[number]["source"];
 
-function MissionControl({ live, snapshot, settings, showChat, send }: {
+function Glyph({ name }: { name: Source | "all" }) {
+	return <svg className={styles.glyph} data-glyph={name} viewBox="0 0 24 24" fill="none"
+		stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+		{name === "all" && <>
+			<rect x="3.4" y="3.4" width="7.2" height="9" rx="2.3" />
+			<rect x="13.4" y="3.4" width="7.2" height="5.6" rx="2.3" />
+			<rect x="13.4" y="11.6" width="7.2" height="9" rx="2.3" />
+			<rect x="3.4" y="15" width="7.2" height="5.6" rx="2.3" />
+		</>}
+		{name === "flights" && <>
+			<path d="M20.7 3.3 3.9 9.2a.75.75 0 0 0-.07 1.38l6.55 3.04 3.04 6.55a.75.75 0 0 0 1.38-.07Z" />
+			<path d="M20.7 3.3 10.4 13.6" />
+		</>}
+		{name === "prs" && <>
+			<path d="M6.3 8.4v7.2m11.4 0V9.9a4 4 0 0 0-4-4h-2m2-2.8-2.8 2.8 2.8 2.8" />
+			<circle cx="6.3" cy="5.9" r="2.5" /><circle cx="6.3" cy="18.1" r="2.5" /><circle cx="17.7" cy="18.1" r="2.5" />
+		</>}
+		{name === "mailbox" && <>
+			<rect x="2.9" y="5.4" width="18.2" height="13.4" rx="3.1" />
+			<path d="m4.1 7.4 6.2 5.1a2.7 2.7 0 0 0 3.4 0l6.2-5.1" />
+		</>}
+		{name === "work" && <>
+			<path d="M8.5 7.3V6.1a2.3 2.3 0 0 1 2.3-2.3h2.4a2.3 2.3 0 0 1 2.3 2.3v1.2" />
+			<rect x="2.9" y="7.3" width="18.2" height="12.4" rx="3.1" />
+			<path d="M3 12.2a21 21 0 0 0 18 0M12 13v2.5" />
+		</>}
+	</svg>;
+}
+
+function Surface({ theme }: { theme: Theme }) {
+	const id = useId();
+	const gold = theme === "devs";
+	const curve = gold ? "M0 35Q700 -21 1000 10" : "M-2000 21H-90C-45 21 -51 5 0 5S45 21 90 21H2000";
+	return <svg className={styles.edge} viewBox={gold ? "0 0 1000 36" : "-100 0 200 22"}
+		aria-hidden="true" preserveAspectRatio="none">
+		<defs>
+			<linearGradient id={id} gradientUnits="userSpaceOnUse" x1={gold ? 0 : -1000} x2={1000}>
+				<stop stopColor="currentColor" stopOpacity=".12" />
+				<stop offset={gold ? ".7" : ".5"} stopColor="currentColor" />
+				<stop offset="1" stopColor="currentColor" stopOpacity={gold ? ".3" : ".12"} />
+			</linearGradient>
+		</defs>
+		<path d={curve + (gold ? "V37H0Z" : "V23H-2000Z")} />
+		<path d={curve} fill="none" stroke={`url(#${id})`} strokeWidth="1.1" />
+	</svg>;
+}
+
+function Headline({ card, letter, flights, send, reply }: {
+	card: Row | null; letter?: Row; flights: number; send: Send; reply: (headline: string) => void;
+}) {
+	const id = card?.card_id ?? card?.id;
+	const title = card ? describe(card) || prose(card.tool) : letter ? mailHeadline(describe(letter)) : "";
+	const detail = card ? card.desk ? "Answer this question at your desk." : "Waiting for your permission."
+		: letter ? mailHeadline(prose(letter.detail)) || "Waiting for your answer." : "";
+	return <div className={styles.hero}>
+		<h1>{title || (card || letter ? "Rook needs an answer" : flights ? `${flights} in flight` : "All clear")}</h1>
+		{detail && <p>{detail}</p>}
+		{card ? !card.desk && (typeof id === "string" || typeof id === "number") && <div className={styles.keys}>
+			{[true, false].map(answer => <Button key={String(answer)} className={styles.button}
+				hierarchy={answer ? "primary" : "secondary"}
+				onClick={() => send({ kind: "card_answer", payload: { card_id: id, answer } })}>
+				{answer ? "Answer yes" : "No"}
+			</Button>)}
+		</div> : letter && <div className={styles.keys}>
+			<Button className={styles.button} hierarchy="primary" onClick={() => reply(title)}>Answer</Button>
+			<Button className={styles.button} hierarchy="secondary"
+				onClick={() => send(mailAction(letter, "snooze"))}>Snooze 1 hour</Button>
+			<Button className={styles.button} hierarchy="secondary"
+				onClick={() => send(mailAction(letter, "dismiss"))}>Dismiss</Button>
+		</div>}
+	</div>;
+}
+
+function MissionControl({ theme, reply, live, snapshot, settings, showChat, send }: {
+	theme: Theme; reply: (headline: string) => void;
 	live: Live; snapshot: Mission; settings: ReactNode; showChat: ReactNode; send: Send;
 }) {
 	const [shown, setShown] = useState<Source | "all">("all");
@@ -948,6 +1038,9 @@ function MissionControl({ live, snapshot, settings, showChat, send }: {
 	const activeFlights = flights.filter(isFlightActive);
 	const activeWork = work.filter(isWorkActive);
 	const openMailbox = mailbox.filter(row => row.state !== "snoozed");
+	const letter = openMailbox.filter(row => (!row.state || row.state === "open")
+		&& (row.permission || ["needs", "decision", "question"].includes(prose(row.kind))))
+		.sort((a, b) => mailTime(b) - mailTime(a))[0];
 	const allPrs = snapshot.prs ?? [];
 	const unarchivedPrs = allPrs.filter(row => !archivedKeys.has(prKey(row)));
 	const oldPrCount = unarchivedPrs.filter(row => isPrOlderThan30d(row, now)).length;
@@ -971,29 +1064,40 @@ function MissionControl({ live, snapshot, settings, showChat, send }: {
 		mailbox: openMailbox.length > 0 && "asking",
 		work: activeWorkTones.includes("asking") ? "asking" : activeWorkTones.includes("working") && "working",
 	};
-	return <section className={styles.column}>
-		<header className={styles.head}>
-			<InfinityMark />
-			<h2>Mission Control</h2>
-			{live.connected && <Status tone="good">Connected</Status>}
-			<small>{snapshot.snapshot_at ? <><span>Updated </span><Moment at={snapshot.snapshot_at} /></>
-				: "Waiting for an update"}</small>
-			{showChat}
-			{settings}
+	return <section className={`${styles.column} ${styles.mission}`}>
+		<header className={styles.sky}>
+			<RookStage theme={theme} flights={activeFlights.length} />
+			<div className={styles.head}>
+				<h2>Mission Control</h2>
+				{live.connected && <Status tone="good">Connected</Status>}
+				<small>{snapshot.snapshot_at ? <><span>Updated </span><Moment at={snapshot.snapshot_at} /></>
+					: "Waiting for an update"}</small>
+				{showChat}
+				{settings}
+			</div>
+			{!live.connected && <p className={styles.stale} role="status">
+				Rook disconnected. These details may be out of date.</p>}
+			<Headline card={live.card} letter={letter} flights={activeFlights.length} send={send} reply={reply} />
 		</header>
-		{!live.connected && <p className={styles.stale} role="status">
-			Rook disconnected. These details may be out of date.</p>}
-		<div className={styles.strip} role="group" aria-label="Show in Mission Control">
-			<button type="button" className={styles.all} aria-pressed={shown === "all"} onClick={() => setShown("all")}>All</button>
-			{sections.map(({ source, title }) => <button key={source} type="button" className={styles.metric}
-				aria-pressed={shown === source} onClick={() => setShown(shown === source ? "all" : source)}>
-				<b data-zero={counts[source] ? undefined : ""}>{counts[source]}</b>
-				{" "}<span className={styles.label}>{title}</span>
-				{stale(source) ? <i className={styles.dot} data-stale="" title="This source is out of date" />
-					: pulse[source] && <i className={styles.dot} data-tone={pulse[source]} />}
-			</button>)}
+		<div className={styles.shelf}>
+			{theme === "devs" && <Surface theme={theme} />}
+			<div className={styles.strip} role="group" aria-label="Show in Mission Control">
+				<button type="button" className={styles.all} aria-pressed={shown === "all"} onClick={() => setShown("all")}>
+					{theme !== "devs" && shown === "all" && <Surface theme={theme} />}
+					<Glyph key={String(shown === "all")} name="all" />All
+				</button>
+				{sections.map(({ source, title }) => <button key={source} type="button" className={styles.metric}
+					aria-pressed={shown === source} onClick={() => setShown(shown === source ? "all" : source)}>
+					{theme !== "devs" && shown === source && <Surface theme={theme} />}
+					<Glyph key={String(shown === source)} name={source} />
+					<b data-zero={counts[source] ? undefined : ""} data-mail={source === "mailbox" ? "" : undefined}>{counts[source]}</b>
+					{" "}<span className={styles.label}>{title}</span>
+					{stale(source) ? <i className={styles.dot} data-stale="" title="This source is out of date" />
+						: pulse[source] && <i className={styles.dot} data-tone={pulse[source]} />}
+				</button>)}
+			</div>
 		</div>
-		<div className={`${styles.scroll} ${styles.board}`}>
+		<div className={styles.board}>
 			{sections.filter(({ source }) => shown === "all" || shown === source).map(({ source, heading, empty }) =>
 				<section key={source} className={styles.section} data-section={source}
 					data-empty={rows[source].length ? undefined : ""}>
@@ -1148,7 +1252,7 @@ const onEnter = (submit: () => void) => (event: KeyboardEvent) => {
 
 const kinds = { board: "Board", widget: "Widget", doc: "Doc" } as const;
 
-function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof Console, typeof read>; settings: ReactNode }) {
+function DeskView({ pair, held, settings, theme }: { theme: Theme; pair: Binding; held: Held<typeof Console, typeof read>; settings: ReactNode }) {
 	const { live, mission: snapshot, turns } = held.data;
 	const target = snapshot.focused_target;
 	const narrow = useNarrowViewport();
@@ -1162,6 +1266,7 @@ function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof C
 	const arrangement: Arrangement = folded ? `collapsed-${stage}` : `${stage}-${side}`;
 	const [trees, setTrees] = useState(layouts);
 	const [active, setActive] = useState(chat);
+	const composer = useRef<HTMLTextAreaElement>(null);
 	const [draft, setDraft] = usePageSlot(Draft, pair.installation_id);
 	const [piece, setPiece] = useState<readonly string[]>([]);
 	const [note, setNote] = useState("");
@@ -1223,6 +1328,8 @@ function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof C
 		sync();
 		const observer = new ResizeObserver(sync);
 		observer.observe(el);
+		// The activity trail can still be expanding when the next reply starts.
+		if (el.firstElementChild) observer.observe(el.firstElementChild);
 		const onSettled = () => {
 			if (pinned.current) sync();
 		};
@@ -1305,7 +1412,13 @@ function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof C
 	}
 	panes.push({
 		pane: mission, title: "Mission Control", closable: false,
-		content: <MissionControl live={live} snapshot={snapshot} settings={settings} send={send} showChat={folded && <Button
+		content: <MissionControl theme={theme} reply={headline => {
+			setFold("open");
+			setActive(chat);
+			const lead = `About "${headline}": `;
+			setDraft(current => current.startsWith(lead) ? current : lead + current);
+			requestAnimationFrame(() => composer.current?.focus());
+		}} live={live} snapshot={snapshot} settings={settings} send={send} showChat={folded && <Button
 			className={`${styles.button} ${styles.showChat}`} hierarchy="secondary" aria-label="Show chat"
 			title={live.card ? "Rook needs an answer" : busy ? `Rook is ${live.state}` : undefined}
 			onClick={() => {
@@ -1379,9 +1492,10 @@ function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof C
 				</button>}
 			</div>
 			<div className={styles.dock}>
+				<Surface theme={theme} />
 				{live.card && <Card card={live.card} send={send} />}
 				<div className={styles.composer} data-busy={busy ? "" : undefined}>
-					<TextArea aria-label="Message Rook" placeholder="Message Rook" value={draft} onValueChange={setDraft}
+					<TextArea ref={composer} rows={1} aria-label="Message Rook" placeholder="Message Rook" value={draft} onValueChange={setDraft}
 						onKeyDown={onEnter(() => void sendDraft())} />
 					<div className={styles.actions}>
 						<small>{mode} when busy</small>
@@ -1396,7 +1510,7 @@ function DeskView({ pair, held, settings }: { pair: Binding; held: Held<typeof C
 		</section>,
 	});
 	const shown = panes.some(({ pane }) => pane === active) ? active : folded ? mission : chat;
-	return <div className={`${styles.theme} ${styles.app}`}>
+	return <div className={`${styles.theme} ${styles.app}`} data-theme={theme}>
 		<ErrorLine text={action.error} />
 		<PaneLayout panes={panes} tree={trees[arrangement]} focused={shown}
 			onFocus={setActive} onClose={() => {}}

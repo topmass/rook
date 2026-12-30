@@ -65,6 +65,7 @@ export const emptyMission: Mission = {
 };
 const offline: Live = {
 	draft: "", activity: [], state: "ready", card: null, connected: false, last_seen_at: 0, busy_mode: "steer",
+	theme: "devs",
 };
 
 async function workspaceFor(person: Binding["person"], ctx: Ctx<PiRoamPrincipal>) {

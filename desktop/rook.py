@@ -3642,6 +3642,7 @@ class Companion:
     flight_titles = "always"  # The flight_titles setting, from send_font: hover or always.
     _roam_bridge_last_seen = -math.inf
     roam_busy_mode = "steer"
+    roam_theme = "devs"
     roam_focused_target = None
     roam_front = None
     roam_cursor = 1
@@ -4025,6 +4026,7 @@ class Companion:
         # The main agent, chosen once per start by the agent settings. With none, it is Claude Code as always.
         saved_settings = relay.read_settings()[0]
         self.roam_busy_mode = roam_mode(saved_settings)
+        self.roam_theme = relay.theme_pack_in_force(saved_settings)[0]
         self.vision_sidecar = None
         self._rt_glance_task = None
         front = realtime_front.config_from_env_and_settings(args, saved_settings)
@@ -9477,6 +9479,9 @@ class Companion:
         font, dust = relay.font_in_force(saved)[0], relay.light_dust_in_force(saved)[0]
         presence = session.presence_settings(saved, settings.theme_packs())
         theme_pack = presence["theme"]
+        if theme_pack != self.roam_theme:
+            self.roam_theme = theme_pack
+            self.roam_changed()
         stage = relay.stage_in_force(saved)[0]
         was_pinned = getattr(self, "companion_screen_on", False)
         companion_screen = relay.companion_screen_in_force(saved)[0]
@@ -9926,6 +9931,7 @@ class Companion:
             if state in ("thinking", "speaking"):
                 live.update(state=state, activity=[activity] if activity else [], draft=draft)
         live["busy_mode"] = self.roam_busy_mode
+        live["theme"] = self.roam_theme
         result = {"ok": True, "cursor": self.roam_cursor, "turn_cursor": turns[-1]["seq"] if turns else high,
                   "live": live, "turns": turns, "snapshot": dict(data, snapshot_at=int(time.time() * 1000)),
                   "changed": {"live": cursor != self.roam_cursor, "turns": bool(turns),
