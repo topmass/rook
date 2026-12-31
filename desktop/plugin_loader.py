@@ -32,7 +32,6 @@ LABEL = re.compile(r"[a-z][a-z0-9_-]{0,39}\Z")  # An activity label, such as win
 MANIFEST_MAX = 64 * 1024
 SNAPSHOT_MAX = 1024 * 1024
 FRAGMENT_MAX = {"bundled": 4000, "user": 4000}  # Characters. Every fragment is paid on every turn by every agent.
-SLOT_MAX = 8000  # Characters of all fragments in one slot.
 ACTIVATIONS = ("always", "auto", "opt-in")
 FIELDS = {"name", "description", "version", "activation", "detect", "skills", "commands", "prompt_slots", "mcp",
           "hook_policy", "host_skills_allow", "hold_command", "event_command", "event_runs_in_dark", "front_tools"}
@@ -225,8 +224,9 @@ def _manifest(pid, folder, origin, notes):
             except (OSError, ValueError):  # UnicodeDecodeError is a ValueError.
                 raise ValueError(f"its prompt fragment {source!r} is not a readable UTF-8 text file") from None
         if len(text) > limit:
-            notes.append(f"The {pid} plugin's fragment for the {slot} slot is longer than {limit} characters. "
-                         "Rook leaves it out.")
+            note = f"The {pid} plugin's fragment for the {slot} slot is longer than {limit} characters. Rook leaves it out."
+            notes.append(note)
+            _log(f"WARNING: {note}")
             continue
         plugin["prompt_slots"][slot] = {"path": path, "text": text}
     servers = data.get("mcp", [])
@@ -414,7 +414,6 @@ def resolve(raw=None):
             claims[kind][name] = "a shared host skill's" if (kind, name) in hosted else f"the {plugin['id']} plugin's"
         plugins.append(plugin)
     choices = _choices(raw)
-    totals = {}
     for plugin in plugins:
         choice = choices.get(plugin["id"])
         if choice is False:
@@ -430,15 +429,6 @@ def resolve(raw=None):
         else:
             plugin["active"], plugin["reason"] = True, ("on by default" if plugin["activation"] == "always"
                                                         else "on, because it found its setup")
-        if not plugin["active"]:
-            continue
-        for slot, fragment in list(plugin["prompt_slots"].items()):
-            if totals.get(slot, 0) + len(fragment["text"]) > SLOT_MAX:
-                notes.append(f"The {plugin['id']} plugin's fragment for the {slot} slot would take that slot past "
-                             f"{SLOT_MAX} characters. Rook leaves it out.")
-                del plugin["prompt_slots"][slot]
-            else:
-                totals[slot] = totals.get(slot, 0) + len(fragment["text"])
     keep = ("id", "origin", "root", "skills", "prompt_slots", "mcp", "hook_policy", "host_skills_allow", "hold_command",
             "event_command", "event_runs_in_dark", "front_tools")
     return {
@@ -867,10 +857,13 @@ def check():
     def omarchy_line():
         return next(line for line in relay("plugin", "list")[1].splitlines() if line.startswith("omarchy: "))
 
-    def surface():  # Its stderr must hold the one line for the tool server whose program is missing.
+    def surface(warning=None):
         done = subprocess.run([sys.executable, "-c", PLUGIN_SURFACE, str(SCRIPT.parent)], **_desk().subprocess_kwargs(), env=env,
                               capture_output=True, text=True, timeout=120)
         assert done.returncode == 0 and "the gone tool server is left out" in done.stderr, done.stderr
+        if warning:
+            assert f"plugins: WARNING: {warning}" in done.stderr, done.stderr
+            assert warning in json.loads(snapshot.read_text())["diagnostics"]
         return json.loads(done.stdout)
 
     def guard(tool, args=None):
@@ -918,11 +911,24 @@ def check():
         assert on["fragment"] == FIXTURE_FILES["prompts/slot.md"] and on["entries"] == [["fixture", on["fragment"]]]
         assert on["dark"] == ["fixture-hello"] and bare["dark"] == []
         assert on["events"] == ["fixture-hello"] and bare["events"] == [], (on["events"], bare["events"])
-        # User plugin prompt fragments allow up to 4000 characters (matching bundled plugins).
-        ok_frag = "U" * 2500
+        # The limit applies to each fragment. Later plugins still contribute to the same slot.
+        ok_frag = "U" * 4000
         (users / "fixture/prompts/slot.md").write_text(ok_frag)
-        assert surface()["fragment"] == ok_frag
+        settings_path = base / "config/rook/settings.json"
+        original = settings_path.read_bytes()
+        extras = {"second": "S" * 4000, "third": "last"}
+        for pid, text in extras.items():
+            write(users / pid, {"plugin.json": json.dumps({
+                "name": pid, "description": "Another fragment.", "prompt_slots": {"fixture_slot": {"text": text}}})})
+        settings_path.write_text(json.dumps({"plugins": {"fixture": True, "second": True, "third": True}}))
+        assert surface()["fragment"] == ok_frag + "".join(extras.values())
         assert relay("plugin", "check")[0] == 0
+        settings_path.write_bytes(original)
+        for pid in extras:
+            shutil.rmtree(users / pid)
+        (users / "fixture/prompts/slot.md").write_text(ok_frag + "X")
+        warning = "The fixture plugin's fragment for the fixture_slot slot is longer than 4000 characters. Rook leaves it out."
+        assert surface(warning)["entries"] == []
         (users / "fixture/prompts/slot.md").write_text(FIXTURE_FILES["prompts/slot.md"])
         assert on["claude_denied"] == ["mcp__fixture__secret"] and on["codex_mcp"] == bare["codex_mcp"] + 1
         assert on["claude_fixture"] == ["mcp__fixture__secret"]  # Named once, as denied: no grant names a fixture tool.
@@ -1037,7 +1043,9 @@ def check():
                            ("baddark", "its event_runs_in_dark must be a boolean"),
                            ("badevents", "its event_command must name one of its own relay commands")):
             assert any(line.startswith(f"The {pid} ") and words in line for line in listing.splitlines()), (pid, listing)
-        assert relay("fixture-hello") == (0, "The fixture plugin says hello.\n")
+        assert relay("fixture-hello") == (0, "The fixture plugin says hello.\n"
+                                         "plugins: WARNING: The toolong plugin's fragment for the fixture_slot slot "
+                                         "is longer than 4000 characters. Rook leaves it out.\n")
         assert relay("get", "voice_engine")[0] == 0 and "is not a setting" not in relay("get", "plugins")[1]
         for pid in (*bad, "badjson", "huge", "hostskill", "fifo", "fifofrag", "toolong"):
             shutil.rmtree(users / pid)

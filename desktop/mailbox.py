@@ -38,7 +38,6 @@ OWNER_START = settings.OWNER_START_TOKEN  # The same, as the first word of a sen
 
 SCHEMA_VERSION = 2
 BUSY_TIMEOUT_MS = 5000
-ANSWER_LIMIT = 1000
 # Before 2026-12, the store cut an item's words at this length. Nothing cuts them now. The number names the old cut,
 # which the cut column marks on each row it shortened.
 SUMMARY_LIMIT = 300
@@ -263,11 +262,11 @@ def _merge_needs(existing, summary, detail, request_data, machine, thread):
     return summary, detail, request or None
 
 
-def _short_answer(text):
-    clean = " ".join(str(text or "").split())
+def _clean_answer(text):
+    clean = _one_line(text)
     if not clean:
         raise ValueError("Give an answer text.")
-    return clean if len(clean) <= ANSWER_LIMIT else clean[: ANSWER_LIMIT - 3] + "..."
+    return clean
 
 
 def _norm_hash(text):
@@ -1292,8 +1291,8 @@ def mark_asked(item_id, at=None, *, path=None):
 
 
 def answer(item_id, text, *, now=None, path=None):
-    """Record the owner's short answer and close the item. Refuse needs and permission entries."""
-    short = _short_answer(text)
+    """Record the owner's answer and close the item. Refuse needs and permission entries."""
+    clean = _clean_answer(text)
     ts = float(time.time() if now is None else now)
     target = _db_path(path)
     with _connect(target) as conn:
@@ -1311,7 +1310,7 @@ def answer(item_id, text, *, now=None, path=None):
             conn.execute(
                 "UPDATE items SET revision = revision + 1, state = 'answered', answer = ?, snoozed_until = NULL, "
                 "closed_at = ?, updated = ?, observed_at = ? WHERE id = ?",
-                (short, ts, ts, max(row["observed_at"], ts), row["id"]),
+                (clean, ts, ts, max(row["observed_at"], ts), row["id"]),
             )
             if row["work_id"]:
                 work.close_by_ids([row["work_id"]], conn=conn, path=target.with_name("work.json"), now=ts)
@@ -1434,7 +1433,7 @@ def strike(ids, machine, thread, text, *, now=None, path=None):
     unknown"; "another thread", which a grandchild's ask is too; "question" or "waits in T3", which T3 closes; or
     "pull request", which GitHub closes. A second call changes nothing."""
     ts = float(time.time() if now is None else now)
-    said = _short_answer(text) if text else None
+    said = _clean_answer(text) if text else None
     target = _db_path(path)
     found = {}
     with _connect(target) as conn:
@@ -2426,17 +2425,19 @@ def _run_check_body(root, now, relay_script):
         assert get(q1_id, path=db)["state"] == "answered" and get(q1_id, path=db)["answer"] == "Use 8080"
         assert get(q2["id"], path=db)["state"] == "open" and get(q2["id"], path=db)["answer"] is None
 
-        # 2b. Answer receipt preserves up to ANSWER_LIMIT (1000) chars and truncates longer answers cleanly.
-        assert ANSWER_LIMIT == 1000
+        # 2b. Direct answers and handoffs keep the owner's full words on one line.
         db_ans = root / "answer-limit/mailbox.db"
         q_ok = observe("decision", "Keep 500-char answer?", machine="oak", thread="t-ans", run="r-ok", observed_at=now, path=db_ans)
         ans_500 = "a" * 500
         answer(q_ok["id"], ans_500, now=now + 1, path=db_ans)
         assert get(q_ok["id"], path=db_ans)["answer"] == ans_500
-        q_long = observe("decision", "Cap 1200-char answer?", machine="oak", thread="t-ans", run="r-long", observed_at=now + 2, path=db_ans)
-        answer(q_long["id"], "b" * 1200, now=now + 3, path=db_ans)
-        got_long = get(q_long["id"], path=db_ans)["answer"]
-        assert len(got_long) == 1000 and got_long == ("b" * 997) + "...", (len(got_long), got_long[-10:])
+        q_long = observe("decision", "Keep the full answer?", machine="oak", thread="t-ans", run="r-long", observed_at=now + 2, path=db_ans)
+        long_answer = "b" * 1200 + " end"
+        answer(q_long["id"], long_answer, now=now + 3, path=db_ans)
+        assert get(q_long["id"], path=db_ans)["answer"] == long_answer
+        handoff = observe("decision", "Send it?", machine="oak", thread="t-ans", run="r-send", observed_at=now + 4, path=db_ans)
+        strike([handoff["id"]], "oak", "t-ans", "Yes.\n  " + long_answer, now=now + 5, path=db_ans)
+        assert get(handoff["id"], path=db_ans)["answer"] == "Yes. " + long_answer
 
         # 3. Deterministic ID collision extends hash length.
         coll_key = "reminder:2026-11-23:" + _norm_hash("collide test")

@@ -58,7 +58,7 @@ import panel_prs
 MAX_REQUEST_LINE = 1024
 MAX_HEADER_BYTES = 8192
 MAX_HEADER_COUNT = 32
-MAX_BODY_BYTES = 16384
+MAX_BODY_BYTES = 128 * 1024
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
 MAX_AUDIO_IN_FLIGHT = 2 * MAX_AUDIO_BYTES
 MAX_SPEECH_BYTES = 2 * 1024 * 1024
@@ -2821,14 +2821,18 @@ async def _run_check() -> str:
             assert status == 403, status
 
             # 6. Commands pass through with device id; stale card returns JSON; raising session gives 5xx without traceback.
-            status, _, body = await _raw_request(
-                port,
+            command_headers = (
                 f"POST /command HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nCookie: {COOKIE_NAME}={phone_token}\r\n"
-                f"Content-Type: application/json\r\nContent-Length: {len(cmd_body)}\r\n\r\n".encode()
-                + cmd_body,
+                "Content-Type: application/json\r\nContent-Length: "
             )
-            assert status == 200 and json.loads(body)["ok"] is True
-            assert session.commands[-1] == (phone_id, {"id": "c1", "kind": "ask", "text": "hi"})
+            for text in ("hi", "\U00010348" * 20000):
+                command = {"id": "c1", "kind": "ask", "text": text}
+                payload = json.dumps(command, ensure_ascii=False).encode()
+                status, _, body = await _raw_request(port, f"{command_headers}{len(payload)}\r\n\r\n".encode() + payload)
+                assert status == 200 and json.loads(body)["ok"] is True
+                assert session.commands[-1] == (phone_id, command)
+            status, _, _ = await _raw_request(port, f"{command_headers}{128 * 1024 + 1}\r\n\r\n".encode())
+            assert status == 413, status
 
             session.stale_card = True
             card_body = b'{"id":"c2","kind":"card","card":"x","allow":true,"answers":{}}'

@@ -9,7 +9,7 @@ repeated id is dropped, so a script that repeats a fire until it exits 0 neither
 Rook's Supervisor runs each running job in its own process group, and pause, removal and Rook's stop end the whole
 group. It reads the job's output itself and keeps only its last lines in memory, for a failure report: no output
 reaches Rook's own log or the system journal. Exit 0 ends a job. Three failed runs in a row pause it, and more than
-six fires in a rolling hour (the brake) pause it, with one item for Rook each time.
+24 fires in a rolling hour (the brake) pause it, with one item for Rook each time.
 
 Standard library only. Check it with scripts/release-checks jobs.
 """
@@ -30,11 +30,11 @@ import desk
 import journal
 import settings
 
-BRAKE_FIRES = 6  # More fires than this in BRAKE_SECONDS pause the job: the brake.
+BRAKE_FIRES = 24  # More fires than this in BRAKE_SECONDS pause the job: the brake.
 BRAKE_SECONDS = 3600
 FAILURES = 3  # This many failed runs in a row pause the job.
 KEEP_BACKOFF = 1  # As Rook's keep(): the pause before a failed job starts again doubles each time.
-TAIL_LINES = 20  # The last lines of a run's output kept in memory for its failure report.
+TAIL_LINES = 120  # The last lines of a run's output kept in memory for its failure report.
 STOP_GRACE = 2  # Seconds between SIGTERM and SIGKILL to a job's process group.
 STALE = 3  # job fire's exit code for a run that must end: its job is paused, done, removed, or runs anew.
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -490,20 +490,17 @@ def check():
         assert cli("fire", "ci", "--id", "run-41", "again").returncode == 0
         assert cli("fire", "nobody", "--id", "x3", "t").returncode == STALE
         assert cli("resume", "ci").returncode == 0 and load("ci").state == "running" and not load("ci").fire_times
-        # The brake: the seventh fire in an hour is told, the job pauses, and Rook gets one brake item.
+        # A fire exactly one hour old expires. The 24th recent fire succeeds and the 25th pauses the job.
         base = time.time()
-        save(replace(load("ci"), fire_times=tuple(base - 3000 + n for n in range(6))))
-        assert fire("ci", "n7", "seventh", now=base) == (0, "Fired, and the job hit its brake and paused.")
+        save(replace(load("ci"), fire_times=(base - 3600,) + tuple(base - 3000 + n for n in range(23))))
+        assert fire("ci", "n24", "fine", now=base) == (0, "Fired.") and load("ci").state == "running"
+        assert fire("ci", "n25", "burst", now=base + 1) == (0, "Fired, and the job hit its brake and paused.")
         job = load("ci")
-        assert job.state == "paused" and job.pause_reason == "brake" and len(job.fire_times) == 7, job
-        assert [text.startswith("Job ci fired more than 6") for text in rows()] == [False, False, True], rows()
-        assert fire("ci", "n8", "eighth", now=base + 1)[0] == STALE and len(rows()) == 3
-        # Old fires leave the window: six in the last hour and an older one do not brake.
-        save(replace(job, state="running", pause_reason=None, fire_times=(base - 4000,) + tuple(
-            base - 3000 + n for n in range(5))))
-        assert fire("ci", "n9", "fine", now=base + 2) == (0, "Fired.") and load("ci").state == "running"
+        assert job.state == "paused" and job.pause_reason == "brake" and len(job.fire_times) == 25, job
+        assert [text.startswith("Job ci fired more than 24") for text in rows()] == [False, False, False, True], rows()
+        assert fire("ci", "n26", "paused", now=base + 2)[0] == STALE and len(rows()) == 4
         # A crash between the receipt and the reply: the script repeats the fire, and it is told once.
-        save(replace(load("ci"), fire_times=()))
+        save(replace(job, state="running", pause_reason=None, fire_times=()))
         before = len(rows())
         assert fire("ci", "crash-1", "once", now=base + 3)[0] == 0
         assert fire("ci", "crash-1", "once", now=base + 4) == (0, "Already fired.") and len(rows()) == before + 1
@@ -522,7 +519,8 @@ def check():
         async def supervise():
             sup = Supervisor(told.append, lambda event, **fields: logged.append((event, fields)), dict(os.environ))
             for name, script in (("done", "#!/bin/sh\necho fine\nexit 0\n"),
-                                 ("fails", "#!/bin/sh\necho secret-output-line\necho broken >&2\nexit 2\n"),
+                                 ("fails", "#!/bin/sh\necho expired\necho secret-output-line\n" + "echo frame\n" * 118
+                                  + "echo broken >&2\nexit 2\n"),
                                  ("loops", "#!/bin/sh\nsleep 300 &\necho $! > child.pid\nwhile :; do sleep 1; done\n")):
                 (root() / name).mkdir(mode=0o700)
                 write_script(name, script)
@@ -537,7 +535,8 @@ def check():
             job = load("fails")
             assert job.state == "paused" and job.pause_reason == "failed" and job.failures == 3, job
             assert len(told) == 1 and "failed 3 times in a row" in told[0] and "broken" in told[0], told
-            assert "secret-output-line" in told[0] and "⟦" not in told[0]
+            assert "secret-output-line\n" + "frame\n" * 118 + "broken" in told[0]
+            assert "expired" not in told[0] and "⟦" not in told[0]
             assert "secret" not in json.dumps(logged), logged
             assert [fields["code"] for event, fields in logged if event == "job_ended"].count(2) == 3
             async def ended(pgid):  # A killed member may stay a zombie a moment, until its new parent reaps it.

@@ -212,8 +212,8 @@ class VisionSidecar:
             return {"ok": False, "use_handoff": True, "reason": "Vision sidecar returned an empty description."}
         return {"ok": True, "text": text, "ms": round((time.monotonic() - began) * 1000)}
 
-    def glance(self, capture: dict, *, timeout: float = 1.5, max_tokens: int = 120) -> dict:
-        """Return a <=120-token screen card for turn-tail injection, skipping VLM work when frame hash is unchanged."""
+    def glance(self, capture: dict, *, timeout: float = 1.5, max_tokens: int | None = None) -> dict:
+        """Return a screen card for the turn. Reuse the last card when the frame hash is unchanged."""
         if not capture.get("ok"):
             return capture
         digest = capture.get("digest") or ""
@@ -264,7 +264,8 @@ def _check():
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            reply = "Terminal showing pytest green." if body.get("max_tokens") == 120 else "The error on line 42 says KeyError."
+            prompt = body["messages"][0]["content"][-1]["text"]
+            reply = "Terminal showing pytest green." if prompt.endswith(GLANCE_PROMPT) else "The error on line 42 says KeyError."
             self.wfile.write(json.dumps({"choices": [{"message": {"content": reply}}]}).encode())
 
     img_data = [b"\xff\xd8\xffFAKEJPG1"]
@@ -319,12 +320,14 @@ def _check():
             sidecar = VisionSidecar(f"http://127.0.0.1:{srv.server_port}/v1")
             g1 = sidecar.glance(cap_f)
             assert g1["ok"] and not g1["unchanged"] and "pytest green" in g1["card"] and len(vlm_calls) == 1
+            assert "max_tokens" not in vlm_calls[0]
             # Same frame hash -> zero second VLM call!
             g2 = sidecar.glance(cap_f)
             assert g2["ok"] and g2["unchanged"] and len(vlm_calls) == 1
-            # On-demand look_at_screen has no 120-token cap.
+            # An explicit question gets its own uncapped request.
             ans = sidecar.inspect_screen(cap_n, "What is the error?")
             assert ans["ok"] and "KeyError" in ans["answer"] and "max_tokens" not in vlm_calls[-1]
+            assert vlm_calls[-1]["messages"][0]["content"][-1]["text"].endswith("Question: What is the error?")
         finally:
             srv.shutdown()
             t.join()

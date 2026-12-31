@@ -53,7 +53,6 @@ STALE_COMPLETED_RUNNING = 2 * 3600  # Unwatched running/sent entries whose threa
 STALE_UNSENT_DRAFT = STALE_RUNNING  # Unsent drafts with no send auto-retire after 3 days.
 STALE_ORPHAN = 5 * 86400  # Running/sent entries with no change for 5 days auto-close even without watcher state.
 SETTLED_GRACE_SECONDS = 300  # Allow post-send watcher bookkeeping right after settledAt.
-LINE = 300  # A one-line field is cut to this many characters.
 BRIEF = 20000  # The longest brief the list keeps.
 # The watcher's words for what a thread waits on: a question or approval in T3 Code, one that may have lapsed when
 # the run ended after it, and a decision its report asks for. The first two name no one, so a plain match finds them.
@@ -161,8 +160,7 @@ def changing(path=None):
 
 
 def one_line(text):
-    text = " ".join(str(text).split())
-    return text if len(text) <= LINE else text[:LINE - 3] + "..."
+    return " ".join(str(text).split())
 
 
 def wish_form(text):
@@ -1175,7 +1173,9 @@ def check():
     assert failed_draft(side, "oak", "t-8", from_send(spaced)["wish"]) is wide, (wide["wish"], from_send(spaced)["wish"])
     bare = add(side, {"project": "zz-shop", "thread": "t-9", "machine": "oak"}, "rook", now)
     assert for_send(side, "t3_thread_send", "oak", "t-9", None, spaced, "call:21", "rook", now) is bare
-    assert bare["wish"] == wide["wish"] and len(bare["wish"]) <= LINE, bare["wish"]
+    full_wish = "make the halo " + "glow " * 79 + "glow"
+    assert bare["wish"] == wide["wish"] == full_wish, bare["wish"]
+    assert failed_draft(side, "oak", "t-8", full_wish + " brighter") is None
     # An empty wish matches nothing: a later brief that is only the marker never drops another failed draft.
     lone = for_send(side, "t3_thread_send", "oak", "t-10", None, "New work on Rook's list: one.", "call:22", "rook", now)
     send_failed(side, "call:22")
@@ -1230,8 +1230,13 @@ def check():
         path = Path(folder) / "rook/work.json"
         assert load(path) == empty()  # Missing: an empty list.
         with changing(path) as saved:
-            add(saved, {"wish": "x", "project": "acme-demo"}, "terminal", now)
+            entry = add(saved, {"wish": full_wish, "project": "acme-demo", "thread": "t-8"}, "terminal", now)
+            change(entry, {"state": "waiting", "waits_on": full_wish}, "terminal", now)
+            thread_news(saved, entry["machine"], "t-8", "news", full_wish + "\n  updated", None, now)
         assert path.stat().st_mode & 0o777 == 0o600 and load(path)["next_id"] == 2
+        entry = load(path)["entries"][0]
+        assert entry["wish"] == entry["waits_on"] == full_wish and entry["news"] == full_wish + " updated"
+        assert line(entry, now).endswith(" [id 1]")
         path.write_text("{not json")
         try:
             with changing(path) as saved:
