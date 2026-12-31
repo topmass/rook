@@ -288,6 +288,16 @@ def check_settings():
             assert "is not one of them" in run_cli("set", key, "sometimes").stderr and settings_path.read_bytes() == before
             assert f"Saved {key} = {new}." in run_cli("set", key, new).stdout
             assert f"Saved {key} = {old}." in run_cli("set", key, "previous").stdout
+        # Custom quiet/background acknowledgment phrase: default, blank refusal, custom phrase, reset, and previous.
+        assert "background_ack: default (default)" in run_cli("get", "background_ack").stdout
+        before = settings_path.read_bytes()
+        assert run_cli("set", "background_ack", "   ").returncode and settings_path.read_bytes() == before
+        assert "Saved background_ack = I'm on it." in run_cli("set", "background_ack", "I'm on it.").stdout
+        assert "background_ack: I'm on it. (settings file)" in run_cli("get", "background_ack").stdout
+        assert "Saved background_ack = default." in run_cli("set", "background_ack", "default").stdout
+        assert "background_ack: default (default)" in run_cli("get", "background_ack").stdout
+        assert "Saved background_ack = I'm on it." in run_cli("set", "background_ack", "previous").stdout
+        assert "Saved background_ack = default." in run_cli("set", "background_ack", "default").stdout
         # Local status and a command that cannot reach Rook both honour the saved play/pause setting.
         import media
 

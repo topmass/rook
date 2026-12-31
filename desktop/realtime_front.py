@@ -272,9 +272,12 @@ def _prompt_sections(root, saved, personality_upgrade, t3_mode=None):
                  if (line := models.role_rule_line(data, role, None))]
     except (ValueError, OSError, SystemExit):
         sections["roster"] = "Rook could not read the model settings."
+    bg_ack = settings.background_ack_in_force(saved)[0]
     sections["thread settings"] = render(
         "## Thread settings\n\n⟦Owner⟧'s thread settings now: "
         + ", ".join(f"{key} is {value}" for key, value in policy.items()) + "."
+        + (f'\n\nFor quiet or background handoffs, use this spoken acknowledgment phrase: "{bg_ack}".'
+           if bg_ack != settings.BACKGROUND_ACK else "")
         + ("\n\n⟦Owner⟧'s rules by role, in ⟦his⟧ own words:\n" + "\n".join(f"- {line}" for line in rules)
            if rules else ""))
     return sections
@@ -753,6 +756,7 @@ def _preferences(key):
             and not re.search("key|token|secret|password|url|owner|projects_folder", k, re.I)
             and isinstance(v, (str, bool, float, int)) and "://" not in str(v)}
     safe.update(launch_resolver.lifecycle(saved))  # The values in force, defaults included.
+    safe["background_ack"] = settings.background_ack_in_force(saved)[0]
     if not key or key in ("voice_medium", "voice", "voice_engine", "voices", "available_medium_voices"):
         live = [n for n in _live_medium_voices(saved) if n not in settings.MEDIUM_VOICE_RENAMES]  # Not retired names.
         merged = list(dict.fromkeys([*settings.MEDIUM_VOICES, *live]))
@@ -2290,7 +2294,8 @@ async def _check_companion():
                     "realtime_list_timers", "realtime_set_voice_setting", "is_listening",
                     "realtime_speak", "realtime_speak_chunk", "realtime_drain_main_delta",
                     "launch_realtime_front", "_realtime_task_done", "handle_realtime_front"})
-    helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_is_turn_output", "strip_pass_lead")]
+    helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+               and n.name in ("_is_turn_output", "strip_pass_lead", "background_ack_note")]
     tree.body = helpers + [n for n in cls.body if getattr(n, "name", None) in methods]
     env = dict(mailbox=Mock(), asyncio=asyncio, os=os, uuid4=uuid4, realtime_front=sys.modules[__name__], time=time, Path=Path,
                re=re, watch=Mock(), t3_state=Mock(), t3_bridge=t3_bridge, journal=journal, models=models, work=work,

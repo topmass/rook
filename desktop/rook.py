@@ -2199,6 +2199,24 @@ def startup_notes(earlier, note, started):
                         f"At {relay.time_of_day(at)}: {text}" for at, text in notes)
 
 
+def background_ack_note(saved=None):
+    """Live per-turn note for a user-saved background_ack phrase, or "" when default or unavailable."""
+    if saved is None:
+        raw = relay.read_settings()
+        saved = raw[0] if isinstance(raw, tuple) and raw and isinstance(raw[0], dict) else {}
+    if not isinstance(saved, dict):
+        return ""
+    fn = getattr(getattr(relay, "settings", None), "background_ack_in_force", None)
+    default = getattr(getattr(relay, "settings", None), "BACKGROUND_ACK", "default")
+    if not callable(fn):
+        return ""
+    result = fn(saved)
+    phrase = result[0] if isinstance(result, tuple) and result else default
+    if not isinstance(phrase, str) or not phrase or phrase == default:
+        return ""
+    return f'For quiet or background handoffs, use this spoken acknowledgment phrase: "{phrase}".'
+
+
 def work_lines(started, log=None):
     """The startup turn's lines for actively running threads from the work list, or "" when none are running or the
     list cannot be read. Nothing in the list may break a start, so any error leaves the lines out, with one work_error
@@ -6207,6 +6225,8 @@ class Companion:
         if off_default := [f"{key} is {lifecycle[key]}" for key, modes in relay.settings.LIFECYCLE_SETTINGS.items()
                            if lifecycle.get(key, modes[0]) != modes[0]]:
             now += f" Thread lifecycle settings, as the rook:delegate skill applies them: {', '.join(off_default)}."
+        if source in ("spoken", "typed") and (bg_ack := background_ack_note(lifecycle)):
+            now += f" {bg_ack}"
         if client:  # Where this answer plays, as can_speak_stream and the phone's speech queue decide it.
             voiced = (self.phone and self.phone.wants_voice(self.latest_turn)
                       and self.voice and self.voice.returncode is None)  # render_speech's own test.
@@ -13628,6 +13648,8 @@ class Companion:
             self._rt_voice_items.clear()
         context_note = self.silence_context() or "\n".join(
             self.cut_lines(note, realtime=True) for note in self.deliveries.values())
+        if ack_note := background_ack_note():
+            context_note = f"{context_note}\n{ack_note}" if context_note else ack_note
         delivery = self.new_delivery(user_text=text, front=True)
         delivery["source"] = source
         if self.journal:
@@ -13785,6 +13807,8 @@ class Companion:
         said += self.silence_context()
         for key in cuts:
             said += "\n" + self.cut_lines(self.deliveries[key], realtime=True)
+        if ack_note := background_ack_note():
+            said += f"\n{ack_note}"
         self.rt_phone_turn = turn
         try:
             result = await self.realtime_front.handle_turn(

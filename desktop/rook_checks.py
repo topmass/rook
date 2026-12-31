@@ -7768,6 +7768,21 @@ def check_speech():
             await c.submit("A thread finished.", source="watch")
         assert ("Thread lifecycle settings, as the rook:delegate skill applies them: auto_settle is merge."
                 in submitted[-1]), submitted[-1]
+        # 4j. Custom background_ack: default injects nothing, custom phrase injects live on owner turns only (not watch),
+        # and resetting to default drops it on the next turn without a restart.
+        assert "spoken acknowledgment phrase" not in submitted[-1], submitted[-1]
+        c.pending_turns.clear()
+        with patch.object(relay, "read_settings", return_value=({"background_ack": "I'm on it."}, {})):
+            await c.submit("A thread finished.", source="watch")
+        assert "spoken acknowledgment phrase" not in submitted[-1], submitted[-1]
+        c.pending_turns.clear()
+        with patch.object(relay, "read_settings", return_value=({"background_ack": "I'm on it."}, {})):
+            await c.submit("Handle this in the background.", source="spoken")
+        assert 'For quiet or background handoffs, use this spoken acknowledgment phrase: "I\'m on it.".' in submitted[-1], submitted[-1]
+        c.pending_turns.clear()
+        with patch.object(relay, "read_settings", return_value=({}, {})):
+            await c.submit("Handle another in the background.", source="spoken")
+        assert "spoken acknowledgment phrase" not in submitted[-1], submitted[-1]
 
         # 5. Interrupt mid-paragraph: sentence 2 is never spoken after interrupt().
         c, sent, _, _, _, _, _ = make_companion()

@@ -67,6 +67,7 @@ relay.py set KEY VALUE [--say TEXT]
                             Change one setting and apply it in the running Rook. VALUE may be "previous".
                             call_hold on holds messages during calls. voice_muted on silences Rook's voice.
                             tool_checkins off skips spoken pre-tool check-ins and handoff summaries by default.
+                            background_ack sets a custom spoken acknowledgment for quiet or background handoffs (or default).
                             media_key off stops Rook pressing play/pause for browsers and video players on macOS.
                             All four take on, off or previous.
                             thread_reuse takes topic, always_new or standing. reopen_settled takes off or on.
@@ -787,6 +788,7 @@ def settings_command(argv):
         }
         for key in settings.LIFECYCLE_SETTINGS:  # Rook reads these from the file at each turn.
             values[key] = dict(zip(("value", "source"), settings.lifecycle_in_force(saved_file, key)))
+        values["background_ack"] = dict(zip(("value", "source"), settings.background_ack_in_force(saved_file)))
         values["talk_sound"] = dict(zip(("value", "source"), settings.talk_sound_in_force(saved_file)))  # Read at each press.
         for kind in ("start", "end"):
             values[f"talk_{kind}_sound"] = dict(zip(("value", "source"), settings.talk_cue_in_force(saved_file, kind)))
@@ -1339,6 +1341,23 @@ def settings_command(argv):
             leave(f"{key} must be {', '.join(allowed[:-1])} or {allowed[-1]}. {value} is not one of them.")
         save_checked({**saved, key: value}, {**previous, key: old}, updated={key})
         utter(f"Saved {key} = {value}. Rook uses it from its next turn.")
+        return
+    if key == "background_ack":  # Rook reads the file at each turn, so nothing is applied now.
+        cleaned = " ".join(value.split())
+        old = settings.background_ack_in_force(saved)[0]
+        if cleaned.lower() == "previous":
+            if key not in previous:
+                leave(f"There is no previous {key} to go back to.")
+            cleaned = str(previous[key])
+        if not cleaned:
+            leave("background_ack cannot be empty. Give a phrase, default, or previous.")
+        if cleaned.lower() == settings.BACKGROUND_ACK:
+            updated = {k: v for k, v in saved.items() if k != key}
+            save_checked(updated, {**previous, key: old}, updated={key})
+            utter("Saved background_ack = default. Rook uses its own natural acknowledgment from its next turn.")
+            return
+        save_checked({**saved, key: cleaned}, {**previous, key: old}, updated={key})
+        utter(f"Saved background_ack = {cleaned}. Rook uses it from its next turn.")
         return
     if key == "talk_sound":  # Rook reads the file at each talk key press, so nothing is applied now.
         value = value.strip().lower()
