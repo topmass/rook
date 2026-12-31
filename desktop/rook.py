@@ -2200,7 +2200,7 @@ def startup_notes(earlier, note, started):
 
 
 def background_ack_note(saved=None):
-    """Live per-turn note for a user-saved background_ack phrase, or "" when default or unavailable."""
+    """Live per-turn note for a user-saved background_ack phrase or style rule, or "" when default or unavailable."""
     if saved is None:
         raw = relay.read_settings()
         saved = raw[0] if isinstance(raw, tuple) and raw and isinstance(raw[0], dict) else {}
@@ -2211,10 +2211,13 @@ def background_ack_note(saved=None):
     if not callable(fn):
         return ""
     result = fn(saved)
-    phrase = result[0] if isinstance(result, tuple) and result else default
-    if not isinstance(phrase, str) or not phrase or phrase == default:
+    value = result[0] if isinstance(result, tuple) and result else default
+    if not isinstance(value, str) or not value or value == default:
         return ""
-    return f'For quiet or background handoffs, use this spoken acknowledgment phrase: "{phrase}".'
+    return (
+        "For quiet or background handoffs, follow this spoken acknowledgment preference "
+        f"(say it verbatim if it is a fixed phrase, or follow it as a style rule): {value}"
+    )
 
 
 def work_lines(started, log=None):

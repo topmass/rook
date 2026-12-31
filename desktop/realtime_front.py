@@ -276,8 +276,10 @@ def _prompt_sections(root, saved, personality_upgrade, t3_mode=None):
     sections["thread settings"] = render(
         "## Thread settings\n\n⟦Owner⟧'s thread settings now: "
         + ", ".join(f"{key} is {value}" for key, value in policy.items()) + "."
-        + (f'\n\nFor quiet or background handoffs, use this spoken acknowledgment phrase: "{bg_ack}".'
-           if bg_ack != settings.BACKGROUND_ACK else "")
+        + ("\n\nFor quiet or background handoffs, follow this spoken acknowledgment preference "
+           f"(say it verbatim if it is a fixed phrase, or follow it as a style rule): {bg_ack}"
+           if bg_ack != settings.BACKGROUND_ACK else
+           "\n\nFor quiet or background handoffs, background_ack is default.")
         + ("\n\n⟦Owner⟧'s rules by role, in ⟦his⟧ own words:\n" + "\n".join(f"- {line}" for line in rules)
            if rules else ""))
     return sections
@@ -2981,7 +2983,12 @@ async def _check():
         for mode in T3_MODES:
             text = build_system_prompt(saved=policy, t3_mode=mode)
             assert "thread_reuse is standing, reopen_settled is on, auto_settle is both." in text, mode
+            assert "For quiet or background handoffs, background_ack is default." in text, mode
             assert "- Owner rule for artistic: Any artistic work, in full." in text, mode
+        custom_rule = "Use 3 to 5 fresh words related to the task."
+        custom_text = build_system_prompt(saved={**policy, "background_ack": custom_rule}, t3_mode="single_thread")
+        assert f"follow this spoken acknowledgment preference (say it verbatim if it is a fixed phrase, or follow it as a style rule): {custom_rule}" in custom_text
+        assert "background_ack is default." not in custom_text
     finally:
         models.OWN.unlink()
     assert "## Live T3 model table" not in prompt and "--- Live model table ---" not in prompt

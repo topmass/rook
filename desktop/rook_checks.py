@@ -7781,21 +7781,30 @@ def check_speech():
             await c.submit("A thread finished.", source="watch")
         assert ("Thread lifecycle settings, as the rook:delegate skill applies them: auto_settle is merge."
                 in submitted[-1]), submitted[-1]
-        # 4j. Custom background_ack: default injects nothing, custom phrase injects live on owner turns only (not watch),
-        # and resetting to default drops it on the next turn without a restart.
-        assert "spoken acknowledgment phrase" not in submitted[-1], submitted[-1]
+        # 4j. Custom background_ack: default injects nothing, custom phrase or style rule injects live on owner turns
+        # only (not watch), and resetting to default drops it on the next turn without a restart.
+        assert "spoken acknowledgment preference" not in submitted[-1], submitted[-1]
         c.pending_turns.clear()
         with patch.object(relay, "read_settings", return_value=({"background_ack": "I'm on it."}, {})):
             await c.submit("A thread finished.", source="watch")
-        assert "spoken acknowledgment phrase" not in submitted[-1], submitted[-1]
+        assert "spoken acknowledgment preference" not in submitted[-1], submitted[-1]
         c.pending_turns.clear()
         with patch.object(relay, "read_settings", return_value=({"background_ack": "I'm on it."}, {})):
             await c.submit("Handle this in the background.", source="spoken")
-        assert 'For quiet or background handoffs, use this spoken acknowledgment phrase: "I\'m on it.".' in submitted[-1], submitted[-1]
+        assert ("For quiet or background handoffs, follow this spoken acknowledgment preference "
+                "(say it verbatim if it is a fixed phrase, or follow it as a style rule): I'm on it."
+                in submitted[-1]), submitted[-1]
+        c.pending_turns.clear()
+        style_rule = "Make up 3 to 5 fresh words related to the task instead of repeating one canned phrase."
+        with patch.object(relay, "read_settings", return_value=({"background_ack": style_rule}, {})):
+            await c.submit("Handle this in the background.", source="typed")
+        assert ("For quiet or background handoffs, follow this spoken acknowledgment preference "
+                f"(say it verbatim if it is a fixed phrase, or follow it as a style rule): {style_rule}"
+                in submitted[-1]), submitted[-1]
         c.pending_turns.clear()
         with patch.object(relay, "read_settings", return_value=({}, {})):
             await c.submit("Handle another in the background.", source="spoken")
-        assert "spoken acknowledgment phrase" not in submitted[-1], submitted[-1]
+        assert "spoken acknowledgment preference" not in submitted[-1], submitted[-1]
 
         # 5. Interrupt mid-paragraph: sentence 2 is never spoken after interrupt().
         c, sent, _, _, _, _, _ = make_companion()

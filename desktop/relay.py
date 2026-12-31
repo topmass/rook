@@ -67,7 +67,7 @@ relay.py set KEY VALUE [--say TEXT]
                             Change one setting and apply it in the running Rook. VALUE may be "previous".
                             call_hold on holds messages during calls. voice_muted on silences Rook's voice.
                             tool_checkins off skips spoken pre-tool check-ins and handoff summaries by default.
-                            background_ack sets a custom spoken acknowledgment for quiet or background handoffs (or default).
+                            background_ack sets a custom spoken acknowledgment phrase or style rule for quiet or background handoffs (or default).
                             media_key off stops Rook pressing play/pause for browsers and video players on macOS.
                             All four take on, off or previous.
                             thread_reuse takes topic, always_new or standing. reopen_settled takes off or on.
@@ -1350,7 +1350,7 @@ def settings_command(argv):
                 leave(f"There is no previous {key} to go back to.")
             cleaned = str(previous[key])
         if not cleaned:
-            leave("background_ack cannot be empty. Give a phrase, default, or previous.")
+            leave("background_ack cannot be empty. Give a phrase or style rule, default, or previous.")
         if cleaned.lower() == settings.BACKGROUND_ACK:
             updated = {k: v for k, v in saved.items() if k != key}
             save_checked(updated, {**previous, key: old}, updated={key})

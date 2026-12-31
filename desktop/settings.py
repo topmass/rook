@@ -1304,7 +1304,7 @@ def tool_checkins_in_force(saved):
 
 
 def background_ack_in_force(saved):
-    """Return (phrase, source): the saved custom quiet/background acknowledgment phrase, else default."""
+    """Return (value, source): the saved custom quiet/background acknowledgment phrase or style rule, else default."""
     raw = saved.get("background_ack")
     if isinstance(raw, str) and (cleaned := " ".join(raw.split())) and cleaned.lower() != BACKGROUND_ACK:
         return cleaned, "settings file"
