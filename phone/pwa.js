@@ -424,8 +424,7 @@
   async function initWalkawayToggle() {
     if (native) {
       let enabled = await native.background.get().catch(() => false);
-      // The app stays linked, notifies and talks in the background unless the owner turned that off here. A choice an
-      // older build saved does not count: it was made before the app could talk in the background.
+      // Background updates keep the connection open for notifications. Only the native toggle controls this service.
       let off = false;
       try { off = localStorage.getItem(NATIVE_BACKGROUND_KEY) === "0"; } catch {}
       if (!enabled && !off) enabled = await native.background.set(true).catch(() => false);

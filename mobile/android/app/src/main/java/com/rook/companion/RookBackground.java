@@ -1,6 +1,7 @@
 package com.rook.companion;
 
 import android.Manifest;
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -41,7 +42,8 @@ public final class RookBackground extends Service {
     public static final class Controls extends Plugin {
         @PluginMethod
         public void get(PluginCall call) {
-            call.resolve(new JSObject().put("enabled", enabled));
+            boolean allowed = NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
+            call.resolve(new JSObject().put("enabled", enabled && allowed));
         }
 
         @PluginMethod
@@ -88,6 +90,11 @@ public final class RookBackground extends Service {
         }
 
         private void enable() {
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationChannel updates = new NotificationChannel(UPDATES, "Rook updates", NotificationManager.IMPORTANCE_HIGH);
+                updates.enableVibration(true);
+                getContext().getSystemService(NotificationManager.class).createNotificationChannel(updates);
+            }
             enabled = true;
             try {
                 ContextCompat.startForegroundService(getContext(), new Intent(getContext(), RookBackground.class));
@@ -149,7 +156,7 @@ public final class RookBackground extends Service {
                 for (int i = requests.length() - 1; i >= 0; i--) {
                     JSONObject turn = requests.optJSONObject(i);
                     if (turn != null && active(turn.optString("state"))) {
-                        state = turn.optString("text", "Rook is working");
+                        state = "Rook is working";
                         break;
                     }
                 }
@@ -160,13 +167,17 @@ public final class RookBackground extends Service {
 
     static synchronized void event(Context context, JSObject event) {
         String type = event.optString("type");
-        if (!type.equals("request") && !type.equals("presence") && !type.equals("notice")) return;
+        if (!type.equals("request") && !type.equals("presence") && !type.equals("notice") && !type.equals("card")) return;
         try {
             JSONObject body = new JSONObject(event.optString("data"));
+            if (type.equals("card") && body.optString("state").equals("resolved")) {
+                context.getSystemService(NotificationManager.class).cancel(body.optString("id"), UPDATE);
+                return;
+            }
             if (body.optString("route").equals("phone")) alert(context, type, body);
-            if (type.equals("notice")) return;
+            if (type.equals("notice") || type.equals("card")) return;
             if (type.equals("request")) {
-                state = active(body.optString("state")) ? body.optString("text", "Rook is working") : "Connected to Rook";
+                state = active(body.optString("state")) ? "Rook is working" : "Connected to Rook";
             } else {
                 JSONObject overlay = body.optJSONObject("overlay");
                 if (overlay != null) count(overlay.optJSONArray("flights"));
@@ -175,32 +186,41 @@ public final class RookBackground extends Service {
         } catch (org.json.JSONException ignored) { }
     }
 
-    // Rook routed this answer or notice to the phone: while the app is out of sight, it shows as a notification.
+    // Only the stored card has a notification. Its live copy can contain private tool input.
     private static void alert(Context context, String type, JSONObject body) {
-        if (visible || !NotificationManagerCompat.from(context).areNotificationsEnabled()) return;
-        if (type.equals("request") && !body.optString("state").equals("answered")) return;
-        String text = type.equals("request") ? body.optString("answer") : body.optString("text", body.optString("summary"));
-        text = text.trim().split("\\n\\s*\\n", 2)[0].trim();
-        if (text.isEmpty() || text.equalsIgnoreCase("PASS")) return;
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel channel = new NotificationChannel(UPDATES, "Rook updates", NotificationManager.IMPORTANCE_HIGH);
-            context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
+        if (!enabled || !NotificationManagerCompat.from(context).areNotificationsEnabled()) return;
+        if (visible && !context.getSystemService(KeyguardManager.class).isKeyguardLocked()) return;
+        boolean card = type.equals("card");
+        JSONObject update = body.optJSONObject("notification");
+        String title = update == null ? "Rook" : update.optString("headline", "Rook");
+        String text;
+        if (update != null) {
+            text = update.optString("summary");
+        } else { // Older hosts send the answer without a notification preview.
+            if (card || type.equals("request") && !body.optString("state").equals("answered")) return;
+            text = type.equals("request") ? body.optString("answer") : body.optString("text", body.optString("summary"));
+            text = text.trim().split("\\n\\s*\\n", 2)[0].trim();
         }
+        if (text.isEmpty() || text.matches("(?i)PASS[.!]?")) return;
         String turn = body.optString("turn");
         Intent intent = new Intent(context, MainActivity.class).setAction(OPEN_UPDATE).putExtra("turn", turn)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent open = PendingIntent.getActivity(context, turn.hashCode(), intent,
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification note = new NotificationCompat.Builder(context, UPDATES).setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Rook").setContentText(text).setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+            .setContentTitle(title).setContentText(text).setStyle(new NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setSilent(RookAudio.speaking).setGroup(UPDATES)
+            .setSilent(RookAudio.speaking).setOnlyAlertOnce(true).setGroup(card ? null : UPDATES)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build();
-        // Rook's own summary for the stack: the system's automatic one opens the app with no update, so nothing plays.
+        // The stack opens the newest update. A question expires separately when its card closes.
         Notification summary = new NotificationCompat.Builder(context, UPDATES).setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Rook").setContentText(text).setContentIntent(open).setAutoCancel(true)
+            .setContentTitle(title).setContentText(text).setContentIntent(open).setAutoCancel(true)
             .setGroup(UPDATES).setGroupSummary(true).setSilent(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build();
         try {
+            if (card) {
+                NotificationManagerCompat.from(context).notify(body.optString("id"), UPDATE, note);
+                return;
+            }
             NotificationManagerCompat.from(context).notify(turn.isEmpty() ? "notice" : turn, UPDATE, note);
             NotificationManagerCompat.from(context).notify("summary", UPDATE, summary);
         } catch (SecurityException ignored) { /* The owner took the notification permission away. */ }

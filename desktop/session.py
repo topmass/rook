@@ -662,7 +662,10 @@ class PhoneSession:
     def _annotate_route(self, kind, data, *, replay=False, seq=None, route=None):
         if isinstance(data, dict) and (
             (kind == "request" and data.get("state") in ("answered", "closed")) or kind == "notice"
+            or (kind == "card" and data.get("state") == "opened")
         ):
+            if kind == "card" and replay and data.get("id") != (getattr(self.c, "permission", None) or {}).get("card"):
+                return data  # A resolved or replaced question must not ring again on reconnect.
             if route is None and seq is not None and seq in self._event_routes:
                 route = self._event_routes[seq]
             if route is None:
@@ -671,7 +674,24 @@ class PhoneSession:
                 self._event_routes[seq] = route
                 if len(self._event_routes) > 256:
                     self._event_routes.pop(next(iter(self._event_routes)))
-            return {**data, "route": route}
+            routed = {**data, "route": route}
+            if route == "phone":
+                # Use only the answer or the stored card summary. The request text can contain internal instructions.
+                if kind == "card":
+                    headline = "Rook needs your permission" if data.get("tool") else "Rook has a question"
+                    text = data.get("question")
+                elif kind == "notice":
+                    headline, text = "Rook update", data.get("summary") or data.get("text")
+                else:
+                    source = self._turn_origin.get(data.get("turn"), {}).get("source")
+                    headline = journal.roam_turn_label(source) or "Rook reply"
+                    text = data.get("answer") or data.get("spoken")
+                lead = (text or "").strip().split("\n\n", 1)[0]
+                lead = re.sub(r"!?\[([^\]]+)\]\([^)]+\)", r"\1", lead)
+                summary = " ".join(lead.replace("**", "").replace("`", "").lstrip("# ").split())
+                if summary and not journal.roam_is_pass(summary.upper()):
+                    routed["notification"] = {"headline": headline, "summary": summary}
+            return routed
         return data
 
     def mark_spoken_on_desktop(self, turn_id):
@@ -681,6 +701,14 @@ class PhoneSession:
 
     def _event_route(self, turn, kind="request", *, replay=False):
         """Return 'phone' when thin clients should auto-play/notify for this event, else 'desktop'."""
+        if kind == "card":
+            # A new question can arrive after the owner locked the desk, even on a turn already spoken there.
+            if self._desktop_away():
+                return "phone"
+            if desk.PLATFORM.supports_hyprland:
+                monitors = desk.hyprland_json("monitors") or []
+                if any("LOCK" in (m.get("solitaryBlockedBy") or []) for m in monitors if isinstance(m, dict)):
+                    return "phone"
         if turn and turn in self._desktop_spoken_turns:
             return "desktop"
         if turn and turn in getattr(self.c, "reach_turns", ()):  # Rook's reach() sent this unprompted turn here.

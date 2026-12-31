@@ -35,6 +35,7 @@ const app = {
   outbox: [],  // Typed requests the server has not acknowledged: {id, text, at, images}. Read in start().
   protocol: 1,  // The snapshot's protocol version: 4 and up takes photos.
   card: null,
+  notificationTurn: null,  // A cold launch may receive the tap before the conversation.
   rook: "resting",
   dark: false,
   held: null,
@@ -718,6 +719,16 @@ function render() {
   if (speakingLines.size) wake();
   const actions = firstTurn()?.querySelector(".answer-actions");
   if (actions && actions !== previous) requestAnimationFrame(clearDock);
+  if (app.notificationTurn && !$("shell").hidden) {
+    const el = $("talk").querySelector(`article.turn[data-turn="${CSS.escape(app.notificationTurn)}"]`);
+    if (el) {
+      app.notificationTurn = null;
+      requestAnimationFrame(() => {
+        const first = firstTurn();
+        if (first && el.isConnected) scrollTalkTo(el === first ? 0 : readingScroll() + el.offsetTop - first.offsetTop);
+      });
+    }
+  }
   renderPresence();
   renderCard();
   renderStop();
@@ -1390,7 +1401,8 @@ function deliverWalkawayUpdate(turnId, preview) {
   if (!walkaway || !turnId) return;
   const isActive = document.visibilityState === "visible";
   const aloud = $("ask-voice")?.getAttribute("aria-pressed") === "true";
-  const willPlayAudio = walkaway.isEnabled() || (isActive && aloud);
+  // Android handles background notifications. Only the owner's voice setting can start playback here.
+  const willPlayAudio = (walkaway.isEnabled() && native.platform !== "android") || (isActive && aloud);
   if (!isActive && walkaway.isEnabled() && preview) {
     walkaway.postLocalUpdate(turnId, preview, { silent: willPlayAudio });
   }
@@ -3358,12 +3370,16 @@ function setupNative() {
       native.share.ack?.(id);
     }
   }));
-  // A tapped update notification opens the conversation and plays the update if it was not heard yet.
+  // Opening an update leaves playback to the Play button.
   off(() => native.background.onOpen?.(({ turn }) => {
     const open = () => {
       for (let i = 0; i < 8 && anythingOpen(); i++) closeTop();
       go("stage");
-      if (turn) window.RookWalkaway?.handleNotificationTap?.(turn);
+      app.notificationTurn = turn;
+      if (app.collapsed) {
+        ui.peeking = ui.view.listen.target === 1;
+        setCollapsed(false);
+      } else renderSoon();
     };
     if (document.visibilityState === "visible") open();
     else document.addEventListener("visibilitychange", open, { once: true });
