@@ -20,6 +20,7 @@ final class RookEvents {
     private static final ScheduledExecutorService READER = Executors.newSingleThreadScheduledExecutor();
     private final Consumer<JSObject> listener;
     private Stream stream;
+    volatile boolean hidden;
 
     private static final class Stream {
         final String id;
@@ -27,6 +28,7 @@ final class RookEvents {
         final Request request;
         String cursor = "";
         long retry = 1000;
+        long backoff;
         boolean opened;
         Call call;
         ScheduledFuture<?> pending;
@@ -84,10 +86,13 @@ final class RookEvents {
                 throw new IOException("Rook did not return an event stream.");
             }
             emit(current, "open", null, false);
-            if (current.opened) emit(current, "snapshot", "{}", false);
+            if (current.opened && !hidden) emit(current, "snapshot", "{}", false);
             current.opened = true;
+            long openedAt = System.nanoTime();
             try (BufferedReader reader = new BufferedReader(response.body().charStream())) {
                 readFrames(current, reader);
+            } finally {
+                if (System.nanoTime() - openedAt >= TimeUnit.SECONDS.toNanos(15)) current.backoff = 0;
             }
         } catch (IOException ignored) {
             // The native stream reconnects after a disconnect, including a read timeout.
@@ -97,7 +102,10 @@ final class RookEvents {
                     current.call = null;
                     emit(current, "error", null, terminal);
                     if (terminal) stream = null;
-                    else schedule(current, current.retry);
+                    else {
+                        schedule(current, Math.max(current.retry, current.backoff));
+                        current.backoff = Math.min(30000, Math.max(2000, current.backoff * 2));
+                    }
                 }
             }
         }
@@ -140,6 +148,8 @@ final class RookEvents {
     }
 
     private synchronized void emit(Stream current, String event, String data, boolean terminal) {
+        // The WebView reads a fresh snapshot and lists on return. Native alerts and speech stay live.
+        if (hidden && (event.equals("presence") || event.equals("center") || event.equals("lists"))) return;
         if (stream == current) {
             listener.accept(new JSObject().put("id", current.id).put("type", event)
                 .put("data", data).put("lastEventId", current.cursor).put("terminal", terminal));

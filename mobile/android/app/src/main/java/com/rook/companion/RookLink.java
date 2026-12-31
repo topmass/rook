@@ -155,7 +155,6 @@ public final class RookLink extends Plugin {
     private void invalidate() {
         revision++;
         cancelAll();
-        RookBackground.reset(getContext());
         notifyListeners("hostChange", state());
     }
 
@@ -323,9 +322,6 @@ public final class RookLink extends Plugin {
                     if (!TOKEN.matcher(token).matches()) throw new IOException("The pairing cookie is missing.");
                     profiles.saveCookie(transfer.profile, token);
                 }
-                if (path.getRawPath().equals("/snapshot") && response.isSuccessful()) {
-                    RookBackground.snapshot(getContext(), body);
-                }
                 JSObject headers = new JSObject();
                 for (String name : Arrays.asList("Content-Type", "Retry-After", "Allow")) {
                     String value = response.header(name);
@@ -432,6 +428,9 @@ public final class RookLink extends Plugin {
         RookBackground.event(getContext(), event);
         notifyListeners("stream", event);
     }
+
+    @Override protected void handleOnStop() { events.hidden = true; }
+    @Override protected void handleOnStart() { events.hidden = false; }
 
     @Override
     protected synchronized void handleOnDestroy() {

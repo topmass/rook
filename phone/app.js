@@ -2242,6 +2242,7 @@ function connect() {
     setConnected(true);
     flush();
     uploadPending();
+    if (native.platform === "android" && document.hidden) return;  // Visibility restores the lists.
     loadWork();  // A change made while the stream was down sends no event.
     window.RookCommand?.onEvent?.("reconnect", {});
   };

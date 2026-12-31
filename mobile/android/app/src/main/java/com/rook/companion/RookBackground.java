@@ -22,19 +22,16 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class RookBackground extends Service {
-    private static final String CHANNEL = "rook-activity";
+    private static final String CHANNEL = "rook-background";
     private static final int NOTIFICATION = 1;
     private static final String UPDATES = "rook-updates";
     private static final int UPDATE = 2;
     static final String OPEN_UPDATE = "com.rook.companion.OPEN_UPDATE";
     private static volatile boolean enabled;
     private static volatile boolean visible;
-    private static String state = "Connected to Rook";
-    private static int flights;
 
     @CapacitorPlugin(name = "RookBackground", permissions = {
         @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
@@ -109,10 +106,18 @@ public final class RookBackground extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int id) {
         if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel channel = new NotificationChannel(CHANNEL, "Rook activity", NotificationManager.IMPORTANCE_LOW);
+            NotificationChannel channel = new NotificationChannel(CHANNEL, "Background updates", NotificationManager.IMPORTANCE_LOW);
+            channel.setSound(null, null);
+            channel.enableVibration(false);
+            channel.setShowBadge(false);
             getSystemService(NotificationManager.class).createNotificationChannel(channel);
         }
-        startForeground(NOTIFICATION, notification(this));
+        Intent launch = new Intent(this, MainActivity.class);
+        PendingIntent open = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE);
+        startForeground(NOTIFICATION, new NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Rook").setContentText("Background updates")
+            .setContentIntent(open).setOngoing(true).setShowWhen(false).setOnlyAlertOnce(true).setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW).setVisibility(NotificationCompat.VISIBILITY_SECRET).build());
         if (!enabled) stopSelf();
         return START_NOT_STICKY;
     }
@@ -129,45 +134,9 @@ public final class RookBackground extends Service {
         super.onDestroy();
     }
 
-    private static synchronized Notification notification(Context context) {
-        Intent intent = new Intent(context, MainActivity.class);
-        PendingIntent open = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE);
-        String count = flights == 1 ? "1 active flight" : flights + " active flights";
-        return new NotificationCompat.Builder(context, CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Rook").setContentText(state + " · " + count).setContentIntent(open)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOngoing(true).setOnlyAlertOnce(true).build();
-    }
-
-    static synchronized void reset(Context context) {
-        state = "Choose a Rook host";
-        flights = 0;
-        update(context);
-    }
-
-    static synchronized void snapshot(Context context, String body) {
-        try {
-            JSONObject snapshot = new JSONObject(body);
-            JSONObject presence = snapshot.optJSONObject("presence");
-            flights = 0;
-            if (presence != null) count(presence.optJSONArray("flights"));
-            JSONArray requests = snapshot.optJSONArray("requests");
-            state = "Connected to Rook";
-            if (requests != null) {
-                for (int i = requests.length() - 1; i >= 0; i--) {
-                    JSONObject turn = requests.optJSONObject(i);
-                    if (turn != null && active(turn.optString("state"))) {
-                        state = "Rook is working";
-                        break;
-                    }
-                }
-            }
-            update(context);
-        } catch (org.json.JSONException ignored) { }
-    }
-
     static synchronized void event(Context context, JSObject event) {
         String type = event.optString("type");
-        if (!type.equals("request") && !type.equals("presence") && !type.equals("notice") && !type.equals("card")) return;
+        if (!type.equals("request") && !type.equals("notice") && !type.equals("card")) return;
         try {
             JSONObject body = new JSONObject(event.optString("data"));
             if (type.equals("card") && body.optString("state").equals("resolved")) {
@@ -175,14 +144,6 @@ public final class RookBackground extends Service {
                 return;
             }
             if (body.optString("route").equals("phone")) alert(context, type, body);
-            if (type.equals("notice") || type.equals("card")) return;
-            if (type.equals("request")) {
-                state = active(body.optString("state")) ? "Rook is working" : "Connected to Rook";
-            } else {
-                JSONObject overlay = body.optJSONObject("overlay");
-                if (overlay != null) count(overlay.optJSONArray("flights"));
-            }
-            update(context);
         } catch (org.json.JSONException ignored) { }
     }
 
@@ -224,22 +185,5 @@ public final class RookBackground extends Service {
             NotificationManagerCompat.from(context).notify(turn.isEmpty() ? "notice" : turn, UPDATE, note);
             NotificationManagerCompat.from(context).notify("summary", UPDATE, summary);
         } catch (SecurityException ignored) { /* The owner took the notification permission away. */ }
-    }
-
-    private static boolean active(String state) {
-        return state.equals("accepted") || state.equals("working") || state.equals("hearing");
-    }
-
-    private static void count(JSONArray rows) {
-        if (rows == null) return;
-        flights = 0;
-        for (int i = 0; i < rows.length(); i++) {
-            JSONObject row = rows.optJSONObject(i);
-            if (row != null && !row.optString("state").equals("landed")) flights++;
-        }
-    }
-
-    private static void update(Context context) {
-        if (enabled) context.getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(context));
     }
 }
