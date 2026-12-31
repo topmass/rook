@@ -552,7 +552,7 @@ class Harness(ABC):
                 argv = [sys.executable, "-I", str(Path(__file__).resolve()), "--agent", json.dumps(env), *argv]
             else:
                 argv = ["env", *(f"{key}={value}" for key, value in env.items()), *argv]
-        if not desk.IS_WINDOWS:  # rook.py handles MAX_ARG_STRLEN and the retry on Linux.
+        if not desk.IS_WINDOWS and "--append-system-prompt" not in argv:
             return argv
         args = LaunchArgs(argv)
         with contextlib.ExitStack() as cleanup:
@@ -566,13 +566,14 @@ class Harness(ABC):
                 if isinstance(self, Claude):
                     args[at] += "-file"
                 args[at + 1] = str(path)
-            if command_units(args) > 32767:
-                raise ValueError("The agent command exceeds the Windows limit of 32,767 UTF-16 units.")
             args.credentials = []
-            for source, target in credentials:
-                account = Credential(source, target)
-                args.credentials.append(account)
-                cleanup.callback(account.close)
+            if desk.IS_WINDOWS:
+                if command_units(args) > 32767:
+                    raise ValueError("The agent command exceeds the Windows limit of 32,767 UTF-16 units.")
+                for source, target in credentials:
+                    account = Credential(source, target)
+                    args.credentials.append(account)
+                    cleanup.callback(account.close)
             args.close = weakref.finalize(args, cleanup.pop_all().close)
             self._pending = weakref.ref(args)
         return args

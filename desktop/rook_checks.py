@@ -1272,6 +1272,14 @@ def check_restart():
             assert len(cuts) == 3 and not (fresh if later else old), (fresh, old)
             assert relay.settings.render(f"{OWNER_START} said: Draw it.") in cuts[0] and '"One."' in cuts[1] and '"Two. Three."' in cuts[1], cuts
             assert "recording" in cuts[2]
+        for length in (6000, 6001):
+            question = "x" * length
+            (STATE / "turns.jsonl").write_text(row(120, "request", turn="d", text=question, source="typed"))
+            fresh, old = restart_cuts(now - 50)
+            expected = "x" * 6000 + (" (cut)" if length > 6000 else "") + "\nYou had not answered it."
+            assert not old and fresh[0].endswith(expected)
+            request = dict(at=now - 120, source="typed", state="open", text=question, answer=None, tools="", tools_known=True)
+            assert Companion.describe_cut(None, request)[1].endswith(expected)
         # A planned stop's rows and fields change nothing the turn log's readers find, the record's fallback included.
         (STATE / "turns.jsonl").write_text("\n".join(row(ago, *rest[:1], **rest[1]) for ago, *rest in [
             (800, "service_started", {}), (120, "request", {"turn": "d", "text": "Draw it.", "source": "spoken"}),
@@ -2931,7 +2939,10 @@ def check_agent():
                 c.check_argv, c.check_env = launched[-1], spawned[-1].get("env") or {}
                 c.warming = False
                 if kind in ("claude", "pi"):
-                    session_prompt = launched[0][launched[0].index("--append-system-prompt") + 1]
+                    flag = "--append-system-prompt-file" if kind == "claude" else "--append-system-prompt"
+                    path = Path(launched[0][launched[0].index(flag) + 1])
+                    assert path.parent == _desk.runtime_dir() / "rook-prompts" and path.stat().st_mode & 0o777 == 0o600
+                    session_prompt = path.read_text(encoding="utf-8")
                     if kind == "pi":
                         c.harness.running = None  # The setup turn's end, so the next turn goes out at once.
                 elif kind == "antigravity":
@@ -3136,17 +3147,18 @@ def check_agent():
                     end = with_own.index("Always answer in metric.") + len("Always answer in metric.")
                     start = with_own.rindex("\n\n", 0, with_own.index("'s own instructions for you follow, from "))
                     assert with_own[:start] + with_own[end:] == bare, kind  # Only the file's part, at the prompt's end.
-                    # A NUL byte, or a prompt past one command-line argument's limit on an agent that takes it as one,
-                    # leaves the file out for that start with one line saying why, never the file's words.
-                    for content, left_out in (("Metric.\0Never.\n", True),
-                                              ("Metric. " * 17000, kind in ("claude", "pi"))):
+                    # A NUL still rejects the file. A prompt larger than one Linux argument keeps every instruction.
+                    for content, left_out in (("Metric.\0Never.\n", True), ("Metric. " * 17000, False)):
                         ROOK_AGENTS_MD.write_text(content)
                         import contextlib
                         import io
                         err = io.StringIO()
                         with contextlib.redirect_stderr(err):
-                            _, sp, _ = await start_session(kind)
+                            launched, sp, _ = await start_session(kind)
                         ROOK_AGENTS_MD.unlink()
+                        if not left_out:
+                            assert len(sp.encode()) > 131072 and content.strip() in sp
+                            assert all("Metric." not in arg for arg in launched.check_argv)
                         assert (sp == bare) is left_out and ("Metric." in sp) is not left_out, kind
                         assert (str(ROOK_AGENTS_MD) in err.getvalue()) is left_out and "Metric" not in err.getvalue()
                 # A workspace skill that is not UTF-8 still starts the session, its body read as the agent would.
@@ -4690,6 +4702,10 @@ def check_agent():
                 global PERSONALITY
                 real_personality = PERSONALITY
                 PERSONALITY = Path(folder) / "personality-tokens.md"
+                PERSONALITY.write_text("x" * 20001)
+                cuts = []
+                await start_session("claude", log_rows=cuts)
+                assert ("personality_cut", {"chars": 20001, "kept": 18000}) in cuts
                 PERSONALITY.write_text("Call ⟦owner⟧ by ⟦his⟧ first name. My rook:rook note stays.\n")
                 prefs_path.write_text("Send ⟦owner⟧'s builds to Opus. Prefer rook:rook for voices.\n")
                 # Only Rook's own words name skills as the agent lists them. The person's personality, preferences,
@@ -4979,7 +4995,7 @@ def check_agent():
             extra = Path(plugs2[1])
             assert json.loads((extra / ".claude-plugin/plugin.json").read_text())["name"] == "rook-user"
             assert (extra / "skills").is_symlink() and os.readlink(extra / "skills") == str(fake_rook_skills)
-            # An unwritable runtime folder logs the error type only and falls back to the plain Claude command.
+            # Claude can start without generated settings only when it can still read a private prompt file.
             if os.geteuid() != 0:
                 import contextlib
                 import io
@@ -4989,7 +5005,20 @@ def check_agent():
                     os.environ["XDG_RUNTIME_DIR"] = str(ro_runtime)
                     err = io.StringIO()
                     with contextlib.redirect_stderr(err):
+                        try:
+                            harness.Claude().command("PROMPT", {}, "s", ROOT / "plugin", ())
+                        except PermissionError:
+                            pass
+                        else:
+                            raise AssertionError("Claude started without a private prompt file")
+                        ro_runtime.chmod(0o700)
+                        (ro_runtime / "rook-prompts").mkdir(mode=0o700)
+                        ro_runtime.chmod(0o500)
                         argv3 = harness.Claude().command("PROMPT", {}, "s", ROOT / "plugin", ())
+                    path = Path(argv3[argv3.index("--append-system-prompt-file") + 1])
+                    assert path.read_text() == "PROMPT" and "PROMPT" not in argv3
+                    argv3.close()
+                    assert not path.exists()
                     plugs3 = [argv3[i + 1] for i in range(len(argv3) - 1) if argv3[i] == "--plugin-dir"]
                     assert plugs3 == [str(ROOT / "plugin")] and "--settings" not in argv3, argv3
                     logged = err.getvalue().strip()
@@ -5239,7 +5268,7 @@ def check_agent():
             # and preserves custom user edits.
             house_style = (ROOT / "prompts/house-style.md").read_text()
             assert "spoken aloud through text-to-speech" in house_style
-            assert "Send exact verbatim words to agents, scoped to each project." in house_style
+            assert "Send exact verbatim words to agents, scoped to each project, with no length limit." in house_style
             assert "Translate every agent update into plain English." in house_style
             for old_bullet in PROMOTED_STARTER_BULLETS:
                 upgraded = upgrade_starter_personality("# Title\n\n" + old_bullet + "\n")
@@ -5523,7 +5552,7 @@ print(json.dumps({{"type": "result", "is_error": "FAIL" in text, "result": "Fork
         assert argv[argv.index("--tools") + 1] == "" and "--strict-mcp-config" in argv, argv
         assert "--disable-slash-commands" in argv and argv[-2:] == ["--output-format", "json"], argv
         for tool_flag in ("--mcp-config", "--plugin-dir", "--permission-prompt-tool", "--allowedTools",
-                          "--append-system-prompt", "--input-format"):
+                          "--append-system-prompt", "--append-system-prompt-file", "--input-format"):
             assert tool_flag not in argv, (tool_flag, argv)
         assert not (folder / f"{fork}.jsonl").exists() and not (folder / fork).exists()  # The copy is gone.
         assert (folder / "main-1.jsonl").read_text() == "the live session\n"  # The live session is untouched.
@@ -6746,6 +6775,14 @@ def check_speech():
 
     async def run():
         assert len(answers) >= 30
+        from unittest.mock import AsyncMock
+        local, *_ = make_companion()
+        local.ask = AsyncMock(return_value={"ok": True})
+        body = "Full request. " * 2000 + "Final instruction."
+        assert (await local.request("ask --no-image", body))["ok"]
+        local.ask.assert_awaited_once_with(body, image=False, test=False, side=False)
+        opening = "The report includes " + "all the details " * 12 + "here."
+        assert report_lead(opening + " Next sentence.") == opening
         # 1. All answers across all five chunkings: compare old and new side by side.
         for name, answer, expects_earlier in answers:
             steps = 3 if "{step" in answer else 0
@@ -6766,6 +6803,9 @@ def check_speech():
                     assert not any(m.get("packed") for _, m in old_speaks), (name, mode, old_speaks)
                 if name in ("pass_bare", "pass_dot", "pass_ellipsis", "pass_md", "pass_step", "pass_para"):
                     assert new_speaks == [] and old_speaks == [], (name, mode, new_speaks)
+                elif name == "over_limit":
+                    assert new_text == answer.split("\n\n", 1)[0] == new_resp["spoken"]
+                    assert new_resp["spoken_cut"] is False
                 elif name == "pass_para_spoken":
                     assert new_text == "Nothing to report." and new_resp["text"] == "Nothing to report."
                 elif name == "pass_lead_question":
@@ -18674,11 +18714,11 @@ def check_phone_voice():
         parsed = json.loads(done.stdout)
         return parsed["streams"][0]["codec_name"], float(parsed["format"]["duration"])
 
-    # Text limit unit assertions (matches say's SPOKEN_SENTENCES cap + RENDER_TEXT_LIMIT).
+    # The first paragraph stays whole up to the render limit.
     assert render_text("PASS") == ""
     assert render_text("{step 2} Hello there.") == "Hello there."
     many = " ".join(f"Sentence {i}." for i in range(20))
-    assert "The rest is in the written answer." in render_text(many)
+    assert render_text(many + "\n\nWritten.") == many
     assert len(render_text("a" * (RENDER_TEXT_LIMIT + 500))) == RENDER_TEXT_LIMIT
 
     async def run():
@@ -23767,7 +23807,7 @@ def check_desktop():
                     cp.exit.set()
                     await cp.launch_agent()
                     if kind == "claude":
-                        return launched[0][launched[0].index("--append-system-prompt") + 1]
+                        return Path(launched[0][launched[0].index("--append-system-prompt-file") + 1]).read_text(encoding="utf-8")
                     if kind == "antigravity":
                         list(cp.harness.handle({"id": 1, "result": {}}))
                         req = next(m for m in written if m.get("method") == "session/new")

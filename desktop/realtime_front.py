@@ -35,8 +35,9 @@ ROOT = Path(__file__).resolve().parent.parent
 PERSONALITY = desk.LazyPath(lambda: desk.config_dir() / "rook/personality.md")
 OWNER_SKILLS = desk.LazyPath(lambda: desk.config_dir() / "rook/skills")
 REALTIME_TURNS = desk.LazyPath(lambda: desk.state_dir() / "rook/realtime-turns.jsonl")
-PERSONALITY_LIMIT = 12000
+PERSONALITY_LIMIT = 20000
 SEED_TURNS_LIMIT = 25
+SEED_FULL_TURNS = 6
 DEFAULT_URL = "http://127.0.0.1:8089/v1"
 DEFAULT_MODEL = "realtime1-mini-thinker"
 DEFAULT_REASONING_BUDGET = 512
@@ -45,7 +46,7 @@ DEFAULT_T3_MODE = "single_thread"
 SINGLE_THREAD_OMITTED_TOOLS = frozenset({"launch_t3_thread"})
 DEFAULT_COMPACT_TOKENS = 150000
 BUDGET_DONE_MARKER = "Enough thinking."
-MAX_TOOL_ROUNDS = 10
+MAX_TOOL_ROUNDS = 16
 FRONT_PROMPT_FILE = "prompts/realtime-front.md"
 SINGLE_THREAD_SECTION_MARKER = "## Single-thread T3 delegation"
 FULL_T3_BLOCK_START = "You have full T3 Code MCP delegation tools directly"
@@ -54,7 +55,9 @@ HANDOFF_SECTION_MARKER = "## Silent Handoff Prefix"
 BACKEND_SILENT_PREFIX = (
     "Silent action-only handoff from Rook's live voice front end. Execute the requested actions, tool calls, "
     "planning, or agent delegations silently. Do not address the owner directly or add conversational filler. "
-    "Return only a brief plain-English summary of what you did and the exact current state.\n\n"
+    "Give the voice front end enough detail to report what you did and the current state accurately. "
+    "Distinguish work you sent, started, or steered from work that finished or deployed. "
+    "The voice front end keeps the spoken reply concise. Use no em dashes, en dashes, or semicolons.\n\n"
 )
 
 
@@ -199,11 +202,7 @@ def _parse_skill_frontmatter(path):
     head = match.group(1)
     name_m = re.search(r"^name:\s*(.+)$", head, re.M)
     name = name_m.group(1).strip().strip("\"'") if name_m else Path(path).parent.name
-    desc = baseline.frontmatter_description(text)
-    first = re.split(r"(?<=[.!?])\s+", desc, maxsplit=1)[0].strip() if desc else ""
-    if len(first) > 180:
-        first = first[:177].rstrip() + "..."
-    return name, first
+    return name, baseline.frontmatter_description(text)
 
 
 def _skill_section(root=ROOT, owner=None, pronouns=None):
@@ -477,8 +476,13 @@ def load_realtime_turns(limit: int = SEED_TURNS_LIMIT, path=None) -> list[dict]:
         except json.JSONDecodeError:
             continue
         if isinstance(row, dict) and row.get("user") and row.get("assistant"):
+            try:
+                at = float(row.get("at") or 0.0)
+                time.localtime(at)
+            except (ValueError, TypeError, OverflowError, OSError):
+                continue
             rows.append({
-                "at": float(row.get("at") or 0.0),
+                "at": at, "source": row.get("source", "spoken"),
                 "origin": "voice",
                 "user": str(row["user"]).strip(),
                 "assistant": str(row["assistant"]).strip(),
@@ -508,19 +512,48 @@ def _clean_seed_reply(text: str) -> str:
     return clean_spoken(text)
 
 
+def seed_exchanges(entries, *, limit=SEED_TURNS_LIMIT, full=SEED_FULL_TURNS):
+    """Keep the latest answered owner exchanges and intervening events in chronological order."""
+    ordered = sorted(entries, key=lambda item: item["at"])
+    owners, picked = [], []
+    previous = None
+    for item in ordered:
+        if item.get("source", "spoken") in ("spoken", "typed"):
+            key = (int(item["at"] // 3), " ".join(item["user"].split()).casefold())
+            if key == previous and item.get("origin") != picked[owners[-1]].get("origin"):
+                if item.get("origin") == "voice":
+                    picked[owners[-1]] = item
+                continue
+            previous = key
+            owners.append(len(picked))
+        picked.append(item)
+    first = owners[-limit] if len(owners) >= limit else 0
+    recent = set(owners[-full:])
+    owner_set = set(owners)
+    for i in range(first, len(picked)):
+        item = picked[i]
+        if i in recent:
+            yield item
+            continue
+        user, answer = item["user"], item.get("spoken") or item["assistant"]
+        if i not in owner_set:
+            user = user.strip().split("\n", 1)[0][:200]
+        elif len(user) > 300:
+            user = user[:300] + " (cut)"
+        if len(answer) > 1200:
+            answer = answer[:1200] + " (cut)"
+        yield {**item, "user": user, "assistant": answer}
+
+
 def build_seed_history(entries: list[dict], *, limit: int = SEED_TURNS_LIMIT, now: float | None = None) -> list[dict]:
     """Merge chronological turns from voice and main Rook into one read-only background context pair."""
-    ordered = sorted((e for e in entries if (e.get("user") or "").strip() and (e.get("assistant") or "").strip()),
-                     key=lambda e: float(e.get("at") or 0.0))
-    deduped = []
-    for item in ordered:
-        key = (int(float(item.get("at") or 0.0) // 3), " ".join(item["user"].split()).casefold())
-        if deduped and deduped[-1][0] == key:
-            if item.get("origin") == "voice":
-                deduped[-1] = (key, item)
-            continue
-        deduped.append((key, item))
-    picked = [item for _, item in deduped[-limit:]]
+    cleaned = []
+    for item in entries:
+        user = " ".join((item.get("user") or "").split())
+        reply = _clean_seed_reply(item.get("assistant"))
+        if user and reply and item.get("source", "spoken") in ("spoken", "typed"):
+            cleaned.append({**item, "at": float(item.get("at") or 0.0), "user": user, "assistant": reply})
+    picked = list(seed_exchanges(cleaned, limit=limit))
     if not picked:
         return []
     lines = [
@@ -533,15 +566,10 @@ def build_seed_history(entries: list[dict], *, limit: int = SEED_TURNS_LIMIT, no
     for item in picked:
         stamp = _format_seed_time(float(item.get("at") or 0.0), now=now)
         origin = item.get("origin") or "main"
-        user = " ".join(item["user"].split())
-        reply = _clean_seed_reply(item["assistant"])
-        if not reply:
-            continue
+        user, reply = item["user"], item["assistant"]
         tools = [t for t in (item.get("tools") or ()) if t]
         tool_tag = f" [tools: {', '.join(tools)}]" if tools else ""
         lines.append(f"- [{stamp}, {origin}] Owner: {user}\n  Rook{tool_tag}: {reply}")
-    if len(lines) == 1:
-        return []
     return [
         {"role": "user", "content": "\n".join(lines)},
         {"role": "assistant", "content": "Understood. I have the recent conversation timeline."},
@@ -1969,7 +1997,7 @@ class RealtimeFront:
                 else:
                     failed_audio.append(sentence)
 
-            outcomes, manifest, seen = [], [], set()
+            outcomes, manifest, seen, completed = [], [], set(), []
             acted = False
             reminder_failed = False
             interrupted = False
@@ -2064,12 +2092,26 @@ class RealtimeFront:
                             raise ValueError("The server returned no answer.")
                         messages.append({"role": "assistant", "content": spoken or "PASS"})
                         break
-                    if round_no == MAX_TOOL_ROUNDS:
-                        raise ValueError("The voice agent reached its tool limit.")
-                    messages.append({"role": "assistant", "content": spoken, "tool_calls": calls})
-                    round_terminal_only = bool(calls) and not followup
                     restricted = followup or bool(handoffs) or any(
                         status == "uncertain" for _, _, status in outcomes)
+                    if round_no == MAX_TOOL_ROUNDS:
+                        # An uncertain send must never become a fresh action on Main Rook.
+                        if not restricted:
+                            use("handoff_to_rook")
+                            show_status("thinking", TOOL_ACTIVITY["handoff_to_rook"])
+                            result = await self._call("handoff_to_rook", {
+                                "instruction": (f"{turn_context.raw_text}\n\nRealtime reached its limit of {MAX_TOOL_ROUNDS} "
+                                                "tool rounds. Finish the remaining work. Never repeat a completed or uncertain action."),
+                                "context": json.dumps({"completed_calls": completed, "dispatch_outcomes": outcomes,
+                                                       "pending_calls": [call["function"] for call in calls]}, ensure_ascii=False),
+                            }, handoffs, False, turn_context)
+                            if result.get("accepted"):
+                                outcomes.append(("handoff_to_rook", "Main Rook", "handed_off"))
+                        spoken = dispatch_receipt(outcomes) or ("" if followup else "I couldn't finish that request.")
+                        messages.append({"role": "assistant", "content": spoken or "PASS"})
+                        break
+                    messages.append({"role": "assistant", "content": spoken, "tool_calls": calls})
+                    round_terminal_only = bool(calls) and not followup
                     round_had_error = False
                     for call in calls:
                         if stale():
@@ -2085,6 +2127,7 @@ class RealtimeFront:
                             if not isinstance(args, dict):
                                 raise ValueError("Arguments must be a JSON object.")
                         except (TypeError, ValueError) as exc:
+                            args = function.get("arguments")
                             result = {"error": f"Invalid tool arguments: {exc}"}
                             round_had_error = True
                             if name in ("send_to_t3_thread", "launch_t3_thread", "handoff_to_rook"):
@@ -2128,7 +2171,9 @@ class RealtimeFront:
                             tool_ms_total += (time.monotonic() - tool_began) * 1000
                             if (name in self.actions or mutating_t3) and isinstance(result, dict) and result.get("ok"):
                                 self._remember(name, f"{result.get('title', '')} {json.dumps(args, ensure_ascii=False)}")
-                            if name == "read_clipboard" and result.get("kind") == "image" and result.get("use_handoff"):
+                            if restricted and isinstance(result, dict) and result.get("use_handoff"):
+                                result = {"error": "Further actions are paused for this turn."}
+                            elif name == "read_clipboard" and result.get("kind") == "image" and result.get("use_handoff"):
                                 img_bytes = result.pop("image_bytes", None)
                                 use("handoff_to_rook")
                                 result = await self._call("handoff_to_rook", {
@@ -2189,10 +2234,13 @@ class RealtimeFront:
                                     outcomes.append((kind, target, status))
                                     if result.get("notice"):
                                         round_terminal_only = False
+                                    if status == "uncertain":
+                                        restricted = True
                                     if status in ("failed", "uncertain"):
                                         round_had_error = True
                         if name == "add_mailbox_reminder" and not result.get("ok"):
                             reminder_failed = True
+                        completed.append({"tool": name, "arguments": args, "result": result})
                         messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result)})
                     if interrupted:
                         break
@@ -2305,7 +2353,7 @@ async def _check_companion():
                settings=settings, relay=Mock(settings=settings), OWNER=settings.OWNER_TOKEN,
                OWNER_START=settings.OWNER_START_TOKEN,
                messages=Mock(), DIAGRAM_MARK=re.compile("never"), undiagrammed=str, unmarked=str, spoken_lead=str,
-               passed=is_pass, speech=Mock(shown=str), lead_sentences=list, SPOKEN_SENTENCES=1,
+               passed=is_pass, speech=Mock(shown=str),
                failure_line=Mock(return_value="Failed."), SIGNIN_ERROR=re.compile("never"))
     exec(compile(tree, str(path), "exec"), env)
     c = Mock(loop=asyncio.get_running_loop(), waiters={}, backend_silent_turns=set(), handsoff_turns=set(),
@@ -2945,10 +2993,16 @@ async def _check():
     # Verify House Style, personality.md weaving, medium-voice senses, skills, and live personality hot-reload.
     pers_path = Path(PERSONALITY)
     pers_path.parent.mkdir(parents=True, exist_ok=True)
+    pers_path.write_text("a" * 20000)
+    assert _read_personality() == "a" * 20000
+    pers_path.write_text("a" * 14000 + "b" * 2001 + "c" * 4000)
+    assert _read_personality() == "a" * 14000 + "\n\n[...cut: kept 14,000+4,000 of 20,001 characters.]\n\n" + "c" * 4000
     pers_path.write_text("Keep replies crisp and warm with a dry sense of humor.\n")
     owner_skill = Path(OWNER_SKILLS) / "coffee" / "SKILL.md"
     owner_skill.parent.mkdir(parents=True, exist_ok=True)
-    owner_skill.write_text("---\nname: coffee\ndescription: \"Brew notes for ⟦owner⟧.\"\n---\n# Coffee\n")
+    description = "Brew notes for ⟦owner⟧. " + "Full details. " * 16 + "Final step."
+    owner_skill.write_text(f'---\nname: coffee\ndescription: "{description}"\n---\n# Coffee\n')
+    assert _parse_skill_frontmatter(owner_skill) == ("coffee", description)
     for name, file in _context_files().items():
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(f"Sample {name}. Full context preserved.")
@@ -3006,7 +3060,16 @@ async def _check():
     main_rows = [{"at": now - 2970 + i * 60, "origin": "main", "user": f"Main Q {i}",
                   "assistant": f"Architect has it.\n\n**Sent to [Architect: rook](x) (delivery: started).**",
                   "tools": ["mcp__t3__t3_thread_send"]} for i in range(15)]
-    seed_history = build_seed_history(voice_rows + main_rows, limit=25, now=now)
+    # Of 30 exchanges, 5 fall outside the seed and 19 keep compact requests and replies.
+    for item in voice_rows + main_rows:
+        item["user"] += " " + "q" * 300 + " end question"
+        item["assistant"] = "a" * 1200 + " end reply " + item["assistant"]
+    duplicate = {**voice_rows[-1], "origin": "main", "assistant": "Duplicate reply."}
+    seed_history = build_seed_history(voice_rows + main_rows + [duplicate], now=now)
+    timeline = seed_history[0]["content"]
+    assert timeline.count("end question") == timeline.count("end reply") == 6
+    assert timeline.count(" (cut)") == 38 and "Duplicate reply." not in timeline
+    assert "Voice Q 2 " not in timeline and "Main Q 2 " in timeline
     assert len(seed_history) == 2 and seed_history[0]["role"] == "user" and seed_history[1]["role"] == "assistant"
     assert "last 25 turns" in seed_history[0]["content"]
     assert "Realtime mode is already active right now." in seed_history[0]["content"]
@@ -3237,6 +3300,31 @@ async def _check():
                 assert "Checks passed." in requests[-1]["messages"][-1]["content"]
                 assert speech[count:] == ([] if is_pass(update) else [
                     ("Checks passed.", {"details": "Checks passed.", "answer": True})])
+            # The model can answer after 16 tool rounds. A further call goes to Main Rook exactly once.
+            reads = [{"tool_calls": [call("get_rook_status")]} for _ in range(16)]
+            backend = AsyncMock(return_value={"ok": True, "summary": "Done."})
+            with patch.object(front, "dispatch_backend", backend), patch.object(front, "_complete_stream") as complete:
+                complete.side_effect = [*reads, {"content": "Done."}]
+                result = await front.handle_turn(words)
+                assert result["tools"] == ["get_rook_status"] * 16 and result["spoken"] == "Done."
+                backend.assert_not_awaited()
+                complete.side_effect = [*reads, {"tool_calls": [direct]}, {"content": "PASS"}]
+                result = await front.handle_turn(words)
+                await asyncio.gather(*front.active_handoffs)
+                assert result["ok"] and result["telemetry"]["rounds"] == 17
+                assert result["tools"] == ["get_rook_status"] * 16 + ["handoff_to_rook"]
+                assert result["spoken"] == "Working on that now." and len(result["handoffs"]) == 1
+                backend.assert_awaited_once()
+                assert backend.await_args.args[0].startswith(words) and "16 tool rounds" in backend.await_args.args[0]
+                context = json.loads(backend.await_args.kwargs["context"])
+                assert context["completed_calls"] == [{"tool": "get_rook_status", "arguments": {}, "result": {}}] * 16
+                assert context["pending_calls"] == [direct["function"]]
+                with patch.object(front, "t3_send_cb", AsyncMock(return_value={"uncertain": True, "title": "Build"})) as uncertain:
+                    complete.side_effect = [{"tool_calls": [direct, hand]}, *reads]
+                    result = await front.handle_turn(words)
+                    uncertain.assert_awaited_once()
+                    assert result["ok"] and not result["handoffs"] and "couldn't confirm" in result["spoken"]
+                    backend.assert_awaited_once()
             replies.extend([{"tool_calls": [call("open_url", url=url)]}, {"content": "PASS"}])
             await front._turn("Completion update", details="Done.")
             assert json.loads(requests[-1]["messages"][-1]["content"]) == {
@@ -3616,8 +3704,8 @@ async def _check():
             assert def_res["deferred"] and not delivered_marks and len(front_def._deferred_updates) == 1
             assert events[-1][1]["why"] == ["recording"]
             speak_allowed[0] = True
-            replies.append({"tool_calls": [call("send_to_t3_thread", thread_id="t1", machine="workstation-pc",
-                                                verbatim_words="Check status.")]})
+            replies.extend([{"tool_calls": [call("send_to_t3_thread", thread_id="t1", machine="workstation-pc",
+                                                 verbatim_words="Check status.")]}, ["disconnect"]])
             r_rec = await front_def.handle_turn("Tell Architect to check status.", source="typed")
             assert r_rec["ok"] and r_rec["spoken"] == "I sent that to Architect."
             await asyncio.gather(*list(front_def.active_handoffs), return_exceptions=True)

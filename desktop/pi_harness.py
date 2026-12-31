@@ -568,14 +568,22 @@ def check():
         assert json.loads((home / "settings.json").read_text()) == {
             "defaultModel": "llamacpp", "httpProxy": "http://proxy:1",
             "shellCommandPrefix": "export PI_CODING_AGENT_DIR=" + shlex.quote(str(base / "agent")) + "\nset -o pipefail"}
-        assert "--model" not in argv and "--thinking" not in argv and "a full Pi session" in argv[-1]
-        assert argv[-1].endswith(TOOLS_LINE)
+        path = Path(argv[argv.index("--append-system-prompt") + 1])
+        assert path.parent == base / "run/rook-prompts" and path.stat().st_mode & 0o777 == 0o600
+        prompt = path.read_text(encoding="utf-8")
+        assert "--model" not in argv and "--thinking" not in argv and "a full Pi session" in prompt
+        assert prompt.endswith(TOOLS_LINE)
+        chosen.launched()
+        del argv
+        assert path.exists()
+        chosen.finish_launch()
+        assert not path.exists()
         assert core({"t3": {}}, ("t3_thread_launch",)) == ["read", "bash", "edit", "write", "mcp__t3__t3_thread_list",
                                                             "mcp__t3__t3_thread_read", "mcp__t3__t3_thread_send",
                                                             "mcp__t3__t3_pending_request", "codemode"]
         # The prompt comes rendered from rook.py, where the person's notes pass as they are: no second render here.
         argv = chosen.command("a full Claude Code session. Notes: ⟦owner⟧ likes tea.", {}, "s", None, ())
-        assert argv[-1] == "a full Pi session. Notes: ⟦owner⟧ likes tea." + TOOLS_LINE, argv[-1]
+        assert Path(argv[-1]).read_text(encoding="utf-8") == "a full Pi session. Notes: ⟦owner⟧ likes tea." + TOOLS_LINE
         argv = Pi("server-pc/llamacpp", "high").command("a full Claude Code session, that your session start message "
                                                         "names", {}, "s", None, ())
         assert argv[argv.index("--model") + 1] == "server-pc/llamacpp" and argv[argv.index("--thinking") + 1] == "high"
@@ -882,6 +890,7 @@ def real_check(real_pi, base):
     names = [tool["function"]["name"] for tool in json.loads(tools.pop())]
     assert names == ["read", "bash", "edit", "write", "codemode", *(f"mcp__t3__{t}" for t in T3_CORE)], names  # As sent.
     first = requests[0][2]
+    assert "a full Pi session" in first and "rook-prompts/" not in first
     assert "MARKER" not in first and "marker" not in first, [m for m in first.split('"') if "MARKER" in m or "marker" in m][:5]
     assert "mcp__t3__t3_project_list" in said(requests[2]) and "t3_project_delete" not in said(requests[2]), said(requests[2])
     assert "t3_project_list ok" in said(requests[3]) and "t3_thread_send ok" in said(requests[4])

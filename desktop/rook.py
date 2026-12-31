@@ -188,9 +188,6 @@ MODEL_PREFERENCES = _desk.LazyPath(lambda: Path(os.environ.get("XDG_CONFIG_HOME"
 MODEL_PREFERENCES_LIMIT = 8000  # Characters. Holds the preferences table many times over; more is cut.
 # The person's own instructions for Rook, an optional file. They join the system prompt at each session start.
 ROOK_AGENTS_MD = _desk.LazyPath(lambda: Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "rook/AGENTS.md")
-# Linux's limit on one command-line argument, its closing NUL included: MAX_ARG_STRLEN, 32 pages of 4 KiB
-# (include/uapi/linux/binfmts.h). Claude Code and Pi take the system prompt as one argument.
-MAX_ARG_STRLEN = 131072
 # The owner's own skills for Rook, beside personality.md and model-preferences.md. Empty until they add one.
 SKILLS = _desk.LazyPath(lambda: Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "rook/skills")
 # Ordered prompt slots spliced into the system prompt at launch; active plugins fill them via desktop/plugin_loader.py.
@@ -704,8 +701,6 @@ WOW_START = ("find_npc", "find_quest", "find_item", "find_price")  # The lookups
 PLUGIN_SECONDS = 5  # The longest an agent launch waits for plugin resolution; then it starts with none.
 # Measured with english_7m_2026-10 and the alba voice; finished speech refines it.
 SECONDS_PER_CHAR = 0.047
-# The owner hears the whole first paragraph. Only a paragraph longer than this many sentences is cut, and the cut is logged.
-SPOKEN_SENTENCES = 12
 # A step mark in the answer: "{step 2}" lights step 2 of the scene when the sentence that carries it starts to play.
 # Braces never occur in spoken prose, so a mark cannot be mistaken for text. Marks never reach speech, panel or log.
 STEP_MARK = re.compile(r"\{\s*step\s*(\d+)\s*\}[ \t]*", re.IGNORECASE)
@@ -748,7 +743,7 @@ AUDIO_DIR = _desk.LazyPath(lambda: INBOX.with_name("rook-phone-audio"))
 SHOTS_DIR = _desk.LazyPath(lambda: INBOX.with_name("rook-shots"))
 SHOTS_KEEP = 8
 _SHOT_INIT_LOCK = threading.Lock()
-RENDER_TEXT_LIMIT = 2000  # Characters after spoken_lead's SPOKEN_SENTENCES cap.
+RENDER_TEXT_LIMIT = 2000
 RENDER_SPEECH_SECONDS = 60  # Bound on one render_speech() wait.
 # Phone audio transcription through the live recogniser: bounds on size, decoded length, chunk, and total wait.
 TRANSCRIBE_MAX_BYTES = 25 * 1024 * 1024
@@ -831,6 +826,7 @@ PRESENCE_SAVE_SECONDS = 30
 # A request, speech or recording that a stop cut off is news for this long. Older, the startup turn gives it as
 # context only.
 CUT_SECONDS = 600
+UNANSWERED_LIMIT = 6000
 # An unprompted turn that waits this long for Rook to be idle or for a call to end gets a log row that says why.
 WAIT_LOG_SECONDS = 5
 # A plugin's hold command, such as a game's "in a fight" test, gets this long to answer, and holds a routine update
@@ -1357,12 +1353,8 @@ def discard_recording(capture, abort=False):
 
 
 def spoken_lead(answer):
-    """The whole first paragraph, which the prompt keeps short. Only a runaway paragraph is cut, and then the owner hears
-    that the rest is written, and the response row counts what was cut."""
-    sentences = lead_sentences(answer)
-    if len(sentences) <= SPOKEN_SENTENCES:
-        return " ".join(sentences)
-    return " ".join(sentences[:SPOKEN_SENTENCES] + ["The rest is in the written answer."])
+    """The owner hears the whole first paragraph."""
+    return " ".join(lead_sentences(answer))
 
 
 def undiagrammed(text):
@@ -1405,7 +1397,7 @@ def replay_thinking(rng):
 
 
 def render_text(text):
-    """One spoken piece for render_speech(): strip marks, cap to spoken_lead's sentences and RENDER_TEXT_LIMIT."""
+    """One spoken piece for render_speech(): strip marks and keep up to RENDER_TEXT_LIMIT characters of the first paragraph."""
     if not isinstance(text, str):
         return ""
     cleaned = spoken_lead(unmarked(text)).strip()
@@ -1886,8 +1878,6 @@ def first_sentence(text):
         sentences = lead_sentences(candidate)
         if not sentences:
             continue
-        if len(sentences) > SPOKEN_SENTENCES:
-            return None
         first = " ".join(sentences)
         if not unmarked(first) or passed(unmarked(first)):
             continue
@@ -1937,11 +1927,8 @@ def never_onboarded():
     return True
 
 
-def recent_exchanges(limit=25, full=6):
-    """Return the last answered exchanges from the debug log as text, oldest first. Claude Code keeps
-    no session on disk, because it would store every screenshot, so the log carries the conversation.
-    Only exchanges the owner spoke or typed count toward limit. Their newest full exchanges keep their length. Older ones
-    keep the start of their words and the spoken answer. A turn that was not the owner's keeps one line and the spoken answer."""
+def recent_exchanges(limit=realtime_front.SEED_TURNS_LIMIT, full=realtime_front.SEED_FULL_TURNS):
+    """Restore Main Rook's log and completed voice turns when a session starts cold."""
     exchanges = {}
     for line in log_tail():
         try:
@@ -1958,36 +1945,26 @@ def recent_exchanges(limit=25, full=6):
                 if source == "typed" and any(words in text.lower() for words in (
                         "typed by the build thread", "build thread test", "typed test from the build thread")):
                     source = "test"
-                who = SPEAKERS.get(source, f"Not {OWNER}, from a part of you the replay does not know")
-                exchanges[row["turn"]] = {"at": row.get("at", ""), "who": who, "text": row.get("text", "")}
+                try:
+                    stamp = datetime.fromisoformat(row.get("at", "")).timestamp()
+                except (ValueError, TypeError, OSError, OverflowError):
+                    stamp = 0
+                exchanges[row["turn"]] = {"at": stamp, "source": source, "origin": "main", "user": text}
             # Older rows logged every unprompted turn as spoken, and the next row said what it was.
             case "inbox" | "startup" | "watch" | "event" | "status" | "timer" | "job" if row.get("turn") in exchanges:
-                exchanges[row["turn"]]["who"] = SPEAKERS[row["event"]]
+                exchanges[row["turn"]]["source"] = row["event"]
             case "response" if row.get("status") in ("completed", "success") and row.get("spoken"):
                 for turn in row.get("turns") or ():
                     if turn in exchanges:
-                        exchanges[turn].update(answer=row.get("text") or "", spoken=row["spoken"])
-    answered = [exchange for exchange in exchanges.values() if "answer" in exchange]
-    owner_turns = [at for at, exchange in enumerate(answered) if exchange["who"] in (SPEAKERS["spoken"], SPEAKERS["typed"])]
-    owner_set = set(owner_turns)
-    first, recent = (owner_turns[-limit] if len(owner_turns) >= limit else 0), (owner_turns[-full] if len(owner_turns) >= full else 0)
+                        exchanges[turn].update(assistant=row.get("text") or row["spoken"], spoken=row["spoken"])
+    answered = [exchange for exchange in exchanges.values() if "assistant" in exchange]
+    answered.extend(realtime_front.load_realtime_turns(limit=limit))
     replay = []
-    for at, exchange in enumerate(answered[first:], first):
-        try:
-            stamp = datetime.fromisoformat(exchange["at"]).timestamp()
-            when = time.strftime("%Y-%m-%d ", time.localtime(stamp)) + relay.time_of_day(stamp)
-        except ValueError:
-            when = "unknown time"
-        text, answer = exchange["text"], exchange["answer"]
-        if at not in owner_set:  # News, reports and restarts: one line, and what the owner heard.
-            text = text.strip().split("\n", 1)[0][:200]
-            answer = exchange["spoken"]
-            answer = answer if len(answer) <= 1200 else answer[:1200] + " (cut)"
-        elif at < recent:
-            text = text if len(text) <= 300 else text[:300] + " (cut)"
-            answer = exchange["spoken"]
-            answer = answer if len(answer) <= 1200 else answer[:1200] + " (cut)"
-        replay.append(f"[{when}] {exchange['who']}: {text}\nYou answered: {answer}")
+    for exchange in realtime_front.seed_exchanges(answered, limit=limit, full=full):
+        stamp = exchange["at"]
+        when = time.strftime("%Y-%m-%d ", time.localtime(stamp)) + relay.time_of_day(stamp) if stamp else "unknown time"
+        who = SPEAKERS.get(exchange["source"], f"Not {OWNER}, from a part of you the replay does not know")
+        replay.append(f"[{when}] {who}: {exchange['user']}\nYou answered: {exchange['assistant']}")
     return replay
 
 
@@ -2163,7 +2140,7 @@ def restart_cuts(started):
             text = row.get("text") or ""
             cuts.append((at, relay.settings.render(f"At {relay.time_of_day(at, seconds=True)}, "
                                                    f"{SPEAKERS.get(row.get('source', 'spoken'), 'a part of you')}: ")
-                             + f"{text if len(text) <= 1200 else text[:1200] + ' (cut)'}\nYou had not answered it."))
+                             + f"{text if len(text) <= UNANSWERED_LIMIT else text[:UNANSWERED_LIMIT] + ' (cut)'}\nYou had not answered it."))
     if stop and stop[1].get("unheard"):
         heard = stop[1].get("heard")
         cuts.append((stop[0], "Your voice was speaking when you stopped. "
@@ -2583,10 +2560,9 @@ def thread_name(title, entry, project, thread, listed=None):
     return mailbox.thread_label(builds.get(thread) or listed or title or entry.get("title"), project, thread)
 
 
-def report_lead(text, limit=160):
+def report_lead(text):
     """A report's first sentence, for a title line."""
-    first = re.split(r"(?<=[.!?])\s", " ".join(str(text).split()), maxsplit=1)[0]
-    return first if len(first) <= limit else first[:limit].rsplit(" ", 1)[0] + "…"
+    return re.split(r"(?<=[.!?])\s", " ".join(str(text).split()), maxsplit=1)[0]
 
 
 def held_review(event, source, text, run=None):
@@ -4764,8 +4740,8 @@ class Companion:
         except OSError:
             personality = ""
         if len(personality) > PERSONALITY_LIMIT:
-            self.log("personality_cut", chars=len(personality), kept=PERSONALITY_LIMIT)
             head, tail = int(PERSONALITY_LIMIT * 0.7), int(PERSONALITY_LIMIT * 0.2)  # Hermes keeps 70% head, 20% tail.
+            self.log("personality_cut", chars=len(personality), kept=head + tail)
             personality = (personality[:head] + f"\n\n[...cut: kept {head:,}+{tail:,} of {len(personality):,} characters. "
                            f"Read {PERSONALITY} for the middle, and tell {OWNER} the file is over its limit.]\n\n"
                            + personality[-tail:])
@@ -4968,20 +4944,17 @@ class Companion:
                   # The memory section holds the person's remembered facts, so it passes as it is.
                   + ((own_memory or render(
                      "Your memory is the agent memory folder that your session start message names, or that "
-                     f"{memory.agents_dir() / 'bin/memory-dir'} prints. Before "
-                     f"you answer from memory, read the notes that relate. When {OWNER} states a goal or a "
-                     f"standing preference, or asks you to remind {pn('him')} of something, save it with "
-                     f"{memory.agents_dir() / 'bin/remember'} \"<fact and why>\". Keep notes short.\n\n")) + render(
-                  f"You can search your past conversations with {OWNER} and your memory notes in one step: run "
-                  f"{_desk.python_exe()} {ROOT}/desktop/recall.py search followed by a few words. It prints the "
-                  "matching note passages and the matching turns, each with its date, who said it, and the words "
-                  f"around the match. Search before you answer when {OWNER} refers to an earlier conversation, a "
-                  "decision, a person, a place or a fact that is not in your memory index or in the recent "
-                  "conversation you were given. Search also before you say that you do not know or do not remember "
-                  f"something {pn('he')} may have told you before. Use two to four distinctive words, such as names "
-                  "and key terms, not a whole sentence. When nothing matches, try other words once, then say what you "
-                  "could not find. Do not search when your index or the recent conversation already answers it, or "
-                  "for general knowledge.\n\n") if memory_on else "") + render(
+                     f"{memory.agents_dir() / 'bin/memory-dir'} prints. Read the relevant notes before you answer from memory. "
+                     f'Run {memory.agents_dir() / "bin/remember"} "<fact and why>" to save a note.\n\n')) + render(
+                  f"Your memory folder keeps what will help you serve {OWNER} across sessions. "
+                  f"Save what {OWNER} asks you to remember. Use your judgment about other facts, goals and preferences worth saving. "
+                  "Include the detail you will need later. Never store secrets. "
+                  "The MEMORY.md index loads every session and stays under 200 lines and 25 KB. "
+                  "Topic notes hold the full details. Nightly dreaming consolidates related notes and keeps the index current.\n\n"
+                  f"Run {_desk.python_exe()} {ROOT}/desktop/recall.py search with your search terms to find past conversations and notes. "
+                  "It shows matching passages with dates, speakers and surrounding words. "
+                  f"When {OWNER} refers to something missing from the index or recent conversation, search before you answer. "
+                  "Choose the terms and follow any leads that could help. Check before saying you cannot remember something.\n\n") if memory_on else "") + render(
                   "While the nightly_reflection setting is on, as it is by default, a reflection pass reviews your "
                   "own work each night. Its brief and its ledger of what it raised "
                   f"are brief.md and ledger.md in {_desk.state_dir() / 'rook/reflection'}. When {OWNER} asks what the "
@@ -5035,7 +5008,7 @@ class Companion:
             own = ROOK_AGENTS_MD.read_text(errors="replace").strip()
         except OSError:
             own = ""
-        if "\0" in own:  # No command line takes a NUL byte, so the agent could not start with it.
+        if "\0" in own:
             print(f"rook: {ROOK_AGENTS_MD} holds a NUL byte, so this start leaves it out.", file=sys.stderr)
             own = ""
         if own:
@@ -5077,10 +5050,6 @@ class Companion:
             env["TMPDIR"] = str(tmp)  # In RAM: Codex opens a temporary file at start, in /var/tmp otherwise.
         try:
             argv = self.harness.command(prompt + own, servers, self.session, ROOT / "plugin", T3_DENIED)
-            if own and _desk.IS_LINUX and any(len(os.fsencode(str(arg))) >= MAX_ARG_STRLEN for arg in argv):
-                print(f"rook: {ROOK_AGENTS_MD} makes the prompt too long for one command-line argument of "
-                      f"{self.harness.name}, so this start leaves it out.", file=sys.stderr)
-                argv = self.harness.command(prompt, servers, self.session, ROOT / "plugin", T3_DENIED)
             self.agent_env = env  # A side fork (item 6) runs with the same environment.
             agent = await asyncio.create_subprocess_exec(
                 *argv,
@@ -6599,7 +6568,7 @@ class Companion:
                                 and self.latest_turn in self.pending_turns and self.capture_finished.is_set()):
                             failed = failure_line(getattr(self, "agent_name", None), self.harness.name, error)
                             self.log("response", turns=sorted(self.pending_turns), status=message.get("subtype"),
-                                     text=error, spoken=None, spoken_cut=0,
+                                     text=error, spoken=None, spoken_cut=False,
                                      seconds=round(time.monotonic() - self.turn_started, 1), tools=self.turn_tools,
                                      first_speech=self.first_speech, failure=failed)
                             self.stop_turn()  # The setup turn failed its sign-in: the owner's turn would fail the same.
@@ -6701,7 +6670,7 @@ class Companion:
                     self.log("response", turns=completed, status=message.get("terminal_reason") or
                              message.get("subtype"), text=answer,
                              spoken=spoken_lead(answer) if answer and not message.get("is_error") else None,
-                             spoken_cut=max(0, len(lead_sentences(answer)) - SPOKEN_SENTENCES) if answer else 0,
+                             spoken_cut=False,
                              seconds=round(time.monotonic() - self.turn_started, 1), tools=self.turn_tools,
                              first_speech=self.first_speech, failure=failed or None)
                 for turn in completed:  # A merged owner answer never becomes a handoff summary.
@@ -7920,7 +7889,7 @@ class Companion:
             if self.side_task is asyncio.current_task():
                 self.side_task = None
             self.log("response", turns=[turn], status=status, text=answer if status == "success" else None,
-                     spoken=spoken if status == "success" and spoken else None, spoken_cut=0,
+                     spoken=spoken if status == "success" and spoken else None, spoken_cut=False,
                      seconds=round(time.monotonic() - began, 1), tools=[], first_speech=None, failure=None)
             if status == "success":
                 self.journal_write("answer", [turn], answer)
@@ -10375,7 +10344,7 @@ class Companion:
             return {"ok": True, "revoked": await self.phone.revoke(arg.split(" ", 1)[1].strip())}
         if verb == "ask":
             flags = arg.split()
-            return await self.ask(body.strip()[:20000], image="--no-image" not in flags, test="--test" in flags,
+            return await self.ask(body.strip(), image="--no-image" not in flags, test="--test" in flags,
                                   side="--side" in flags)
         if verb == "surface":
             return await self.surface_request(arg.strip(), body.strip())
@@ -15982,7 +15951,8 @@ class Companion:
         if row["state"] == "hearing":
             return (row["at"], "A recording from the phone was lost before you understood it.")
         render = relay.settings.render  # Rook's own words fill in. What was asked and said passes as it is.
-        asked = row["text"] if len(row["text"]) <= 1200 else row["text"][:1200] + " (cut)"
+        limit = 1200 if row["answer"] is not None and not row["draft"] else UNANSWERED_LIMIT
+        asked = row["text"] if len(row["text"]) <= limit else row["text"][:limit] + " (cut)"
         said = render(f"At {relay.time_of_day(row['at'], seconds=True)}, {SPEAKERS.get(row['source'], 'a part of you')}: ") \
             + f"{asked}\n"
         if row["answer"] is not None and not row["draft"]:

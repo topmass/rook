@@ -244,11 +244,10 @@ def startup_prompt(python_exe, relay_path):
     # Keep the exact phrase "that your session start message names" so Antigravity's prompt table still matches.
     parts = [
         f"Your memory folder is {mem_dir}, used instead of any folder that your session start message names. "
-        "Before you answer from memory, read the relevant .md notes in that folder. "
-        "When the user states a goal, fact, or standing preference, or asks you to remember something, "
-        f'save it right away by running {python_exe} {relay_path} remember "<fact and why>". '
-        "That command appends to incoming.jsonl and returns at once with no model call; a nightly tidy "
-        "folds incoming entries into notes and keeps MEMORY.md current. Keep notes short and never store secrets."
+        "Read the relevant .md notes before you answer from memory. "
+        f'Run {python_exe} {relay_path} remember "<fact and why>" to save a note. '
+        "The command adds it to incoming.jsonl immediately without a model call. "
+        "Nightly dreaming moves those entries into topic notes."
     ]
     if index_text:
         parts.append("--- Memory index (MEMORY.md) ---\n" + index_text + "\n--- End of memory index ---")
