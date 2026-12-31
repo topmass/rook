@@ -9,7 +9,7 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/rook_icon"
+        android:icon="@mipmap/ic_launcher"
         android:label="Rook"
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/AppTheme.NoActionBar"
