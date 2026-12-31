@@ -3487,10 +3487,13 @@ def _build_threads_prompt_section():
         "A follow-up goes to the "
         "thread that already holds that work. A question to look into, even about your voice or "
         "tools, is research: answer it yourself or follow the rook:delegate skill's research steps. "
-        f"Only changes to you and diagnoses of your code go to a build thread. The brief gives {OWNER}'s words as you heard "
+        f"Only changes to you and diagnoses of your code go to a build thread. Outgoing briefs have no length limit: "
         # No clientRequestId: T3 drops a send whose id it saw before, so a reused id loses a send unseen, while a
         # duplicate after a lost result is visible in the thread.
-        f"them, what you think {pn('he means', 'they mean')}, and anything you saw or know that the builders need. Send "
+        f"quote {OWNER}'s words verbatim without summarizing or trimming nuance, and put what you think "
+        f"{pn('he means', 'they mean')}, related context, history, marked assumptions, non-prescriptive "
+        f"considerations, and anything you saw or checked separately in Rook's reading to fill gaps without "
+        f"dictating how to build it. Send "
         f"it with t3_thread_send in auto mode to that build thread's id, with no clientRequestId. {ids}. Use that id "
         "even when your thread directory lacks the thread or lists it as settled, and never start another build "
         "thread for it. Begin the brief with \"New work on Rook's list: <a name of three to six words>.\" "

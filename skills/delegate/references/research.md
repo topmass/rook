@@ -20,7 +20,7 @@ Research goes through T3, like all other agent work. Each run is a new thread in
 Use brief.md's rules and template, with these lines in place of Goal and Constraints:
 
 ```text
-Goal: Research this question and report: <the question in one or two sentences>. A good answer contains: <for example "a recommendation with the two or three facts that decide it" or "a yes or no, with the source">.
+Goal: Research this question and report: <the full question and all relevant context, with no length limit>. A good answer contains: <for example "a recommendation with the two or three facts that decide it" or "a yes or no, with the source">.
 
 Constraints: Only read and report. Change no file outside this project's folder, open no pull request, push nothing, and save no memory note. Mark every statement as verified, with its source, or as inferred, or as unknown. Your last message is the whole report, because Rook reads only that message, not the thread's history. Keep it under 400 words.
 ```

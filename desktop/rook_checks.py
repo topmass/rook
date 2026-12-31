@@ -2205,6 +2205,19 @@ def check_restart():
             assert "Fable is thread mcp:t-f on " in full_sec and "lists it as settled" in full_sec, full_sec
             assert "New work on Rook's list: <a name" in full_sec and "docs/build-thread.md" in full_sec
             assert "Never add, lower or change" in full_sec and "private AGENTS.md" in full_sec
+            assert "Outgoing briefs have no length limit" in full_sec
+            brief_doc = (ROOT / "skills/delegate/references/brief.md").read_text(encoding="utf-8")
+            research_doc = (ROOT / "skills/delegate/references/research.md").read_text(encoding="utf-8")
+            for stale in (
+                "Most briefs run 15 to 30 lines",
+                "the outcome in one sentence",
+                "one or two sentences of short assumptions",
+                "short technical assumptions for the worker",
+                "restated in one or two sentences",
+            ):
+                assert stale not in brief_doc, stale
+            assert "the question in one or two sentences" not in research_doc
+            assert "Outgoing briefs have no length limit" in brief_doc
         finally:
             watch.socket.gethostname = old_host
             relay.settings.CONFIG = relay.CONFIG = old_cfg
