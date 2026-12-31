@@ -14,11 +14,14 @@ astra  = { provider = "codex",       id = "gpt-6.3-astra",     spoken = "Astra 6
 terra  = { provider = "codex",       id = "gpt-6.1-terra",     spoken = "Terra 6.1" }
 luna   = { provider = "codex",       id = "gpt-6-luna",        spoken = "Luna 6",     max_effort = "max" }
 neon   = { provider = "antigravity", id = "gemini-4-neon",     spoken = "Neon",       max_effort = "xhigh" }
+# Use Pi's configured model for recall, or set families.pi.id to a provider/model pair.
+pi     = { provider = "pi",          id = "default",           spoken = "Pi default" }
 
 [providers]
 claudeAgent = { option = "effort",          cli = "claude", herdr = "claude" }
 codex       = { option = "reasoningEffort", cli = "codex",  herdr = "codex" }
 antigravity = { option = "thought_level",   cli = "agy",    herdr = "agy" }
+pi          = { option = "thinking",        cli = "pi",     herdr = "pi" }
 
 [roles]
 # Bread-and-butter do-it-all: UI/frontend, taste, implementation, agentic architecture, subagent orchestration
@@ -48,6 +51,9 @@ orchestrate_mixed = ["fable:high", "opus:high", "neon:high"]
 
 # Background Rook orchestrator threads that handle multi-step tasks end to end
 background        = ["opus:high", "neon:high", "sol:high"]
+
+# Read-only answers from memory notes and past conversations. Nightly dreams use separate settings.
+recall            = ["terra:medium", "sonnet:medium", "neon:medium"]
 
 # Standing starter threads, started only when the owner asks (relay.py starter new)
 lead              = ["opus:high", "neon:high", "sol:high"]

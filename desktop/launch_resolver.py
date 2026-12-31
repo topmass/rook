@@ -89,6 +89,7 @@ def parse_prefs_rows(markdown, today):
     work_names = {"rook's build thread": "rook_build", "build thread": "build", "builders": "build",
                   "background": "background", "background agent": "background",
                   "background orchestrator": "background", "background tasks": "background",
+                  "memory recall": "recall", "recall agent": "recall",
                   "build thread subagents": "build_subagents", "ui design": "design_ui", "3d design": "design_3d",
                   "machine learning": "ml", "planning": "plan_lead", "plan review": "plan_review",
                   "pr review": "pr_review", "research swarms": "research_swarm"}
@@ -237,7 +238,7 @@ def resolve_runtime_mode(explicit, *, config, machine, permission_mode, link_acc
 
 
 def resolve_standing_thread(role, explicit_model, new_thread, project, machine, roster_rows, config):
-    if explicit_model or new_thread or role in ("research", "research_swarm", "background"):
+    if explicit_model or new_thread or role in ("research", "research_swarm", "background", "recall"):
         return None
     template = config.get("launch", {}).get("standing", {}).get(role)
     starter = {"plan_lead": "architect", "design_ui": "designer", "design_3d": "designer", "lead": "build"}.get(role, role)
@@ -554,9 +555,13 @@ def check():
     assert not plan(role="architect")["redirected"] and lifecycle({})["thread_reuse"] == "topic"
     facts["thread_reuse"] = "standing"
     assert plan(role="architect")["thread_id"] == "t"
-    config["launch"]["standing"]["background"] = "Architect: {project}"
-    config["projects"]["Example"]["background_thread"] = "t"
-    assert not plan(role="background")["redirected"]
+    snap["providers"]["codex"]["models"].append(data["families"]["terra"]["id"])
+    for role in ("background", "recall"):
+        config["launch"]["standing"][role] = "Architect: {project}"
+        config["projects"]["Example"][role + "_thread"] = "t"
+        assert not plan(role=role)["redirected"]
+    assert plan(role="recall")["modelSelection"] == models.selection(models.pick(data, "terra", "medium"))
+    snap["providers"]["codex"]["models"].pop()
     assert plan(project="Example", machine="second", model="sole")["project_id"] == "p2"
     assert plan(project="sample", machine="Other", new_thread=True)["runtimeMode"] == "auto"
     assert plan(role="architect", new_thread=True)["generateTitle"]

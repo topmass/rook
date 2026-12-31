@@ -795,7 +795,8 @@ def render_brief_block(data=None, have=None):
     singles = []
     for pair in ((("build", "Build"), ("design_ui", "UI design")), (("design_3d", "3D design"),),
                  (("backend", "Backend with no AI in it"),), (("writing", "Writing"), ("ml", "machine learning")),
-                 (("bulk", "Bulk fixes"), ("research", "research")), (("research_swarm", "Research swarms"),)):
+                 (("bulk", "Bulk fixes"), ("research", "research")), (("research_swarm", "Research swarms"),),
+                 (("recall", "Read-only recall of memory notes and past conversations"),)):
         picks = [name(role) for role, _ in pair]
         if len(set(picks)) == 1:
             singles.append(f"{' and '.join(label for _, label in pair)}: {picks[0]}.")
@@ -1251,6 +1252,8 @@ def check():
     assert got(every, "background") == ("opus", "high")
     assert got({"antigravity", "codex"}, "background") == ("neon", "high")
     assert got({"codex"}, "background") == ("sol", "high")
+    assert got({"claudeAgent", "antigravity"}, "recall") == ("sonnet", "medium")
+    assert got({"antigravity"}, "recall") == ("neon", "medium")
     # pick: a role, a family, a family at an effort, a role at an effort, and refusals with their reasons.
     assert (lookup(data, "sol", every)["id"], lookup(data, "sol", every)["effort"]) == ("gpt-6.2-sol", "high")
     assert lookup(data, "Sol:xhigh", every)["effort"] == "xhigh" and lookup(data, "build:medium", every)["effort"] == "medium"
@@ -1286,6 +1289,7 @@ def check():
     for words in ("## Model routing", "Build and UI design: Opus 5.5 high.", "3D design: Opus 5.5 high.",
                   "Backend with no AI in it: Sol 6.2 high.", "Writing and machine learning: Neon high.",
                   "Bulk fixes and research: Terra 6.1 high.", "Research swarms: Luna 6 max.",
+                  "Read-only recall of memory notes and past conversations: Terra 6.1 medium.",
                   "Post-work checker: first of Neon high, Sol 6.2 high, Terra 6.1 high, Opus 5.5 high that did not do "
                   "the work.", "Pre-PR review: first of Opus 5.5 high, Neon high, Astra 6.3 high, Sol 6.2 high that did "
                   "not do the work.", "Planning: Fable 5.2 high writes the plan, Astra 6.3 high reviews and adds notes, "
@@ -1305,13 +1309,13 @@ def check():
         assert own != OWN and OWN.parent != base, "The check writes only in its scratch folder."
         # available: the CLI on PATH, T3's Antigravity bridge, and available = false over an installed CLI.
         assert available(data, which=lambda cli: None, acp=base / "acp") == set()
-        assert available(data, which=lambda cli: f"/bin/{cli}", acp=base / "acp") == every
+        assert available(data, which=lambda cli: f"/bin/{cli}", acp=base / "acp") == every | {"pi"}
         (base / "acp").touch()
         assert available(data, which=lambda cli: None, acp=base / "acp") == {"antigravity"}
         own.write_text("# Mine.\n[providers.codex]\navailable = false\n\n[providers.claudeAgent]\navailable = true\n")
         mine = load(own)
         assert mine["providers"]["codex"] == {**data["providers"]["codex"], "available": False}, mine["providers"]
-        assert available(mine, which=lambda cli: f"/bin/{cli}", acp=base / "none") == {"claudeAgent", "antigravity"}
+        assert available(mine, which=lambda cli: f"/bin/{cli}", acp=base / "none") == {"claudeAgent", "antigravity", "pi"}
         assert available(mine, which=lambda cli: None, acp=base / "none") == {"claudeAgent"}
         # set: comments and other keys stay, the line is replaced in place or added, and the file parses back.
         own.write_text("# The owner's routes.\n[roles]\n# Reviews.\npr_review = [\"sol:high\"]  # since Monday\n\n"
