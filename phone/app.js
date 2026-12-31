@@ -607,6 +607,12 @@ function isSilentPass(x) {
   return !isHumanExchange(x) && typeof x.answer === "string" && x.answer.trim().toUpperCase() === "PASS";
 }
 
+// A background turn's PASS, or a draft still on its way to it, as session.py's _is_real_proactive_draft reads drafts.
+function isPassing(x, text) {
+  const upper = String(text ?? "").trim().toUpperCase().replace(/[.!]$/, "");
+  return !isHumanExchange(x) && Boolean(upper) && "PASS".startsWith(upper);
+}
+
 // The owner's words fold behind a pill: spoken asks start folded, typed ones open (ASK_FOLD, keyed on source, never on
 // voice). The full words always stay in the page, and the owner's choice survives every redraw.
 const ASK_FOLD = { spoken: true, typed: false };
@@ -1636,7 +1642,7 @@ function drawCaption() {
   const draft = x?.turn && !x.answer ? app.drafts.get(x.turn) : null;
   let words = x ? plainWords(x.answer ?? draft ?? "") : "";
   // What the voice says, or will say, shows only as it is said, never ahead of it or again after it.
-  if (x && (awaitsVoice(x) || spoken.turn === x.turn)) words = "";
+  if (x && (awaitsVoice(x) || spoken.turn === x.turn || isPassing(x, x.answer ?? draft))) words = "";
   const live = voice.playing || app.rook === "speaking" || Date.now() - captionAt < CAPTION_SECONDS * 1000;
   line.hidden = !words || !live || !$("shell").classList.contains("collapsed");
   if (line.hidden) return;
