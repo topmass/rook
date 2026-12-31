@@ -2638,6 +2638,39 @@ def check_agent():
         assert ids == [1] and told.startswith("The export is fixed.\n\n") and "fix the export. Live since" in told, told
         assert await c.with_work("timer", "Tea.", []) == ("Tea.", None)  # Nothing read, so nothing awaited.
         assert await c.with_work("inbox", "Again.", [{"machine": here, "thread": "t-a"}], ids) == ("Again.", [])
+        # Optional thread_context injects on watch/inbox/batch/nudge (and subagent parent), deduplicates in a batch,
+        # stays completely absent when empty, and never appears in waiting_block on normal owner turns.
+        with work.changing(STATE / "work.json") as data:
+            work.append_thread_context(work.find(data, 1), "Owner wants export numbers rounded cleanly.", time.time())
+            work.append_thread_context(work.find(data, 5), "Parent task context for child subagent.", time.time())
+        ctx_seen = set()
+        told_ctx, _ = await c.with_work("inbox", "Export note.", [{"machine": here, "thread": "t-a"}], ids, ctx_seen)
+        assert "Thread context (Rook's own note" in told_ctx and "Owner wants export numbers rounded cleanly." in told_ctx, told_ctx
+        told_dup, _ = await c.with_work("inbox", "Second note.", [{"machine": here, "thread": "t-a"}], ids, ctx_seen)
+        assert "Thread context (" not in told_dup, told_dup  # Deduplicated within one batch.
+        told_empty, _ = await c.with_work("inbox", "No context here.", [{"machine": here, "thread": "t-d"}])
+        assert told_empty == "No context here.", told_empty  # Zero bytes injected when unused.
+        told_child, _ = await c.with_work(
+            "watch", "Child finished.", [time.time(), lambda: None, {
+                "machine": here, "thread": "t-child-1", "parent_machine": here, "parent_thread": "t-c"}])
+        assert "Parent task context for child subagent." in told_child, told_child
+        told_herdr, _ = await c.with_work(
+            "watch", "Herdr finished.", [time.time(), lambda: None, {
+                "machine": here, "thread": "herdr:h-agent",
+                "thread_context": [{"at": time.time(), "text": "Herdr task why."}]}])
+        assert "Herdr task why." in told_herdr, told_herdr
+        nudge_blk = c.nudge_context({"id": "mb-n1", "work_id": 1, "thread": "t-a", "machine": here, "detail": ""}, time.time())
+        assert "Owner wants export numbers rounded cleanly." in nudge_blk
+        nudge_msg = nudge_text({"id": "mb-n1", "summary": "Review export", "detail": "", "asked_at": None,
+                                "checkin_count": 0}, 0, context_block=nudge_blk)
+        assert "Owner wants export numbers rounded cleanly." in nudge_msg
+        herdr_mb = observe_item("needs", None, {
+            "machine": here, "thread": "herdr:h-agent", "title": "h-agent", "report": "Approve?",
+            "pending_count": 1, "observed_at": time.time(),
+            "thread_context": [{"at": time.time(), "text": "Herdr task why."}]})
+        assert herdr_mb and "Herdr task why." in (herdr_mb.get("detail") or "")
+        wb = waiting_block([herdr_mb], time.time())
+        assert "Herdr task why." not in wb and "Thread context (" not in wb, wb
         # A promise on each: the one whose entry the owner hears closes with it, the other stays open.
         c.journal = journal.Journal(STATE / "promises/mailbox.db").open()
         journal.with_sends(c.journal.file, journal.add_promise, 1, "Tell when the export lands.")

@@ -196,7 +196,7 @@ def change(entry, fields, by, now):
                 entry["machine"] = one_line(value)
             elif not isinstance(entry.get("machine"), str) or not entry["machine"].strip():
                 entry["machine"] = _local_machine()
-        elif key in ("brief", "name"):  # A name stays as written, so the thread's exact match still finds it.
+        elif key in ("brief", "name", "thread_context"):  # Keep raw text and structured notes uncut.
             entry[key] = name_form(value) if key == "name" else value
         else:
             entry[key] = one_line(value) if isinstance(value, str) else value
@@ -247,13 +247,135 @@ INTERNAL_NUDGE = re.compile(r"^\s*(?:nudge\s+from\s+rook|rook\s+internal\s+nudge
 # Boilerplate headers in handoff briefs that should never become the entry's displayed wish or title.
 BOILERPLATE_LINE = re.compile(
     r"^(?:"
-    r"(?:[^\n:]{1,40}['’]s\s+)?(?:verbatim\s+)?words(?:\s*\([^)]*\))?:?"
+    r"(?:[^\n:]{1,40}['’]s\s+)?(?:(?:verbatim|exact)\s+)?words(?:\s*\([^)]*\))?:?"
     r"|rook['’]s\s+reading(?:\s+and\s+[^\n:]{1,40})?:?"
     r"|from\s+rook(?:,[^\n]*)?\.?"
     r"|this\s+(?:is\s+a\s+new\s+request\s+in\s+this\s+thread|continues\s+the\s+work\s+above)\.?"
     r")\s*$",
     re.I,
 )
+# Top-level optional Thread context: section inside a handoff brief, ending only at the next brief header.
+THREAD_CONTEXT_START = re.compile(r"^[ \t]*thread[ \t]+context:[ \t]*(.*)$", re.I)
+THREAD_CONTEXT_STOP = re.compile(
+    r"^[ \t]*(?:"
+    r"goal:|rook['’]s[ \t]+reading:|what[ \t]+rook[ \t]+saw|project[ \t]+rules:|constraints:"
+    r"|authorized[ \t]+by:|decision[ \t]+rule:|[^\n:]{1,40}[ \t]+confirmed:"
+    r"|[^\n:]{1,40}[ \t]+said(?:[ \t]+earlier)?:|\[[^\]]+\][ \t]+[^\n:]{1,40}[ \t]+said[ \t]+earlier:"
+    r"|when[ \t]+you[ \t]+finish\b|you[ \t]+run[ \t]+on\b|end[ \t]+it[ \t]+with[ \t]+these[ \t]+short[ \t]+lines"
+    r"|tested:|not[ \t]+tested:|links:|deployed[ \t]+to:|show:|decision[ \t]+needed:|---+[ \t]*$"
+    r")",
+    re.I,
+)
+QUOTED_SPEECH_LINE = re.compile(r"^[ \t]*(?:\[[^\]]+\][ \t]+)?[^\n:]{1,40}[ \t]+said(?:[ \t]+earlier)?:[ \t]*[\"“]", re.I)
+
+
+def extract_thread_context(message):
+    """Extract an optional top-level Thread context: block verbatim from a raw brief, with no character limit.
+    Ignores quoted speech lines and fenced code blocks, and keeps multi-paragraph blocks intact until the next brief header."""
+    text = str(message or "")
+    lines = text.splitlines()
+    collecting, collected, in_fence = False, [], False
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            if collecting:
+                collected.append(line.rstrip())
+            continue
+        if in_fence:
+            if collecting:
+                collected.append(line.rstrip())
+            continue
+        if not collecting:
+            if QUOTED_SPEECH_LINE.match(line):
+                continue
+            match = THREAD_CONTEXT_START.match(line)
+            if match:
+                collecting = True
+                if match[1].strip():
+                    collected.append(match[1].strip())
+        else:
+            if THREAD_CONTEXT_STOP.match(line):
+                break
+            collected.append(line.rstrip())
+    result = "\n".join(collected).strip()
+    return result or None
+
+
+def valid_thread_context(notes):
+    """Return validated [{at, text}] thread_context entries, silently ignoring malformed values."""
+    if not isinstance(notes, list):
+        return []
+    out = []
+    for item in notes:
+        if not isinstance(item, dict):
+            continue
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        at = item.get("at")
+        stamp = float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+        out.append({"at": stamp, "text": text.strip()})
+    return out
+
+
+def append_thread_context(entry, text, now):
+    """Append one timestamped thread_context note verbatim onto an entry, skipping an exact trailing repeat."""
+    clean = str(text or "").strip()
+    if not clean:
+        return
+    notes = valid_thread_context(entry.get("thread_context"))
+    if notes and notes[-1]["text"] == clean:
+        entry["thread_context"] = notes
+        return
+    notes.append({"at": now, "text": clean})
+    entry["thread_context"] = notes
+
+
+def _context_when(at, now):
+    if at is None:
+        return "Earlier"
+    label = when(at, now)
+    if time.strftime("%Y%m%d", time.localtime(at)) == time.strftime("%Y%m%d", time.localtime(now)):
+        return f"Today at {label}"
+    return label
+
+
+def format_thread_context(notes, now=None):
+    """Render thread_context notes for an incoming thread update, or "" when empty."""
+    valid = valid_thread_context(notes)
+    if not valid:
+        return ""
+    now = time.time() if now is None else now
+    lines = ["Thread context (Rook's own note from when this task started, not from the thread):"]
+    for item in valid:
+        lines.append(f"- {_context_when(item['at'], now)}: {item['text']}")
+    return "\n".join(lines)
+
+
+def context_for_entries(entries):
+    """Collect validated thread_context notes across matching work entries in chronological order."""
+    collected, seen = [], set()
+    for entry in entries or ():
+        if not isinstance(entry, dict):
+            continue
+        for item in valid_thread_context(entry.get("thread_context")):
+            key = (item["at"], item["text"])
+            if key not in seen:
+                seen.add(key)
+                collected.append(item)
+    return collected
+
+
+def context_for_thread(data, machine, thread, preferred_entries=()):
+    """Collect thread_context for one (machine, thread): prefer explicit unheard/matched entries, else its active open
+    entry. Never pulls context from an unrelated closed entry."""
+    if preferred_entries:
+        if notes := context_for_entries(preferred_entries):
+            return notes
+    if not thread or not isinstance(data, dict):
+        return []
+    entry = open_for_thread(data, machine, thread)
+    return valid_thread_context(entry.get("thread_context")) if entry else []
 
 
 def is_boilerplate(text):
@@ -338,9 +460,14 @@ def for_send(data, tool, machine, thread, title, message, key, by, now, project=
     such as a follow-up or a correction, joins the thread's newest open entry, and adds one when the thread has no open
     entry, so every send has its entry and a busy thread is always on the list."""
     machine = _machine_name(machine)
+    ctx = extract_thread_context(message)
     if (number := named(message)) and (entry := find(data, number)):
+        if ctx:
+            append_thread_context(entry, ctx, now)
         return entry
     if entry := next((e for e in data["entries"] if key and e.get("send") == key), None):
+        if ctx:
+            append_thread_context(entry, ctx, now)
         return entry
     mine = [e for e in data["entries"] if e["machine"] == machine and thread and e["thread"] == thread]
     if tool == "t3_pending_request":
@@ -351,9 +478,13 @@ def for_send(data, tool, machine, thread, title, message, key, by, now, project=
         entry = untaken[-1] if untaken else None
     else:
         if entry := next((e for e in reversed(mine) if is_open(e) and e["state"] in OPEN), None):
+            if ctx:
+                append_thread_context(entry, ctx, now)
             return entry
         if INTERNAL_NUDGE.search(str(message or "")) and (
                 entry := next((e for e in reversed(mine) if is_open(e)), None)):
+            if ctx:
+                append_thread_context(entry, ctx, now)
             return entry
     fields = {key_: value for key_, value in from_send(message).items() if value}
     if entry:
@@ -362,6 +493,8 @@ def for_send(data, tool, machine, thread, title, message, key, by, now, project=
                 entry[field] = value
     else:
         entry = add(data, {**fields, "project": project, "thread": thread, "title": title, "machine": machine}, by, now)
+    if ctx:
+        append_thread_context(entry, ctx, now)
     entry["send"] = key
     return entry
 
@@ -1301,6 +1434,56 @@ def check():
         assert (e_comp_old["state"], e_comp_old["closed_by"]) == ("done", "completed") and not is_open(e_comp_old), e_comp_old
         assert e_comp_fresh["state"] == "running" and is_open(e_comp_fresh), e_comp_fresh
         assert e_comp_stale_ts["state"] == "running" and is_open(e_comp_stale_ts), e_comp_stale_ts
+        # BOILERPLATE_LINE skips "exact words" headers so the real request becomes wish/display_title.
+        assert is_boilerplate("Owner's exact words:")
+        assert is_boilerplate("Owner's exact words (across two consecutive turns on his phone):")
+        exact_brief = ("New work on Rook's list: Exact words test.\n\n"
+                       "Owner's exact words (across two turns):\n\"Make the sidebar wider.\"\n")
+        assert from_send(exact_brief)["wish"] == "Make the sidebar wider.", from_send(exact_brief)
+        # Optional Thread context: extraction keeps multi-paragraph notes verbatim with no character limit, ignores
+        # quoted speech and fenced blocks, survives briefs over BRIEF, appends on steers, and injects nothing when absent.
+        assert extract_thread_context("Owner said: \"Maybe call it Thread context: foo\"\n\nGoal: Test.") is None
+        assert extract_thread_context("```text\nThread context: inside fence\n```\nGoal: Test.") is None
+        long_ctx = ("First paragraph about why the owner wanted this.\n\n"
+                    "Second paragraph protecting key rule: " + "detail " * 180).strip()
+        long_brief = (
+            "New work on Rook's list: Context test.\n\n"
+            "Owner said: \"Let's add Thread context: in quotes.\"\n\n"
+            "Goal: Test thread context. Done means: green checks.\n\n"
+            f"Thread context: {long_ctx}\n\n"
+            "Rook's reading: Worker assumption only.\n\n"
+            + ("x" * (BRIEF + 500))
+        )
+        assert extract_thread_context(long_brief) == long_ctx
+        ctx_data = empty()
+        e_ctx = for_send(ctx_data, "t3_thread_launch", "oak", "t-ctx", "Context thread", long_brief,
+                         "call:ctx1", "rook", now, "rook")
+        assert e_ctx["brief"] is None  # Over BRIEF, yet thread_context still survived verbatim from raw message.
+        assert len(e_ctx["thread_context"]) == 1 and e_ctx["thread_context"][0]["text"] == long_ctx
+        # Steer without Thread context preserves existing notes; steer with new Thread context appends.
+        e_same = for_send(ctx_data, "t3_thread_send", "oak", "t-ctx", None, "Follow-up: also check Herdr.",
+                          "call:ctx2", "rook", now + 10, "rook")
+        assert e_same is e_ctx and len(e_ctx["thread_context"]) == 1
+        e_steer = for_send(ctx_data, "t3_thread_send", "oak", "t-ctx", None,
+                           "Follow-up.\n\nThread context: Owner switched from Design 1 to Design 2.\n\nConstraints: None.",
+                           "call:ctx3", "rook", now + 20, "rook")
+        assert e_steer is e_ctx and [n["text"] for n in e_ctx["thread_context"]] == [
+            long_ctx, "Owner switched from Design 1 to Design 2."]
+        # Exact duplicate trailing steer text is not duplicated.
+        for_send(ctx_data, "t3_thread_send", "oak", "t-ctx", None,
+                 "Retry.\n\nThread context: Owner switched from Design 1 to Design 2.",
+                 "call:ctx4", "rook", now + 30, "rook")
+        assert len(e_ctx["thread_context"]) == 2
+        # A brand-new entry without Thread context gets no thread_context field and format_thread_context returns "".
+        e_plain = for_send(ctx_data, "t3_thread_launch", "oak", "t-plain", "Plain",
+                           "New work on Rook's list: Plain task.\n\nGoal: Quick lookup.", "call:ctx5", "rook", now + 40, "rook")
+        assert "thread_context" not in e_plain and format_thread_context(e_plain.get("thread_context"), now + 40) == ""
+        formatted = format_thread_context(e_ctx["thread_context"], now + 60)
+        assert "Thread context (Rook's own note" in formatted and long_ctx in formatted
+        assert "Owner switched from Design 1 to Design 2." in formatted
+        # well_formed stays tolerant even if hand-edited thread_context is malformed; valid_thread_context filters safely.
+        e_plain["thread_context"] = ["bad", {"at": True, "text": "ok"}, {"at": 1, "text": ""}]
+        assert well_formed(e_plain) and valid_thread_context(e_plain["thread_context"]) == [{"at": None, "text": "ok"}]
         assert all(well_formed(e) for e in rec["entries"])
     print("Work list: all checks passed.")
 

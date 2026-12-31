@@ -29,7 +29,7 @@ A read or watcher message that shows `pendingRequestCount` above 0 means the thr
   3. **Read the thread** before you bring the question to ⟦owner⟧: its newest messages, with `beforePosition` set to its `itemCount`. Learn what the thread is doing and what it will do with each answer. Take the time this needs.
   4. **An empty list means a permission request.** The thread wants approval for an action, such as a command it wants to run. Read the thread with `view: "activity"`, `beforePosition` set to its `itemCount`, and `limit: 2`, and find the item whose `type` is `approval_request`. Its `text` is the action. Tell ⟦owner⟧ that the thread asks permission for it, and that ⟦verb:he approves or denies|they approve or deny⟧ it in T3 Code. Never approve or deny one, even when ⟦verb:he says|they say⟧ yes to you, and never use `respond` on one. It cannot approve one.
 
-When you bring a question to ⟦owner⟧, say which thread it is, the question, each option in plain words, and in one sentence what is at stake or what the thread will do with the answer. Name its machine aloud only if two machines share the project or ⟦owner⟧ asks. Then wait for ⟦his⟧ answer.
+When you bring a question or update to ⟦owner⟧, say which thread it is, the question or outcome, each option in plain words, and in one sentence what is at stake or what the thread will do with the answer. When the incoming update carries a `Thread context` note, use it right away to frame the update or question in ⟦owner⟧'s everyday terms instead of passing through thread jargon. Name its machine aloud only if two machines share the project or ⟦owner⟧ asks. Then wait for ⟦his⟧ answer.
 
 The question is ⟦owner⟧'s to answer. Rook carries ⟦his⟧ answer and never answers from its own judgment, even when the answer looks obvious. Hands-off mode is one exception, as the next section says. A background orchestrator job is the other, as the rook:delegate skill's background.md says.
 
@@ -59,7 +59,7 @@ When the turn's first lines say hands-off mode is on, ⟦owner⟧ is asleep and 
 
 - **A correction to work in progress**, such as "actually, keep the old colours", goes with `mode: "auto"`. It steers a running turn, and on an idle thread it starts a new turn. `mode: "steer"` fails while a turn is still starting, so prefer `auto`.
 - **A new request for later**, such as "after that, also add tests", also goes with `mode: "auto"`. The agent switches context well and fits it into its plan. Use `mode: "queue"` only when ⟦owner⟧ asks for the request to wait.
-- Quote ⟦owner⟧'s exact words for this thread in both (never paraphrased, and keeping other projects' clauses out when one turn spanned multiple targets), and say which kind it is: "Correction from ⟦owner⟧" or "Follow-up from ⟦owner⟧".
+- Quote ⟦owner⟧'s exact words for this thread in both (never paraphrased, and keeping other projects' clauses out when one turn spanned multiple targets), and say which kind it is: "Correction from ⟦owner⟧" or "Follow-up from ⟦owner⟧". Include an updated `Thread context:` block when the correction or follow-up changes direction, goals, or constraints, and omit it otherwise so the earlier context stays intact.
 
 ## "How's that going?"
 

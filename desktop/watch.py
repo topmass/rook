@@ -592,7 +592,7 @@ def save(entries, path=None):
     temp.replace(path)
 
 
-def add(entries, thread, machine=None, title=None, since=None, delivery=None, place=None):
+def add(entries, thread, machine=None, title=None, since=None, delivery=None, place=None, thread_context=None):
     """Watch a thread for one more run that Rook started. since is the first run number to report. A second
     send keeps the first run's place, and each send is one run to report: the entry goes when all are. A
     message steered into a run counts as a send for that run, even the owner's own run, so its end is reported. A
@@ -621,9 +621,13 @@ def add(entries, thread, machine=None, title=None, since=None, delivery=None, pl
     if thread.startswith(HERDR):
         # A watch with no place takes it from its first read. The send key tells a finish of this send from older ones.
         entry.update(send_key=(place or {}).get("key") or os.urandom(8).hex(), moved=False)
+        if place and place.get("start"):
+            entry.pop("thread_context", None)
         if place:
             entry.update({field: place.get(field) for field in PLACE}, since=place.get("seq") or 0,
                          sent_at=place.get("at"))
+        if isinstance(thread_context, str) and thread_context.strip():
+            work.append_thread_context(entry, thread_context, time.time())
     entries[(machine, thread)] = entry
     return entry
 
@@ -747,7 +751,8 @@ class Watcher:
                 self.work_error = str(exc)
                 self.log("work_error", error=str(exc))
 
-    def add(self, thread, machine=None, title=None, since=None, delivery=None, mark_work=True, place=None):
+    def add(self, thread, machine=None, title=None, since=None, delivery=None, mark_work=True, place=None,
+            thread_context=None):
         """Watch a thread. mark_work marks the work list's entries for a send to it. Rook passes False for a send whose
         own entry it marks by number, so this mark, which names no entry, never answers an older wait. place is a Herdr
         send's row."""
@@ -756,7 +761,7 @@ class Watcher:
         prev = self.entries.get(key)
         had_needs = (any(q[:2] == key and q[2].endswith(":needs") for q in self.queued)
                      or bool(prev and (prev.get("pending") or any(m.endswith(":needs") for m in prev.get("announced", [])))))
-        entry = add(self.entries, thread, machine, title, since, delivery, place)
+        entry = add(self.entries, thread, machine, title, since, delivery, place, thread_context=thread_context)
         if self.roster and (delivery or since is not None) and not thread.startswith(HERDR):
             self.roster.live(machine, thread, "running", settled=False)
         if had_needs:
@@ -1264,6 +1269,8 @@ class Watcher:
                         f"Never send it keys or answer it for {pn('him')}."))
             source = {"machine": entry["machine"], "thread": entry["thread"], "title": entry.get("title") or agent,
                       "outcome": "is blocked", "report": said, "blocked": True}
+            if ctx := work.valid_thread_context(entry.get("thread_context")):
+                source["thread_context"] = ctx
             if self.capture:  # Its wait, in the mailbox until a read finds it over.
                 entry["needs_item"] = True
                 source["item"] = (await self.capture("needs", None, {**source, "pending_count": 1, "observed_at": now})
@@ -1341,6 +1348,8 @@ class Watcher:
             report = said
         source = {"machine": entry["machine"], "thread": entry["thread"], "title": entry.get("title") or agent,
                   "outcome": "finished its turn" if not facts else "ended unseen", "report": report, "blocked": False}
+        if ctx := work.valid_thread_context(entry.get("thread_context")):
+            source["thread_context"] = ctx
         self.queued.add((*key, mark))
         self.held.append((text, lambda: self.herdr_delivered(key, mark, True, send_key), source))
         self.log("watch_announced", thread=entry["thread"], machine=entry["machine"], state="finished", run=mark)
@@ -1497,8 +1506,8 @@ class Watcher:
             mark = f"{run}:held" if held else f"{run}:{state}"
         outcome = f"ended a turn and is not finished: it still waits on {held}" if held else OUTCOMES.get(state, state)
         # What the mailbox needs to make a self-contained item: the thread's title, what happened, and its report.
-        source = {"machine": entry["machine"], "thread": entry["thread"], "parent_thread": parent and parent[1],
-                  "run": run, "title": entry["title"], "outcome": outcome,
+        source = {"machine": entry["machine"], "thread": entry["thread"], "parent_machine": parent and parent[0],
+                  "parent_thread": parent and parent[1], "run": run, "title": entry["title"], "outcome": outcome,
                   "report": last_words(messages), "observed_at": now, "blocked": state == "needs", "held": held}
         if pending_reqs:
             source["pending_requests"] = pending_reqs
@@ -4913,6 +4922,36 @@ def _check():
                     assert len(w.held) == 1
                     w.held.pop()[1]()
                 assert key not in w.entries and key not in w._finish_grace and (*key, mark) not in w.queued
+
+            # Herdr thread_context starts fresh on start, appends on follow-up send, and lands on source before deletion.
+            h_key = (here, herdr_thread(None, "ctx-agent"))
+            add(w.entries, h_key[1], here, "ctx-agent", place={"key": "k1", "seq": 1, "start": True},
+                thread_context="Initial Herdr context.")
+            add(w.entries, h_key[1], here, "ctx-agent", place={"key": "k2", "seq": 2}, thread_context=None)
+            assert [n["text"] for n in w.entries[h_key]["thread_context"]] == ["Initial Herdr context."]
+            add(w.entries, h_key[1], here, "ctx-agent", place={"key": "k3", "seq": 3},
+                thread_context="Steered Herdr context.")
+            assert [n["text"] for n in w.entries[h_key]["thread_context"]] == [
+                "Initial Herdr context.", "Steered Herdr context."]
+            orig_herdr, orig_screen = w.herdr, w.herdr_screen
+            try:
+                async def fake_h_get(_m, *_a):
+                    return ({"agent": {"agent": "codex", "agent_status": "done", "state_change_seq": 5,
+                                       "completion_seq": 5, "pane_id": "%9", "terminal_id": "term1"}}, None)
+                async def fake_h_screen(_m, _a, blocked=False):
+                    return ("Finished all checks.", None)
+                w.herdr, w.herdr_screen = fake_h_get, fake_h_screen
+                w.entries[h_key].update(pane="%9", terminal="term1", kind="codex")
+                w.held.clear()
+                await w.read_herdr(h_key, w.entries[h_key], time.time())
+                assert len(w.held) == 1
+                _txt, done_cb, src = w.held.pop()
+                assert [n["text"] for n in src["thread_context"]] == [
+                    "Initial Herdr context.", "Steered Herdr context."]
+                done_cb()  # Deletes watch entry, while source already preserved the context.
+                assert h_key not in w.entries and len(src["thread_context"]) == 2
+            finally:
+                w.herdr, w.herdr_screen = orig_herdr, orig_screen
 
         try:
             asyncio.run(run())

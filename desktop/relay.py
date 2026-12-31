@@ -1843,14 +1843,17 @@ def no_machine_error(name):
     return f"No machine named {name}. Machines: {', '.join(table)}.{note}"
 
 
-def ask_watch(thread, machine, title, place=None):
+def ask_watch(thread, machine, title, place=None, thread_context=None):
     """Ask the running Rook to watch a thread. Return its answer, or None when Rook is not running, or is too old to
     take it: the list file then holds the watch for Rook's next start. place is a Herdr send's row."""
-    answer = ask_rook("watch", json.dumps({"thread": thread, "machine": machine, "title": title, "place": place}))
+    payload = {"thread": thread, "machine": machine, "title": title, "place": place}
+    if thread_context:
+        payload["thread_context"] = thread_context
+    answer = ask_rook("watch", json.dumps(payload))
     if answer is None:
         entries = watch.load()
         if place or not watch.still_open(entries.get((machine, thread))):  # A repeat on an open watch changes nothing.
-            watch.add(entries, thread, machine, title, place=place)
+            watch.add(entries, thread, machine, title, place=place, thread_context=thread_context)
             watch.save(entries)
     return answer
 
@@ -1916,11 +1919,12 @@ def take_count(args, flag, default):
     return int(value)
 
 
-def herdr_watch(machine, agent, row=None, saved=None):
+def herdr_watch(machine, agent, row=None, saved=None, thread_context=None):
     """Have Rook watch a Herdr agent it sent to, and say when it is blocked or done. row is the send's record, whose
     place tells the turn Rook sent from older ones, and saved(row key) marks it watched once the watch is kept. A start
     whose prompt never went takes its place at the first read."""
-    answer = ask_watch(watch.herdr_thread(machine, agent), watch.local_machine(), agent, row)
+    answer = ask_watch(watch.herdr_thread(machine, agent), watch.local_machine(), agent, row,
+                       thread_context=thread_context)
     if row and saved and (answer is None or answer.get("ok")):
         try:
             saved(row["key"])
@@ -2036,7 +2040,9 @@ def herdr_command(argv):
         if outcome in ("sent", "unknown") or verb == "start":  # A started agent is watched whatever its prompt did.
             if row and verb == "start":
                 row["start"] = True
-            words += herdr_watch(machine, agent, row if outcome in ("sent", "unknown") else None, herdr.mark_watched)
+            ctx = work.extract_thread_context(text)
+            words += herdr_watch(machine, agent, row if outcome in ("sent", "unknown") else None, herdr.mark_watched,
+                                 thread_context=ctx)
         if outcome != "sent":
             sys.exit(said + words)  # herdr.send renders its own words; the agent's name is data.
         print(said + words)
@@ -2481,7 +2487,22 @@ def mailbox_command(argv):
             item = mailbox.get(args[0], now=now)
             if item is None:
                 leave(f"No mailbox item {args[0]}.")
-            print(mailbox.format_item(item))
+            shown = mailbox.format_item(item)
+            if "Thread context (" not in (item.get("detail") or ""):
+                try:
+                    data = work.load()
+                except (work.Unreadable, OSError):
+                    data = None
+                notes = []
+                if data is not None:
+                    if item.get("work_id") is not None and str(item["work_id"]).isdigit():
+                        linked = work.find(data, int(item["work_id"]))
+                        notes = work.valid_thread_context((linked or {}).get("thread_context"))
+                    elif item.get("thread") and not str(item["thread"]).startswith(watch.HERDR):
+                        notes = work.context_for_thread(data, item.get("machine"), item["thread"])
+                if ctx_block := work.format_thread_context(notes, now):
+                    shown += "\n" + ctx_block
+            print(shown)
             return
 
         if command == "add":
@@ -2890,8 +2911,13 @@ def work_command(argv):
         except sqlite3.Error:  # The entry is live all the same: only Rook's note of it is lost.
             print("Rook's record cannot be written now, so Rook gets no note of this landing.", file=sys.stderr)
     if command == "show":
-        print("\n".join(f"{key}: {datetime.fromtimestamp(value).strftime('%Y-%m-%d %H:%M') if key in ('made', 'changed', 'finished', 'live_at', 'closed') and value else value}"
-                        for key, value in entry.items() if key != "brief") + f"\nbrief:\n{entry.get('brief') or '(none kept)'}")
+        lines = [
+            f"{key}: {datetime.fromtimestamp(value).strftime('%Y-%m-%d %H:%M') if key in ('made', 'changed', 'finished', 'live_at', 'closed') and value else value}"
+            for key, value in entry.items() if key not in ("brief", "thread_context")
+        ]
+        if ctx_block := work.format_thread_context(entry.get("thread_context"), now):
+            lines.append(ctx_block)
+        print("\n".join(lines) + f"\nbrief:\n{entry.get('brief') or '(none kept)'}")
     elif command == "add":
         print(work_added_line(entry))
         if chosen:
