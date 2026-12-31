@@ -7,6 +7,6 @@ description: "Add a new skill to Rook's own skills folder for ⟦owner⟧. Use w
 
 1. Make the folder `$XDG_CONFIG_HOME/rook/skills/<name>/`. By default that is `~/.config/rook/skills/<name>/`. Use a short lowercase name with dashes.
 2. Write `SKILL.md` in it. Start with front matter that holds `name` and a one-line `description` that says when to use the skill.
-3. Keep the skill short and flat: a few plain steps, and no chain of reference files. Prefer a `relay.py` command to a new tool.
+3. Keep live voice skills lean. Each live tool round trip costs Rook 10 to 16.5 seconds. For complex workflows, link directly from `SKILL.md` to files in `references/`. Read the files you need in parallel and avoid chains of references. Prefer a `relay.py` command to a new tool.
 4. Never write into Rook's own code folders. Ask before you change a skill that is already there.
 5. The skill is usable now, with no restart. Run `relay.py refresh`: your next request then carries a note with its path. To use it in this turn, read its `SKILL.md`. Tell ⟦owner⟧ that it is saved and ready.

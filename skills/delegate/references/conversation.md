@@ -4,7 +4,9 @@
 
 ## Reading a thread
 
-Read the latest messages with `t3_thread_read`: `view: "messages"`, `beforePosition` set to the thread's `itemCount`, `limit: 4`, `maxCharsPerItem: 6000`, and the thread's `environmentId`. Without `beforePosition`, the tool returns the oldest messages. When you do not know `itemCount`, read once with `limit: 1` and take it from the answer's `thread` part.
+Call `t3_thread_read` with `view: "messages"`, the thread's `environmentId`, and `beforePosition` set to its `itemCount`. Without `beforePosition`, the tool returns the oldest messages. When you do not know `itemCount`, read once with `limit: 1` and take it from the answer's `thread` part.
+
+For a quick voice reply, aim for the latest 4 or 5 messages first. If several threads could match, start with the 2 or 3 most likely. Read further or check more threads whenever you need more detail to answer accurately.
 
 | What the thread shows | Meaning |
 |---|---|
@@ -29,7 +31,7 @@ A read or watcher message that shows `pendingRequestCount` above 0 means the thr
   3. **Read the thread** before you bring the question to ⟦owner⟧: its newest messages, with `beforePosition` set to its `itemCount`. Learn what the thread is doing and what it will do with each answer. Take the time this needs.
   4. **An empty list means a permission request.** The thread wants approval for an action, such as a command it wants to run. Read the thread with `view: "activity"`, `beforePosition` set to its `itemCount`, and `limit: 2`, and find the item whose `type` is `approval_request`. Its `text` is the action. Tell ⟦owner⟧ that the thread asks permission for it, and that ⟦verb:he approves or denies|they approve or deny⟧ it in T3 Code. Never approve or deny one, even when ⟦verb:he says|they say⟧ yes to you, and never use `respond` on one. It cannot approve one.
 
-When you bring a question or update to ⟦owner⟧, say which thread it is, the question or outcome, each option in plain words, and in one sentence what is at stake or what the thread will do with the answer. When the incoming update carries a `Thread context` note, use it right away to frame the update or question in ⟦owner⟧'s everyday terms instead of passing through thread jargon. Name its machine aloud only if two machines share the project or ⟦owner⟧ asks. Then wait for ⟦his⟧ answer.
+When you bring a question or update to ⟦owner⟧, say which thread it is, the question or outcome, each option in plain words, and what is at stake or what the thread will do with the answer. When the incoming update carries a `Thread context` note, use it right away to frame the update or question in ⟦owner⟧'s everyday terms instead of passing through thread jargon. Name its machine aloud only if two machines share the project or ⟦owner⟧ asks. Then wait for ⟦his⟧ answer.
 
 The question is ⟦owner⟧'s to answer. Rook carries ⟦his⟧ answer and never answers from its own judgment, even when the answer looks obvious. Hands-off mode is one exception, as the next section says. A background orchestrator job is the other, as the rook:delegate skill's background.md says.
 
@@ -51,7 +53,7 @@ When the turn's first lines say hands-off mode is on, ⟦owner⟧ is asleep and 
 1. Call `t3_pending_request` with `action: "respond"`, the same `requestId`, and `answers` set to an object that maps each question's `id` to ⟦his⟧ answer, such as `{"Which greeting?": "Hi"}`.
 2. **⟦His⟧ answer comes first, in ⟦his⟧ words.** Use an option's label when ⟦he⟧ picked one. Otherwise pass ⟦his⟧ exact words as ⟦he⟧ said them, never paraphrased or summarized and with no length limit, because free text is accepted. When the same spoken turn also carried a wish for another thread or project, pass all the exact words answering this question (including surrounding reasoning or nuance meant for this thread) and keep the other project's words out.
 3. **Context from Rook is optional and comes after,** in the same answer, after a blank line, starting with `Context from Rook, not part of ⟦owner⟧'s answer:`. Add only what helps the thread act on ⟦his⟧ answer: what ⟦he⟧ was looking at, a constraint ⟦he⟧ stated earlier, or a fact you checked. It never changes or softens ⟦his⟧ choice. Example: `{"Which greeting?": "Hi\n\nContext from Rook, not part of ⟦owner⟧'s answer: ⟦Owner⟧ is looking at the sign-in page and wants it short."}`. Tested on 2026-11-21: the thread took "Hi" as the answer and the rest as context.
-4. The thread's turn carries on. Tell ⟦owner⟧ in one sentence that the thread has ⟦his⟧ answer.
+4. The thread's turn carries on. Tell ⟦owner⟧ that the thread has ⟦his⟧ answer.
 5. When the call fails with a T3 error, call `t3_thread_interrupt` with a `reason` such as "⟦Owner⟧ answered by voice through Rook.", then send `⟦Owner⟧ answered your question "<question>": <⟦his⟧ words>. Carry on from there.` with `mode: "auto"`. A message sent while the question waits does not reach it, so always interrupt first.
 6. When a permission check blocks the call, do not route around it. Tell ⟦owner⟧ that ⟦his⟧ answer did not go through, and that ⟦he⟧ can pick it in T3 Code.
 
@@ -63,11 +65,11 @@ When the turn's first lines say hands-off mode is on, ⟦owner⟧ is asleep and 
 
 ## "How's that going?"
 
-Read the thread. A thread on another machine ends finished work with a paragraph that starts "For Rook:". Say its news in your own words. Answer in two to four spoken sentences: the state, what it has done and verified, and anything ⟦owner⟧ has to decide or do. Do not read the messages out.
+Read the thread. A thread on another machine ends finished work with a paragraph that starts "For Rook:". Say its news in your own words. Follow Rook's main voice rule. Explain the current state, what the thread has done and verified, and anything ⟦owner⟧ has to decide or do. Do not read the messages out.
 
 ## "What's running?"
 
-Run `/usr/bin/python ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py threads` first. It answers at once from Rook's roster, with each thread's status as of its last change. Your own calls update it at once. Other changes take up to five minutes on another machine and up to twenty on this one. Call `t3_thread_list` only for a machine it does not cover, or when ⟦owner⟧ needs the status this minute: on each machine ⟦owner⟧ asked about, every machine when ⟦he⟧ named none, in one turn. Pass `allProjects: true`, `includeSubagents: false`, `statuses: ["preparing", "queued", "starting", "running", "waiting"]`, and `limit: 15`. Leave out waiting threads whose only background task watches a pull request. Name each thread by project and title, and say what each does in a few words. Name its machine aloud only if two machines share the project or ⟦owner⟧ asks (keep machines in the written part). When nothing runs, say so in one sentence. A "quiet since" mark means a thread showed nothing new for 40 minutes. Mention it only when ⟦owner⟧ asks what runs.
+Run `/usr/bin/python ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py threads` first. It answers at once from Rook's roster, with each thread's status as of its last change. Your own calls update it at once. Other changes take up to five minutes on another machine and up to twenty on this one. Call `t3_thread_list` only for a machine it does not cover, or when ⟦owner⟧ needs the status this minute: on each machine ⟦owner⟧ asked about, every machine when ⟦he⟧ named none, in one turn. Pass `allProjects: true`, `includeSubagents: false`, `statuses: ["preparing", "queued", "starting", "running", "waiting"]`, and `limit: 15`. Leave out waiting threads whose only background task watches a pull request. Name each thread by project and title, and say what each does in a few words. Name its machine aloud only if two machines share the project or ⟦owner⟧ asks (keep machines in the written part). When nothing runs, say so. A "quiet since" mark means a thread showed nothing new for 40 minutes. Mention it only when ⟦owner⟧ asks what runs.
 
 ## "What needs me?"
 
@@ -84,7 +86,7 @@ Stop a thread only when ⟦owner⟧ asks you to stop it.
 
 1. Find the thread ⟦verb:he means|they mean⟧. When "that" could be two threads, ask which one, and stop nothing.
 2. Read it. When it has no `activeRunId`, say there is nothing to stop. A waiting thread with `pendingBackgroundTasks` has subagents running, and an interrupt does not reach them. Tell ⟦owner⟧ that ⟦verb:he stops|they stop⟧ those in T3 Code.
-3. Name the thread in one spoken sentence before the call, such as "Stopping the Acme Demo thread." Name its machine aloud only if two machines share the project or ⟦owner⟧ asks.
+3. Name the thread aloud before the call, such as "Stopping the Acme Demo thread." Name its machine aloud only if two machines share the project or ⟦owner⟧ asks.
 4. Call `t3_thread_interrupt` with its `threadId`, its `environmentId`, and a `reason` such as "⟦Owner⟧ asked Rook to stop this turn." Pass nothing else. The `stop` parameter is untested.
 5. Read the thread again, and report the state you see.
 
@@ -97,7 +99,7 @@ The interrupt stops the running turn only. It drops messages that were steered i
 - **A T3 thread:** call `t3_thread_organize` with `action: "settle"`, its `threadId`, and the `environmentId` of its machine.
 - **A Herdr agent:** run `/usr/bin/python ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py herdr close AGENT [--machine NAME]`. It refuses an agent that is working, blocked, or waiting at a dialog. Tell ⟦owner⟧ why. Pass `--force` only when ⟦verb:he asks|they ask⟧ you to stop or kill that agent. The herdr skill has the details.
 - Never close out your own build thread.
-- Confirm in one short sentence, such as "Closed out the Acme Demo thread."
+- Confirm the close-out, for example, "Closed out the Acme Demo thread."
 
 ### "Merge that into dev and close it out"
 

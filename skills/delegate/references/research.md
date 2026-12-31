@@ -22,7 +22,7 @@ Use brief.md's rules and template, with these lines in place of Goal and Constra
 ```text
 Goal: Research this question and report: <the full question and all relevant context, with no length limit>. A good answer contains: <for example "a recommendation with the two or three facts that decide it" or "a yes or no, with the source">.
 
-Constraints: Only read and report. Change no file outside this project's folder, open no pull request, push nothing, and save no memory note. Mark every statement as verified, with its source, or as inferred, or as unknown. Your last message is the whole report, because Rook reads only that message, not the thread's history. Keep it under 400 words.
+Constraints: Only read and report. Change no file outside this project's folder, open no pull request, push nothing, and save no memory note. Mark every statement as verified, with its source, or as inferred, or as unknown. Your last message is the whole report, because Rook reads only that message, not the thread's history.
 ```
 
 End with the report-back paragraph from brief.md for the research project's machine. Its "For Rook:" section holds the answer as a headline, then the facts and sources behind it.
@@ -31,7 +31,7 @@ End with the report-back paragraph from brief.md for the research project's mach
 
 The thread watcher reports when the run finishes, as for any thread you start. Then do all of this in that one turn:
 
-1. **Read the report:** `t3_thread_read` with `view: "messages"`, `beforePosition` set to the thread's `itemCount`, `limit: 1`, and `maxCharsPerItem: 4000`.
+1. **Read the report:** `t3_thread_read` with `view: "messages"`, `beforePosition` set to the thread's `itemCount`, `limit: 1`, and `maxCharsPerItem: 6000`.
 2. **Tell ⟦owner⟧ the answer** in your usual spoken form. Say what is verified and what is not.
 3. **Decide what to save.** Save only what is worth keeping, with the memory command you already use. Say what you saved in the written part.
 4. **Settle the thread** with `t3_thread_organize`, `action: "settle"`, its `threadId`, and the `environmentId`.

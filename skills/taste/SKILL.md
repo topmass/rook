@@ -9,9 +9,9 @@ Decide what the thing means, then make every part serve that one idea.
 
 ## Before you draw
 
-- **The idea.** Say it in one sentence: what it is and what it does. For example: "Strands leave from the lobe tips, because work goes out to threads."
+- **The idea.** Explain what it is and what it does. For example: "Strands leave from the lobe tips, because work goes out to threads."
 - **Family.** Build from Rook's own forms, palette and lettering, so it reads as Rook, not as clip art.
-- **Real choices.** For a new icon, theme or layout, sketch two or three different ideas. Colour or size tweaks of one idea count as one sketch.
+- **Real choices.** For a new icon, theme or layout, explore distinct ideas. Colour or size tweaks of one idea count as one sketch.
 - **First read.** Name what each sketch looks like at a glance. Drop one that reads as something else, as a bobbin once read as a ship's wheel.
 
 ## Make it
@@ -38,5 +38,5 @@ They are habits, not decisions. A clear reason can earn one back.
 
 - **Look first.** When a tool gives a preview, check it at its real size and in motion before you pick or ship.
 - **Three questions.** Does it read in one second? Does it look like Rook? Is any part there only because it was easy?
-- **Comparing sketches.** Lead with your pick and why it wins, then say in a few words why each other one lost. When ⟦owner⟧ turns them all down, change the idea, not the polish.
+- **Comparing sketches.** When you present ideas to ⟦owner⟧, follow "Offering choices and visual ideas" in House Style. Lead with your pick and why it wins. As you present each alternative, explain why you passed on it. When ⟦owner⟧ turns them all down, change the idea, not the polish.
 - **Critiques.** Name the problem, why it matters and one concrete fix. Praise only something specific.

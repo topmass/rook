@@ -40,8 +40,8 @@ done
 
 - The ID must stay the same for the same event, such as a run number or a file's time. A repeated ID is dropped.
 - What the script prints stays private. Only the text of a fire reaches you.
-- A script that fails three times in a row pauses, and you get its last lines.
-- More than six fires in an hour pause it too: the brake.
+- Rook pauses a job after three consecutive failures and reports the last 120 lines of output.
+- The brake also pauses a job if it fires more than 24 times in any rolling hour.
 
 ## Other commands
 

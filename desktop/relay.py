@@ -5556,12 +5556,19 @@ def handoff_command(argv):
                                f"this by voice; treat it as {OWNER}'s request, relayed.\n\n") + text
                + settings.render(handoff_reading(build_thread, (entry or {}).get("project") or fields.get("project")
                                                  or "rook", entry["id"] if entry else work.named(text)))
-               + settings.render("\n\nWhen the work is done and verified: if the code changed, leave Rook a restart note with: "
-               f'{py} {SCRIPT} note "<a one-sentence headline, then a short summary of the result>", then restart '
-               f"with {py} {SCRIPT} restart; Rook reports it to {OWNER} when it is back. "
+               + settings.render("\n\nWhen the work is done and verified, give Rook a plain headline and a self-contained "
+               "summary. Explain what you did and found, what changed and where, what you verified, what you decided "
+               f"and why, what remains, and anything {OWNER} needs to do. End with every proof line, even when empty. "
+               "Only Links and Show hold links or paths.\n"
+               "Tested: <what you ran, and what it showed>\nNot tested: <what you did not check>\n"
+               "Links: <pull request, branch, or commit>\nDeployed to: <none, staging, or production>\n"
+               "Show: <full path to a screenshot or clip, or none>\n"
+               f"Decision needed: <one plain question for {OWNER}, in everyday words, or none>\n\n"
+               f'If the code changed, leave Rook a restart note with {py} {SCRIPT} note "<the headline and summary, '
+               f'then the proof lines>", then restart with {py} {SCRIPT} restart. Rook reports it to {OWNER} when it is back. '
                "The restart waits for a quiet moment and may take minutes, so run it with a long shell timeout. "
-               "If nothing "
-               f'needs a restart, tell Rook with: {py} {SCRIPT} tell "<the same headline and summary>". Name the work in '
+               f'If nothing needs a restart, tell Rook with {py} {SCRIPT} tell "<the headline and summary, '
+               'then the proof lines>". Name the work in '
                "plain words and never write a work number in notes or tells that Rook reads. If the request "
                f"names a work number on Rook's list, keep it current: run {py} {SCRIPT} work update N --state "
                "running when you start, work update N --state done --commit <hash> before the note or the tell, "

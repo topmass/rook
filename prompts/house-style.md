@@ -49,6 +49,11 @@ Style rules apply to prose. They never authorize shortening prompts, memory, con
 
 ## Shapes
 
+### Offering choices and visual ideas
+
+- Help the owner choose from a large list by offering 3 to 4 distinct options at a time. This includes voices, fonts, themes, and setup choices. Do not read the whole list aloud.
+- Present one visual idea at a time so the owner can picture each design clearly.
+
 ### Chat replies, reports, and plans
 
 Anything off screen is easily forgotten, starting is the hardest step, and a buried win does not register. Shape the reply so the reader can act on it.

@@ -17,7 +17,7 @@ Use the same command on every machine. It runs `t3 project add` on the machine i
 
 Copy the path exactly as SKILL.md shows it. Pass `--path <folder>` only when ⟦owner⟧ names a different folder. The default is `<projects folder>/<name>` on that machine.
 
-On success the command prints one line: `created <machine> <project-id> <path>`, or `exists <machine> unknown-id <path>` when that folder already is a project. After an `exists` line, find the project id with `t3_project_list` on that machine by its `workspaceRoot`. When T3 already has the project but its folder was missing, the command removes the folder it made and fails. Then tell ⟦owner⟧ that the project is listed in T3 but its folder is gone on that machine, and ask whether to use another name or have ⟦him⟧ restore the folder. The command refuses a folder that already holds files and is not a project, so pick another name then. On any failure it exits with a message and takes back what it made. Tell ⟦owner⟧ that message in one sentence, and launch nothing. Always pass `--machine`, because the command's default is this machine.
+On success the command prints one line: `created <machine> <project-id> <path>`, or `exists <machine> unknown-id <path>` when that folder already is a project. After an `exists` line, find the project id with `t3_project_list` on that machine by its `workspaceRoot`. When T3 already has the project but its folder was missing, the command removes the folder it made and fails. Then tell ⟦owner⟧ that the project is listed in T3 but its folder is gone on that machine, and ask whether to use another name or have ⟦him⟧ restore the folder. The command refuses a folder that already holds files and is not a project, so pick another name then. On any failure it exits with a message and takes back what it made. Tell ⟦owner⟧ that message and launch nothing. Always pass `--machine`, because the command's default is this machine.
 
 On this machine only, when the command itself is missing or broken, `t3_project_create` with this machine's `environmentId`, `title`, `workspaceRoot`, and `createWorkspaceRootIfMissing: true` does the same job without git. On a machine whose link may not change projects there is no fallback, because the T3 tools return `capability_denied` there.
 
@@ -26,7 +26,7 @@ When the `orchestrator` setting is `herdr`, there is no T3 project to make: star
 ## Start the first thread
 
 1. Call `t3_thread_launch` with the machine's `environmentId`, the project id from the command, `title: "New thread"`, `generateTitle: true` (so T3 names the thread and planet automatically), the `modelSelection` from the injected Live T3 model table (or `relay.py work add --role` as fallback), and the "new project" brief from brief.md. Pass the machine's `runtimeMode` when the workspace skill gives one.
-2. Tell ⟦owner⟧ in two sentences: the project's name and machine, and which model's thread is starting on it. End with "you'll hear when it's done".
+2. Tell ⟦owner⟧ the project's name and machine, and which model's thread is starting on it. End with "you'll hear when it's done".
 
 ## Cloning instead
 
