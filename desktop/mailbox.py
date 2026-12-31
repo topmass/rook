@@ -1313,6 +1313,8 @@ def answer(item_id, text, *, now=None, path=None):
                 "closed_at = ?, updated = ?, observed_at = ? WHERE id = ?",
                 (short, ts, ts, max(row["observed_at"], ts), row["id"]),
             )
+            if row["work_id"]:
+                work.close_by_ids([row["work_id"]], conn=conn, path=target.with_name("work.json"), now=ts)
             return _row_to_item(conn.execute("SELECT * FROM items WHERE id = ?", (row["id"],)).fetchone())
 
 
@@ -2351,6 +2353,17 @@ def _run_check_body(root, now, relay_script):
         done(decision["id"], path=linked)
         assert [(e["state"], bool(e.get("closed"))) for e in work.load(work_path)["entries"][3:]] == [
             ("done", True), ("waiting", False)]
+        # Answering a mailbox item closes a linked finished work entry, and leaves a running one open.
+        with work.changing(work_path) as data:
+            w_fin = work.add(data, {"state": "done"}, "rook", now)
+            w_run = work.add(data, {"state": "running"}, "rook", now)
+        u_ans = add("update", "Finished task", work_id=w_fin["id"], path=linked)
+        d_run = add("decision", "Keep going?", work_id=w_run["id"], path=linked)
+        answer(u_ans["id"], "Sounds good", path=linked)
+        answer(d_run["id"], "Yes", path=linked)
+        loaded_entries = work.load(work_path)["entries"]
+        assert work.find(loaded_entries if isinstance(loaded_entries, dict) else {"entries": loaded_entries}, w_fin["id"]).get("closed")
+        assert not work.find({"entries": loaded_entries}, w_run["id"]).get("closed")
 
         # 1. Missing database creates empty with 0600 permissions and 0700 parent folder.
         assert items(path=db, now=now) == []

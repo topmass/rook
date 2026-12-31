@@ -1315,15 +1315,23 @@ def check_restart():
         rows = []
         text = startup_turn(now, "", None, None, lambda event, **fields: rows.append(event))
         assert "work list" not in text and rows == ["work_error"], rows
-        # A valid work list leads with each entry's project, never a work number, and keeps [id N] at the end.
+        # A valid work list includes only actively running/sent threads on restart (waits and finishes belong in the
+        # mailbox), leading with each entry's project, never a work number, and keeping [id N] at the end.
         (STATE / "work.json").unlink()
         with work.changing(STATE / "work.json") as data:
-            e = work.add(data, {"wish": "the media viewer opens faster", "project": "rook"}, "rook", now)
-            work.change(e, {"state": "live"}, "thread t-1", now)
+            e_live = work.add(data, {"wish": "the media viewer opens faster", "project": "rook"}, "rook", now)
+            work.change(e_live, {"state": "live"}, "thread t-1", now)
+            e_wait = work.add(data, {"wish": "stale failed run", "project": "rook"}, "rook", now)
+            work.change(e_wait, {"state": "waiting", "waits_on": "a failure"}, "watcher", now)
+            e_run = work.add(data, {"wish": "live build running now", "project": "rook"}, "rook", now)
+            work.change(e_run, {"state": "running"}, "watcher", now)
         text = startup_turn(now, "", None, None, lambda event, **fields: rows.append(event))
-        work_item = next(line for line in text.splitlines() if line.startswith("- "))
-        assert work_item.startswith("- rook: the media viewer opens faster. Live since "), work_item
-        assert work_item.endswith(" [id 1]") and not re.search(r"\bWork \d+\b", work_item), work_item
+        work_items = [line for line in text.splitlines() if line.startswith("- ")]
+        assert len(work_items) == 1, (work_items, text)
+        work_item = work_items[0]
+        assert work_item.startswith("- rook: live build running now. Running."), work_item
+        assert work_item.endswith(" [id 3]") and not re.search(r"\bWork \d+\b", work_item), work_item
+        assert "Waits on" not in text and "Finished, not yet told" not in text and "the media viewer opens faster" not in text, text
     c = Companion.__new__(Companion)
     c.__dict__.update(voice_texts={"x": "One. Two.", "y": "Three."}, speech_started=("x", now - 0.3),
                       speech_rate=0.05, recording=False, talking=lambda: False)

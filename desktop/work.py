@@ -931,18 +931,13 @@ def listing(data, now, everything=False, since=None):
 
 
 def catch_up(data, since, now):
-    """The startup turn's lines from the list, or "" when nothing is open: what waits on the owner, what finished that
-    they have not heard yet, and what still runs. since is kept for callers: a finished entry shows until it is heard."""
-    shown = listing(data, now)
-    groups = ((settings.render(f"Waits on {OWNER}"), [e for e in shown if e["state"] in ("waiting", "drafted")]),
-              (settings.render(f"Finished, not yet told to {OWNER}"), sorted(unheard(data), key=lambda e: e["finished"])),
-              ("Still running", [e for e in shown if e["state"] in ("sent", "running")]))
-    lines = []
-    for name, entries in groups:
-        if entries:
-            lines.append(f"{name}:")
-            lines += [f"- {line(e, now, prefer_name=True)}" for e in entries]
-    return "\n".join(lines)
+    """The startup turn's lines from the work list, or "" when nothing is running. The mailbox is the single source of
+    truth for waits and unreported finishes, so restart catch-up lists only threads actively running right now. since is
+    kept for callers."""
+    running = [e for e in listing(data, now) if e["state"] in ("sent", "running")]
+    if not running:
+        return ""
+    return "\n".join(["Still running:", *(f"- {line(e, now, prefer_name=True)}" for e in running)])
 
 
 def finished_ids(text):
@@ -990,24 +985,18 @@ def check():
                                 "Commit abc1234. Try: open Settings. [id 3]"), line(c, now + 8)
     assert [e["id"] for e in listing(data, now + 9)] == [1, 2, 3]  # Waiting first, then finished by when.
     assert [e["id"] for e in listing(data, now + 9, since=now + 7)] == [3]
-    text = catch_up(data, now + 7, now + 9)
-    assert text.index(settings.render(f"Waits on {OWNER}")) < text.index("Finished, not yet told") < text.index("- zz-shop: ")
-    assert "acme-demo on nimbus-pc: add a dark theme." in text  # Finished before since, and still not heard.
+    # catch_up lists only actively running/sent threads; waits and finished items live in the mailbox.
+    assert catch_up(data, now + 7, now + 9) == ""
     for entry in listing(data, now + 9):
         formatted = line(entry, now + 9)
         assert not re.match(r"^\d", formatted) and not re.search(r"\bWork \d+\b", formatted), formatted
         assert formatted.startswith(entry["project"]) and formatted.endswith(f" [id {entry['id']}]"), formatted
-    for row in text.splitlines():
-        if row.startswith("- "):
-            body = row[2:]
-            assert not re.match(r"^\d", body) and not re.search(r"\bWork \d+\b", body), row
-            assert re.search(r" \[id \d+\]$", body), row
     assert named("Work 29 on Rook's list.\n\nFix it.") == 29
     change(a, {"state": "done"}, "rook", now + 10)
     a["closed"] = now + 10
     assert [e["id"] for e in listing(data, now + 9 + WEEK)] == [] and len(listing(data, now, everything=True)) == 3
-    # A finish more than a week old that no one heard is still told at a start, so it can close.
-    assert "- zz-shop: rename the settings page." in catch_up(data, 0, now + 9 + WEEK)
+    # A finish more than a week old that no one heard stays in unheard(data), while restart catch_up stays running-only.
+    assert [e["id"] for e in unheard(data)] == [2, 3] and catch_up(data, 0, now + 9 + WEEK) == ""
     # The watcher's rules for code days, on one entry.
     data = empty()
     d = add(data, {"wish": "pick a chart style", "project": "acme-demo", "thread": "t-4"}, "rook", now)
@@ -1028,9 +1017,11 @@ def check():
     assert d["state"] == "waiting" and d["waits_on"] == NEEDS and d["news"].startswith("A child")
     thread_news(data, local, "t-4", "finished", "Stopped: no password.", "finished its turn", now + 2407)
     assert d["state"] == "waiting" and d["waits_on"] == LAPSED and d["news"] == "Stopped: no password."
-    assert settings.render(f"Waits on {OWNER}") in catch_up(data, now, now + 2408)
+    assert catch_up(data, now, now + 2408) == ""  # Waiting entries live in the mailbox, not startup catch_up.
     thread_sent(data, local, "t-4", None, "queued", now + 2409)  # Rook carried the owner's answer.
     assert d["state"] == "sent" and d["waits_on"] is None
+    sent_text = catch_up(data, now, now + 2409)
+    assert sent_text.startswith("Still running:\n- ") and f"[id {d['id']}]" in sent_text, sent_text
     thread_news(data, local, "t-4", "needs", None, "is waiting", now + 2410)
     thread_news(data, local, "t-4", "busy", None, None, now + 2411)  # The watcher saw the owner's answer as a user message.
     thread_news(data, local, "t-4", "finished", "Done.", "finished its turn", now + 2411)
@@ -1201,7 +1192,9 @@ def check():
     change(named_one, {"state": "done"}, "watcher", now + 4)
     heard(data, {retry["id"]}, now + 5)
     assert len(data["entries"]) == data["next_id"] - 1 and all(well_formed(entry) for entry in data["entries"])
-    assert catch_up(data, now, now + 7).count("- ") == 3  # Every entry shows: no cap.
+    # Only sent/running entries appear in catch_up (not waiting, drafted, done, or live).
+    running_only = [e for e in listing(data, now + 7) if e["state"] in ("sent", "running")]
+    assert catch_up(data, now, now + 7).count("- ") == len(running_only), (catch_up(data, now, now + 7), running_only)
     # One marker for the entry: no final period, a period inside the name, a curly apostrophe, any case and spacing.
     # The name stays as written, however long, quotes and all.
     for brief_line, name in (("New work on Rook's list: halo glow", "halo glow"), ("new  work on ROOK’S list: v1.2 fix.",
@@ -1230,8 +1223,9 @@ def check():
     assert with_commit(data, "oak", "t-6") is None and with_commit(data, "oak", None) is None
     assert overlap_line(kept, ["d1 Fix it", "e2 Tidy"]).startswith(f"Later commits on the default branch of {where(kept)} "
                                                                    "touch files that commit abc1234 changed: d1 Fix it; e2 Tidy.")
-    told = "Intro.\n\n" + settings.render(catch_up(data, now, now + 7)) + "\n\nTell them."
+    told = f"Intro.\n\nFinished, not yet told to {OWNER}:\n- {line(named_one, now + 7, prefer_name=True)}\n\nTell them."
     assert finished_ids(told) == [named_one["id"]] and finished_ids("No list.") == [], told
+    assert catch_up(data, now, now + 7) == "" or "Finished, not yet told" not in catch_up(data, now, now + 7)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "rook/work.json"
         assert load(path) == empty()  # Missing: an empty list.

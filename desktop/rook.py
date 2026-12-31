@@ -2200,9 +2200,9 @@ def startup_notes(earlier, note, started):
 
 
 def work_lines(started, log=None):
-    """The startup turn's lines from the work list, or "" when nothing is open or the list cannot be read. What
-    finished counts from when the owner last spoke or typed before this start. Nothing in the list may break a start, so
-    any error leaves the lines out, with one work_error row through log."""
+    """The startup turn's lines for actively running threads from the work list, or "" when none are running or the
+    list cannot be read. Nothing in the list may break a start, so any error leaves the lines out, with one work_error
+    row through log."""
     spoke = 0.0
     for line in log_tail():
         try:
@@ -2260,12 +2260,12 @@ def startup_turn(started, note, held=None, agent=None, log=None, mail=None, owed
             + ("Your stop cut this off:\n" + "\n\n".join(fresh) + "\n\n" if fresh else "")
             + (render(f"Your stop cut this off over {CUT_SECONDS // 60} minutes ago. It is context only, so act on it "
                       f"only if {OWNER} brings it up:\n") + "\n\n".join(old) + "\n\n" if old else "")
-            + (render(f"Your work list, the record of what {OWNER} asked for, holds this. Give it first among the open "
-                      "items, each in one short sentence:\n") + f"{listed}\n\n" if listed else "")
+            + (f"Threads still running from your work list:\n{listed}\n\n" if listed else "")
             + render(f"Tell {OWNER} you are back online in a few short spoken sentences. Say what changed, "
-            + (f"if the note says. Your mailbox lists what still needs {OWNER}. Give it and the work list as one "
-               f"account: name each item once, and lead with the first one that needs {pn('him')}. Read a thread only when "
-               "an item needs a closer look. Open items also come from the recent conversation in " if read_all
+            + (f"if the note says. Your mailbox is the single list of what needs {OWNER} or waits to be reported. "
+               f"Name each open item once, and lead with the first one that needs {pn('him')}. Mention running "
+               "threads briefly only when helpful. Read a thread only when an item needs a closer look. Open items "
+               "also come from the recent conversation in " if read_all
                else f"if the note says. Run `{_desk.python_exe()} " + str(ROOT / "desktop/relay.py") + " inbox` and mention "
                f"only what needs {OWNER}, in a sentence or two. Look quietly into only the items that need {OWNER}, then "
                "bring one short recommendation instead of a raw list. Open items also come from the recent "
