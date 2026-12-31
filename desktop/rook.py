@@ -4951,10 +4951,12 @@ class Companion:
                   "Include the detail you will need later. Never store secrets. "
                   "The MEMORY.md index loads every session and stays under 200 lines and 25 KB. "
                   "Topic notes hold the full details. Nightly dreaming consolidates related notes and keeps the index current.\n\n"
-                  f"Run {_desk.python_exe()} {ROOT}/desktop/recall.py search with your search terms to find past conversations and notes. "
-                  "It shows matching passages with dates, speakers and surrounding words. "
-                  f"When {OWNER} refers to something missing from the index or recent conversation, search before you answer. "
-                  "Choose the terms and follow any leads that could help. Check before saying you cannot remember something.\n\n") if memory_on else "") + render(
+                  f"Run {_desk.python_exe()} {ROOT}/desktop/recall.py ask \"<question>\" to search past conversations and notes "
+                  "through the read-only background recall agent (configured by the recall role in models.toml) so your own "
+                  "context stays clean while it inspects all matching notes and turns and returns dated, grounded findings. "
+                  f"Use {_desk.python_exe()} {ROOT}/desktop/recall.py search when you want the raw local matches directly. "
+                  f"When {OWNER} refers to something missing from the index or recent conversation, check recall before you answer. "
+                  "Follow any leads that could help, and check before saying you cannot remember something.\n\n") if memory_on else "") + render(
                   "While the nightly_reflection setting is on, as it is by default, a reflection pass reviews your "
                   "own work each night. Its brief and its ledger of what it raised "
                   f"are brief.md and ledger.md in {_desk.state_dir() / 'rook/reflection'}. When {OWNER} asks what the "

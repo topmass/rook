@@ -262,7 +262,7 @@ relay.py job list|pause NAME|resume NAME|remove NAME|repair NAME (--script PATH 
 relay.py job fire NAME --id ID TEXT|-
                             A watch job: a script ⟦owner⟧ asked for, which Rook runs until it exits 0. A fire
                             commits before it exits 0, and a repeated id is dropped. Three failed runs in a row,
-                            or more than six fires in an hour, pause it. Only resume starts a paused job again.
+                            or more than 24 fires in an hour, pause it. Only resume starts a paused job again.
 relay.py daily-restart      Restart the running Rook once Rook is idle and the nightly dream is done. It tries
                             again every five minutes and gives up after two hours. rook-daily.service runs it.
                             In own-memory mode, it runs relay.py dream first instead of waiting for agent-dream.

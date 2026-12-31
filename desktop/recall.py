@@ -296,7 +296,7 @@ def _match(words, any_word):
     return (" OR " if any_word else " ").join('"' + word.replace('"', '""') + '"' for word in words)
 
 
-def _hits(conn, record, match, now):
+def _hits(conn, record, match, now, *, skip_active=False):
     """Rank every match. A turn whose journal row is gone is left out."""
     notes = [dict(path=path, filename=Path(path).name, line=line, text=body,
                   modified=datetime.fromtimestamp(mtime / 1e9).isoformat())
@@ -311,9 +311,11 @@ def _hits(conn, record, match, now):
             "JOIN seen ON seen.seq = t.rowid ORDER BY t.score / (1 + max(0.0, ? - seen.at) / 86400.0 / ?)",
             (match, now, RECENCY_DAYS))
         for (seq,) in ranked:
-            row = next(_read(record, "SELECT at, source, text, answer, draft FROM requests WHERE seq = ?", (seq,)), None)
+            row = next(_read(record, "SELECT at, source, text, answer, draft, state FROM requests WHERE seq = ?", (seq,)), None)
             if row:
-                at, source, request, answer, draft = row
+                at, source, request, answer, draft, state = row
+                if skip_active and state in journal.IN_FLIGHT and not (answer or "").strip():
+                    continue
                 turns.append(dict(seq=seq, date=datetime.fromtimestamp(at).isoformat(), source=source,
                                   speaker=WHO.get(source, f"a message from {source}"), request=request,
                                   answer=answer, draft=bool(draft)))
@@ -361,7 +363,7 @@ def _full_notes(folder, notes):
     return files
 
 
-def search_data(query, *, full_notes=False):
+def search_data(query, *, full_notes=False, skip_active=False):
     """Return ranked notes and turns as plain data, or a message and exit code. Log one successful search."""
     if memory_off():
         return dict(code=0, message=MEMORY_OFF)
@@ -373,7 +375,7 @@ def search_data(query, *, full_notes=False):
 
     def work(conn, record, now, folder):
         for any_word in (False, True):
-            notes, turns = _hits(conn, record, _match(words, any_word), now)
+            notes, turns = _hits(conn, record, _match(words, any_word), now, skip_active=skip_active)
             if notes or turns or len(words) == 1:
                 break
         ms = (time.perf_counter() - start) * 1000
@@ -483,7 +485,7 @@ def _run_recall(prompt, env, timeout):
 
 
 def _ask(question, env=None, timeout=RECALL_TIMEOUT):
-    found = search_data(question, full_notes=True)
+    found = search_data(question, full_notes=True, skip_active=True)
     if "message" in found or found["match"] == "none":
         return found["code"], _formatted(found)
     prompt = ("Answer the owner's question using only the supplied memory notes and journal turns. "

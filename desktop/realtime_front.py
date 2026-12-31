@@ -823,18 +823,7 @@ def _recall_memory(query="", note=""):
             with os.fdopen(desk.open_file(path, os.O_RDONLY), errors="replace") as src:
                 return src.read()
         if query:
-            # The CLI prints its matches. Capture only its print calls, never the desktop's stdout.
-            from types import FunctionType
-            output = io.StringIO()
-            search = recall.search
-            if isinstance(search, FunctionType):
-                search = FunctionType(search.__code__, dict(vars(recall), print=lambda text, **kw: output.write(text)),
-                                      closure=search.__closure__)
-            result = search(query)
-            if isinstance(result, str):
-                return result
-            if not result:
-                return output.getvalue()
+            return recall.ask_recall(query)
     except Exception:
         return {"error": "Rook could not read memory."}
     return {"error": "Rook needs a searchable word or a note."}
@@ -2099,11 +2088,28 @@ class RealtimeFront:
                         if not restricted:
                             use("handoff_to_rook")
                             show_status("thinking", TOOL_ACTIVITY["handoff_to_rook"])
+                            wants_shot = False
+                            for pending in calls:
+                                fn = pending.get("function") if isinstance(pending, dict) else None
+                                if not isinstance(fn, dict):
+                                    continue
+                                if fn.get("name") == "look_at_screen":
+                                    wants_shot = True
+                                    break
+                                if fn.get("name") == "handoff_to_rook":
+                                    try:
+                                        parsed = json.loads(fn.get("arguments") or "{}")
+                                    except (TypeError, ValueError):
+                                        parsed = {}
+                                    if isinstance(parsed, dict) and parsed.get("include_screenshot"):
+                                        wants_shot = True
+                                        break
                             result = await self._call("handoff_to_rook", {
-                                "instruction": (f"{turn_context.raw_text}\n\nRealtime reached its limit of {MAX_TOOL_ROUNDS} "
-                                                "tool rounds. Finish the remaining work. Never repeat a completed or uncertain action."),
+                                "instruction": (f"Realtime reached its limit of {MAX_TOOL_ROUNDS} tool rounds. "
+                                                "Finish the remaining work. Never repeat a completed or uncertain action."),
                                 "context": json.dumps({"completed_calls": completed, "dispatch_outcomes": outcomes,
                                                        "pending_calls": [call["function"] for call in calls]}, ensure_ascii=False),
+                                "include_screenshot": wants_shot,
                             }, handoffs, False, turn_context)
                             if result.get("accepted"):
                                 outcomes.append(("handoff_to_rook", "Main Rook", "handed_off"))
@@ -3160,10 +3166,11 @@ async def _check():
             async def tool(name, **args):
                 return await front._call(name, args, [], False)
 
-            with patch.object(recall, "search", return_value="x" * 3000) as search:
+            with patch.object(recall, "ask_recall", return_value="x" * 3000) as ask_recall:
                 assert await tool("recall_memory", query="prior") == "x" * 3000
-                search.assert_called_once_with("prior")
-            with patch.object(recall, "notes_dir", return_value=pers_path.parent):
+                ask_recall.assert_called_once_with("prior")
+            with patch.object(recall, "notes_dir", return_value=pers_path.parent), \
+                 patch.object(recall, "_run_recall", return_value=None):
                 assert "extra «playful» and upbeat" in await tool("recall_memory", query="playful")
                 assert await tool("recall_memory", note="personality.md") == pers_path.read_text()
                 for bad in ("../secret.md", "/secret.md", "settings.json"):
@@ -3315,7 +3322,9 @@ async def _check():
                 assert result["tools"] == ["get_rook_status"] * 16 + ["handoff_to_rook"]
                 assert result["spoken"] == "Working on that now." and len(result["handoffs"]) == 1
                 backend.assert_awaited_once()
-                assert backend.await_args.args[0].startswith(words) and "16 tool rounds" in backend.await_args.args[0]
+                assert "16 tool rounds" in backend.await_args.args[0] and words not in backend.await_args.args[0]
+                assert backend.await_args.kwargs["turn_context"].raw_text == words
+                assert not backend.await_args.kwargs.get("include_screenshot")
                 context = json.loads(backend.await_args.kwargs["context"])
                 assert context["completed_calls"] == [{"tool": "get_rook_status", "arguments": {}, "result": {}}] * 16
                 assert context["pending_calls"] == [direct["function"]]

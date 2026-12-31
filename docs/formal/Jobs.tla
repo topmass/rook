@@ -10,7 +10,7 @@
    its inbox row in one transaction. The reply to the script may be lost after the commit, so the script fires the
    same id again. Rook delivers an inbox row and marks it in one transaction. A crash of Rook leaves the job's process
    running as an orphan, and the next start ends the orphan's group before it starts a new run.
-   Run: npx everystate docs/formal/Jobs.tla (reads Jobs.cfg). The code's brake is six fires; Jobs.cfg checks a brake of
+   Run: npx everystate docs/formal/Jobs.tla (reads Jobs.cfg). The code's brake is 24 fires; Jobs.cfg checks a brake of
    three over five events, which covers the brake, a resume and fires after it in under a second.
    Dedupe FALSE commits a repeated id again, and breaks FireToldOnce. StateCheck FALSE lets a paused job's process
    commit a fire before Rook ends it, and StartCheck FALSE lets Rook start a paused job: each breaks PausedNeverRuns.

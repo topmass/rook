@@ -1097,7 +1097,7 @@ def check():
     assert _chains({"t1": twice}).endswith("\n\n- 2 times in 1 turn: ls -> Grep\n"), _chains({"t1": twice})
     assert _chains({}).endswith("\n\n- none\n")
     prompt = PROMPT.read_text()
-    assert '"new relay command"' in prompt and "At most three pitches a night" in prompt, "the brief's marks"
+    assert '"new relay command"' in prompt and "At most five pitches a night" in prompt, "the brief's marks"
     assert "relay.md" in prompt and "skills/extend" in prompt and "build thread" in prompt
     assert "14,000-character reference" in prompt and "Size alone gives no permission to suggest or make cuts" in prompt
     assert "A size warning alone must never create a proposal." in prompt and "OVER BUDGET" not in prompt

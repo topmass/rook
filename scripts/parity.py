@@ -939,9 +939,14 @@ async def capture_all():
             thread_start_params = None
 
             if kind == "claude":
-                idx = argv.index("--append-system-prompt")
-                system_prompt = argv[idx + 1]
-                argv[idx + 1] = "<SYSTEM_PROMPT>"
+                if "--append-system-prompt-file" in argv:
+                    idx = argv.index("--append-system-prompt-file")
+                    system_prompt = Path(argv[idx + 1]).read_text(encoding="utf-8")
+                    argv[idx + 1] = "<SYSTEM_PROMPT_FILE>"
+                else:
+                    idx = argv.index("--append-system-prompt")
+                    system_prompt = argv[idx + 1]
+                    argv[idx + 1] = "<SYSTEM_PROMPT>"
                 if written:
                     msg = written[0].get("message", {})
                     setup_turn = msg.get("content")
