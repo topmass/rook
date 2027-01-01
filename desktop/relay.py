@@ -198,6 +198,10 @@ relay.py work list [--all | --since today|12h|3d]
                             The open entries, in short lines to read aloud: what waits on ⟦owner⟧ first, then what
                             finished, then what runs. It reads no thread. --all lists every entry. --since lists
                             what finished or went live since then.
+relay.py work supervise ID|THREAD [--machine NAME] [--every DURATION|off]
+                            Make an entry a background job: while it runs or waits, Rook checks its thread in a
+                            silent turn every 12 minutes, or every DURATION such as 10m, and steers it when it
+                            needs that. THREAD finds the thread's open entry. off ends the checks.
 relay.py work show ID       Every field of one entry, the kept brief included.
 relay.py work close ID      ⟦owner⟧ has heard the outcome, so the entry leaves the list. The file keeps it.
 relay.py work drop ID [REASON]
@@ -362,10 +366,11 @@ relay.py dark handsoff [--for DURATION | --until TIME] [--goal TEXT]
 relay.py dark off           End dark, the hold or hands-off mode now. Run by Rook's own turn, it prints the brief
                             of the held messages, for that turn to tell. Otherwise they follow in one turn.
 relay.py dark status        Say whether Rook is dark, holds updates or is hands-off, since when, and until when.
-relay.py decisions [--night ID | --all]
+relay.py decisions [--night ID | --all | --work ID]
                             Print the hands-off ledger of the latest night, a named one, or all: each turn's
                             answer, which is its record, each send with its outcome, and the mailbox items
-                            Rook answered, which stay open until ⟦owner⟧ closes them.
+                            Rook answered, which stay open until ⟦owner⟧ closes them. --work prints a background
+                            job's ledger instead: each check-in's answer and each send Rook made for it.
 relay.py call muted         ⟦Owner⟧ is muted on this call: updates and speech go on as if no call were on. It
                             covers the calls on now, ends when they end, and a new call holds updates again.
 relay.py call back          ⟦Owner⟧ is back on the mic: the call holds updates again.
@@ -2806,6 +2811,34 @@ def work_command(argv):
               ("Nothing finished or went live then." if since else "The work list is empty." if args else
                "Nothing is open on the work list."))
         return
+    if command == "supervise":
+        usage = "Usage: relay.py work supervise ID|THREAD [--machine NAME] [--every DURATION|off]"
+        machine, every = take_option(args, "--machine"), take_option(args, "--every", str(work.CHECK_EVERY // 60) + "m")
+        if len(args) != 1 or args[0].startswith("--"):
+            leave(usage)
+        if machine and machine not in watch.machines():
+            leave(no_machine_error(machine))
+        seconds = 0 if every.lower() == "off" else _parse_mailbox_duration(every)
+        if seconds is None:
+            leave(f"{every!r} is not a duration. Use one such as 10m or 1h, or off.")
+        try:
+            with work.changing() as data:
+                entry = (work.find(data, int(args[0])) if args[0].isdigit()
+                         else work.open_for_thread(data, machine, args[0]))
+                if entry is None or not work.is_open(entry):
+                    leave(f"The work list has no open entry for {args[0]}. A thread just launched gets its entry "
+                          "within a moment: try again, or give the entry's number.")
+                if seconds and entry["state"] not in work.OPEN:
+                    leave(f"Work {entry['id']} is {entry['state']}, so it has nothing left to check.")
+                if seconds:
+                    entry["check_every"] = seconds
+                else:
+                    entry.pop("check_every", None)
+        except work.Unreadable as error:
+            leave(str(error))
+        print(work.line(entry, now) if seconds else f"Rook no longer checks work {entry['id']} in the background. "
+              + work.line(entry, now))
+        return
     if command == "close-after-merge":
         usage = ("Usage: relay.py work close-after-merge ID|MERGE_THREAD TARGET|none [--machine NAME] "
                  "[--merge-machine NAME]")
@@ -3511,9 +3544,13 @@ def speech_command(argv):
 def decisions_command(argv):
     """Print the hands-off ledger from Rook's record: the latest night, a named one, or all."""
     import journal
-    if argv not in ([], ["--all"]) and not (len(argv) == 2 and argv[0] == "--night"):
-        leave("Usage: relay.py decisions [--night ID | --all]")
-    text = record_send(journal.handsoff_ledger, argv[1] if argv[:1] == ["--night"] else None, argv == ["--all"])
+    if argv not in ([], ["--all"]) and not (len(argv) == 2 and argv[0] in ("--night", "--work")) or (
+            argv[:1] == ["--work"] and not argv[1].isdigit()):
+        leave("Usage: relay.py decisions [--night ID | --all | --work ID]")
+    if argv[:1] == ["--work"]:
+        text = record_send(journal.background_ledger, int(argv[1]))
+    else:
+        text = record_send(journal.handsoff_ledger, argv[1] if argv[:1] == ["--night"] else None, argv == ["--all"])
     if text is None:
         leave("Rook's record cannot be read now.")
     print(text)

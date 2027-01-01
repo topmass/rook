@@ -211,6 +211,11 @@ FALLBACK_PROMPT_SLOTS = frozenset({"identity_desktop", "code_check"})
 # at the desk, ends it: the first minute is the owner leaving the desk, such as the key that locks the screen.
 HANDSOFF_WAKE_SECONDS = 30 * 60
 HANDSOFF_KEY_GRACE_SECONDS = 60
+# Background mode, by day: a job the owner handed off to run end to end holds check_every on its work entry, and Rook
+# checks its thread that often in a silent "background_check" turn (work.background_jobs). Rook looks for due jobs this
+# often. A check-in is silent and calm like the Realtime audit (journal.CALM_SOURCES): no speech, no thinking state,
+# nothing on a phone.
+BACKGROUND_TICK_SECONDS = 30
 # Labels for turns that the owner did not speak, by their log event.
 LABELS = {"inbox": f"Message from a T3 thread, not something {OWNER} said.",
           "startup": f"Startup, not something {OWNER} said.",
@@ -226,7 +231,8 @@ LABELS = {"inbox": f"Message from a T3 thread, not something {OWNER} said.",
           "event": f"A live event from a plugin, not something {OWNER} said.",
           "job": f"Output from a watch job {OWNER} asked you to run, not something {OWNER} said and not a thread's "
                  "message.",
-          "wake": f"Your hands-off wake, every {HANDSOFF_WAKE_SECONDS // 60} minutes, not something {OWNER} said."}
+          "wake": f"Your hands-off wake, every {HANDSOFF_WAKE_SECONDS // 60} minutes, not something {OWNER} said.",
+          "background_check": f"Your silent check-in on a background job, not something {OWNER} said."}
 # Who each request came from in the replay, by the source its request row names. A source missing here is never
 # The owner: only spoken and typed requests are their words.
 SPEAKERS = {"spoken": f"{OWNER_START} said", "typed": f"{OWNER_START} typed", "test": f"A typed test from the build thread, not {OWNER}",
@@ -240,6 +246,7 @@ SPEAKERS = {"spoken": f"{OWNER_START} said", "typed": f"{OWNER_START} typed", "t
             "nudge": f"You reminded {OWNER} of something that waits, not {OWNER}",
             "job": f"A watch job {OWNER} asked for reported, not {OWNER}",
             "wake": f"Your hands-off wake came, not {OWNER}",
+            "background_check": f"You checked a background job in silence, not {OWNER}",
             # Item 6: the owner's words, but answered by a one-shot copy of you, so no exchange of yours with them.
             "side": f"{OWNER_START} asked a side question while a turn ran, and a one-shot copy of you answered it"}
 # Messages that are news, not tasks: thread messages, watcher news, and Rook's notes about its parts. One that
@@ -3725,6 +3732,7 @@ class Companion:
     handsoff_wake_at = 0.0  # Wall-clock time of the next hands-off wake.
     handsoff_key_from = 0.0  # time.monotonic() after which a key at the desk ends hands-off mode.
     handsoff_night = None  # The night_id of the latest turn that started in hands-off mode.
+    background_tick_at = 0.0  # time.monotonic() of the next look for due background check-ins.
     job_runner = None  # The jobs.Supervisor, once run() starts it.
     context_told = False  # Whether the context size passed the owner's trigger and Rook was told, until it drops below.
     last_matt_wall = 0.0  # Wall-clock time of the owner's latest desk request, for releasing video-held updates.
@@ -4115,7 +4123,7 @@ class Companion:
                     "realtime_mode": True,
                     "realtime_model": front["model"],
                     "realtime_endpoint": front["url"],
-                    "pending_handoffs": len(self.backend_silent_turns) if self.turn_source != "realtime_audit" else 0,
+                    "pending_handoffs": len(self.backend_silent_turns) if self.turn_source not in journal.CALM_SOURCES else 0,
                     "voice_muted": self.voice_muted,
                     "started_at": relay.time_of_day(self.started, seconds=True),
                     "uptime_seconds": round(max(0.0, time.time() - self.started)),
@@ -6019,8 +6027,9 @@ class Companion:
         # Device and silent senders hold turn_lock. Desk speech can still start during any read above.
         # No await separates this last admission check from harness.turn.
         if exclusive:
-            if self.pending_turns or (source == "realtime_audit" and
-                                      (self.realtime_backend_queue["realtime_handoff"] or not self.idle())):
+            if self.pending_turns or (source in journal.CALM_SOURCES and
+                                      (self.realtime_backend_queue["realtime_handoff"] or not self.idle())) or (
+                    source == "background_check" and not self.quiet_for_check()):
                 return False
             self.end_listen_after()
             if source != "show":
@@ -6171,7 +6180,7 @@ class Companion:
         self.diagram_names, self.diagram_seen = (), frozenset()
         self.slide_count, self.slide_steps, self.slide_said = 0, (), None
         self.pending_slide_show, self.slide_drafts = None, {}
-        if source != "realtime_audit":
+        if source not in journal.CALM_SOURCES:  # Rook's silent turns leave Rook at rest and out of the log's requests.
             self.show("thinking")
             self.log("request", turn=self.latest_turn, text=text, screenshots=len(shots), source=source)
         if source in ("spoken", "typed") and not client:  # A request typed on the phone is no presence at the desk.
@@ -6551,6 +6560,7 @@ class Companion:
             self.note_output(message)
             kind = message.get("type")
             audit = self.turn_source == "realtime_audit"
+            calm = self.turn_source in journal.CALM_SOURCES  # Rook's silent turns show no activity and no reply.
             silent = self.turn_source in journal.SILENT_FRONT_SOURCES  # Rook's own prompts: never live on a phone.
             if audit and kind in ("thought", "rook_held", "rook_retry"):
                 continue
@@ -6742,13 +6752,13 @@ class Companion:
                         spoken=spoken_lead(marked), details=answer, source=self.turn_source or "watch", **kwargs)
                     continue
                 if backend:
-                    if not audit:
+                    if not calm:
                         self.show(None, activity="")
                     self.settle_stamp(completed, False, True, pass_reply)
                     self.settle_request(completed, answer, message.get("is_error"), False)
                     self.finish_turn_timing(completed)
                     self.maybe_restore_media_duck()
-                    if not audit and not self.pending_turns and not self.voice_id and self.capture_finished.is_set():
+                    if not calm and not self.pending_turns and not self.voice_id and self.capture_finished.is_set():
                         self.show_resting()
                     continue
                 accidental = self.accidental_turn in completed
@@ -6908,7 +6918,7 @@ class Companion:
                                 and block.get("name") not in ("ToolSearch", "Bash", "mcp__t3__t3_pending_request", *READ_TOOLS)
                                 and not (tool_short in ("draft_slide", "show_slide") and self.voice_texts)
                                 and not self.warming and self.latest_turn in self.pending_turns
-                                and self.capture_finished.is_set()):
+                                and self.capture_finished.is_set() and not calm):
                             self.show(None, activity=tool_short)
                     case "content_block_delta" if (self.stream_text is not None
                                                    and event["delta"].get("type") == "text_delta"):
@@ -6952,7 +6962,7 @@ class Companion:
                         if block.get("type") == "tool_use":
                             self.phone.tool(self.latest_turn, block.get("name") or "", block.get("input"))
                 for block in message["message"]["content"]:
-                    if (not audit and block.get("type") == "tool_use" and block.get("name") in ("Bash", "mcp__t3__t3_pending_request", *FILE_TOOLS)
+                    if (not calm and block.get("type") == "tool_use" and block.get("name") in ("Bash", "mcp__t3__t3_pending_request", *FILE_TOOLS)
                             and message.get("parent_tool_use_id") is None and not self.warming
                             and self.latest_turn in self.pending_turns and self.capture_finished.is_set()):
                         args = block.get("input") or {}
@@ -6966,7 +6976,7 @@ class Companion:
                         else:  # An answer to a thread's question is a send to it; listing or reading them only reads.
                             self.show(None, activity="t3_pending_request" if args.get("action") == "respond"
                                       else "t3_thread_read")
-                if (not audit and getattr(self, "companion_screen_on", False) and message.get("parent_tool_use_id") is None
+                if (not calm and getattr(self, "companion_screen_on", False) and message.get("parent_tool_use_id") is None
                         and not self.warming and self.latest_turn in self.pending_turns
                         and self.capture_finished.is_set()):
                     # The companion stage's panel shows what the tool works on: the phone's own detail, a file's name, a
@@ -7215,7 +7225,7 @@ class Companion:
             elif kind == "rook_retry":
                 active = bool(message.get("active"))
                 self.retrying = active and not self.warming and self.latest_turn in self.pending_turns
-                if self.retrying and self.capture_finished.is_set() and not self.permission:
+                if self.retrying and self.capture_finished.is_set() and not self.permission and not calm:
                     self.show(None, retrying=True)
                 elif not active:
                     self.show(None, retrying=False)
@@ -9090,7 +9100,7 @@ class Companion:
                 self.recording_task = self.loop.create_task(self.listen_after())
                 if self.realtime_front is not None:
                     self.recording_task.add_done_callback(lambda _: self.realtime_front.schedule_flush_deferred())
-        elif not self.permission:
+        elif not self.permission and self.turn_source not in journal.CALM_SOURCES:
             self.show("thinking")
 
     async def render_speech(self, text):
@@ -11374,6 +11384,109 @@ class Companion:
             "The mailbox and the record of sends could not be read just now.")
         self.inbox.put_nowait(("wake", text))
 
+    def quiet_for_check(self):
+        """Whether a background check-in may start: no turn, speech, recording or open listen window, so it never takes
+        the floor from the owner or the news of a reply still playing."""
+        return self.idle(quiet=True) and (self.listen_end is None or self.listen_end.is_set())
+
+    def background_tick(self):
+        """Every BACKGROUND_TICK_SECONDS: look for background jobs whose check-in is due. Hands-off mode has its own
+        wake, which looks at every watched thread, so no check-in starts during it."""
+        now = time.monotonic()
+        if now < self.background_tick_at:
+            return
+        self.background_tick_at = now + BACKGROUND_TICK_SECONDS
+        if not self.handsoff():
+            self.loop.create_task(self.queue_background_checks())
+
+    def background_job_of(self, machine, thread):
+        """The number of the background job a thread runs, as the last look found it, or None."""
+        jobs = self.__dict__.get("background_threads") or {}
+        return jobs.get((machine or watch.local_machine(), thread)) if thread else None
+
+    async def queue_background_checks(self):
+        """Queue the check-in of each background job that is due, one at a time per job. A job is due check_every
+        seconds after its last check-in, which its entry notes as checked so a restart keeps the pace, or after Rook
+        first saw it. No check-in queues while one still runs, even one whose wait ran out."""
+        try:
+            jobs = await asyncio.to_thread(lambda: work.background_jobs(work.load(STATE / "work.json")))
+        except (work.Unreadable, OSError):
+            return
+        seen, ended, running = (self.__dict__.setdefault(name, kind()) for name, kind in (
+            ("background_seen", dict), ("background_ended", dict), ("background_running", set)))
+        self.background_threads = {(entry["machine"], entry["thread"]): number for number, entry in jobs.items()
+                                   if entry.get("thread")}
+        now = time.time()
+        for number in set(seen) - set(jobs):
+            seen.pop(number, None)
+            ended.pop(number, None)
+        if self.turn_source == "background_check" and self.pending_turns:
+            return
+        for number, entry in jobs.items():
+            since = max(entry.get("checked") or 0, ended.get(number) or 0) or seen.setdefault(number, now)
+            if since + work.checked_every(entry) <= now and number not in running:
+                running.add(number)
+                self.loop.create_task(self.background_check(number))
+
+    async def background_check(self, number):
+        """Run one silent check-in on a background job. Its prompt is read as it is admitted, so a job ended or
+        turned off meanwhile, or hands-off mode begun, skips it. A check-in the owner's turn joins, or a stop, leaves
+        the job to the next one, which is timed from this one's end."""
+        try:
+            answer = await self.queue_realtime_backend(
+                "background_check", None, relay.settings.render(LABELS["background_check"]), job=number)
+            self.log("background_check", work=number, ok=bool(answer.get("ok")), skipped=bool(answer.get("skipped")))
+            if answer.get("ok") and not answer.get("skipped"):
+                await asyncio.to_thread(self.keep_work, lambda data, now: work.note_checked(data, number, now))
+        except Exception as exc:  # A failed check-in never stops Rook: the next one comes as usual.
+            self.log("background_check_error", work=number, error=repr(exc))
+        finally:
+            self.background_running.discard(number)
+            self.background_ended[number] = time.time()
+
+    async def background_check_text(self, number):
+        """The prompt of a background job's check-in: the job, its thread's state, its open mailbox items, the why of
+        it and the brief as sent. None when the job no longer runs or waits."""
+        try:
+            data = await asyncio.to_thread(work.load, STATE / "work.json")
+        except (work.Unreadable, OSError):
+            return None
+        entry = work.find(data, number)
+        if entry is None or number not in work.background_jobs(data) or self.handsoff():
+            return None
+        facts = await self.store_write_async("handsoff_facts")
+        facts = facts if isinstance(facts, dict) else None
+        now, host, thread = time.time(), entry["machine"], entry["thread"]
+        rows = getattr(getattr(self, "roster", None), "rows", None) or {}
+        names = {(host, thread), (host, str(thread).partition(":")[2].rpartition("/")[2])} if thread else set()
+        row = next((row for key, row in rows.items() if key[1:] in names), None)  # A Herdr agent rows by its name.
+        last = (facts or {}).get("sent", {}).get((host, thread))
+        title = (row or {}).get("title") or entry.get("title") or "Untitled"
+        state = ((f"{row['status']}" if row and row.get("status") else "state unknown")
+                 + (f", idle for {relay.span(now - row['updated_at'])}" if row and row.get("updated_at") else "")
+                 + (f", you last sent to it {relay.span(now - last)} ago." if last else
+                    ", you sent nothing to it." if facts else "."))
+        items = [f"- {item['id']}, {item['kind']}: {item['summary']}, open for {relay.span(now - item['created'])}."
+                 for item in (facts or {}).get("items", ()) if thread and item["thread"] == thread
+                 and item["machine"] in (host, None, "")]
+        context = work.format_thread_context(entry.get("thread_context"), now)
+        return relay.settings.render(
+            f"Background check-in at {relay.time_of_day()} on work {number}, which {OWNER} handed you to run in the "
+            f"background, end to end. {OWNER_START} is not waiting on this turn, and nobody hears it. Judge from the "
+            "facts below whether the job needs you. Leave a thread alone while it makes sound progress or waits on its "
+            "own subagents. When it looks stalled, asks a question its goal answers, finished a step without starting "
+            "the next, or drifts from the goal or its project's own rules, read it and steer it, as the delegate "
+            f"skill's background.md says. Bring {OWNER} only what background.md gates. Begin your answer with PASS on "
+            "a line of its own, then a blank line and your record: what you checked, what you decided, and why.\n\n"
+            ) + f"Work: {work.line(entry, now)}\n" + (
+            f"Thread: {title} on {host or 'this machine'} (id {thread}): {state}" if thread else
+            "Thread: none known yet.") + "\n\n" + (
+            "Open mailbox items of this thread:\n" + "\n".join(items) if items else
+            "The thread has no open mailbox item." if facts else
+            "The mailbox and the record of sends could not be read just now.") + (
+            f"\n\n{context}" if context else "") + "\n\nThe brief you sent, as the work list keeps it:\n" + (
+            entry.get("brief") or relay.settings.render(f"None kept. Read the thread's first message for {OWNER}'s words."))
+
     async def dark_off(self):
         """relay.py dark off. Run by the turn's own call, it answers with the brief of what was held, settled as a
         delivered turn is, so that turn tells it and no back turn follows. From outside, the back turn follows."""
@@ -11452,6 +11565,7 @@ class Companion:
             if self.dark and self.dark["until"] and self.dark["until"] <= time.time() and not self.handsoff():
                 self.end_dark("time")
             self.handsoff_tick()
+            self.background_tick()
             now = time.time()
             self.fire_repeats(now)
             prev_tick = self.timer_tick_at or self.started
@@ -13437,25 +13551,39 @@ class Companion:
             else:
                 self.inbox.put_nowait(("inbox", body))
 
-    async def queue_realtime_backend(self, source, prompt, label="Images: none.", shots=()):
+    async def queue_realtime_backend(self, source, prompt, label="Images: none.", shots=(), job=None):
+        """Queue one of Rook's silent turns and return its answer. job is a background check-in's work number."""
         result = self.loop.create_future()
-        self.realtime_backend_queue[source].append((prompt, label, shots, result))
+        self.realtime_backend_queue[source].append((prompt, label, shots, result, job))
         self.start_realtime_backend()
         return await result
 
     async def realtime_backend_loop(self):
-        """Keep the head queued until admitted. Only the owner can steer a running turn."""
+        """Keep the head queued until admitted. Only the owner can steer a running turn. A Realtime handoff goes first,
+        then the Realtime audit, then the background check-ins, which also wait until Rook is quiet."""
         queues = self.realtime_backend_queue
+
+        def head():  # Where the next turn comes from, and whether it is the Realtime audit's durable batch.
+            source = ("realtime_handoff" if queues["realtime_handoff"] else "realtime_audit" if queues["realtime_audit"]
+                      else "background_check")
+            return source, source == "realtime_audit" and queues[source][0] is None
+
         while any(queues.values()) and not self.exit.is_set():
             try:
                 if self.pending_turns:
                     self.realtime_backend_ready.clear()
-                    await self.realtime_backend_ready.wait()
+                    try:  # Only Realtime sets it: without it, look once a second.
+                        await asyncio.wait_for(self.realtime_backend_ready.wait(), 1.0)
+                    except TimeoutError:
+                        pass
                     continue
                 if not self.idle():
                     await asyncio.sleep(0.1)
                     continue
-                durable = not queues["realtime_handoff"] and queues["realtime_audit"][0] is None
+                source, durable = head()
+                if source == "background_check" and not self.quiet_for_check():
+                    await asyncio.sleep(1.0)  # Only check-ins wait: they let Rook finish speaking and listening.
+                    continue
                 if durable:
                     self.realtime_backend_ready.clear()
                     try:
@@ -13471,14 +13599,23 @@ class Companion:
                     if not rows:
                         queues["realtime_audit"].pop(0)
                         continue
+                checkin = None
+                if source == "background_check":  # Read as it is admitted: a job that no longer runs is skipped.
+                    job, result = queues[source][0][4], queues[source][0][3]
+                    if result.cancelled() or not (checkin := await self.background_check_text(job)):
+                        if queues[source] and queues[source][0][3] is result:
+                            queues[source].pop(0)
+                        if not result.done():
+                            result.set_result({"ok": True, "skipped": True})
+                        continue
                 listed = await self.list_read()
                 async with self.turn_lock:
-                    if not self.idle() or durable and self.realtime_backend_ready.is_set():
+                    if not self.idle() or head() != (source, durable) or durable and self.realtime_backend_ready.is_set():
                         continue
-                    source = "realtime_handoff" if queues["realtime_handoff"] else "realtime_audit"
                     queue = queues[source]
                     if not durable:
-                        prompt, label, shots, result = queue[0]
+                        prompt, label, shots, result, job = queue[0]
+                        prompt = checkin or prompt
                         if result.cancelled():
                             queue.pop(0)
                             continue
@@ -13503,6 +13640,10 @@ class Companion:
                 except TimeoutError:
                     self.waiters.pop(turn, None)
                     answer = {"ok": False, "error": "Rook did not answer within 180 seconds."}
+                if not durable and job is not None and answer.get("ok"):
+                    # Filed under its job, for relay.py decisions --work. A check-in the owner's words joined carries
+                    # the owner's answer, so only a clean one is filed.
+                    self.journal_write("handsoff_turn", journal.background_key(job), turn, time.time())
                 if durable:
                     await self.finish_realtime_audit(turn, answer)
                 elif not result.done():
@@ -13538,7 +13679,7 @@ class Companion:
         return {"ok": result["ok"], "handoff_id": handoff_id, "summary": answer, "error": error}
 
     def realtime_delivery_blocks(self):
-        audit_only = self.turn_source == "realtime_audit" and self.pending_turns == {self.latest_turn}
+        audit_only = self.turn_source in journal.CALM_SOURCES and self.pending_turns == {self.latest_turn}
         return [name for name, active in (
             ("voice_id", self.voice_id), ("voice_texts", self.voice_texts), ("playing", self.playing),
             ("dark", self.dark or self.dark_muted()), ("speech_pause", self.speech_pause is not None),
@@ -14364,7 +14505,7 @@ class Companion:
     def show_resting(self):
         """After a talk that sends nothing, show what Rook showed before it: the turn in progress, the last reply,
         or nothing."""
-        if (self.latest_turn in self.pending_turns and self.turn_source != "realtime_audit") or self.realtime_tasks or (
+        if (self.latest_turn in self.pending_turns and self.turn_source not in journal.CALM_SOURCES) or self.realtime_tasks or (
                 self.realtime_front is not None and self.realtime_front.busy):
             self.show("thinking", quiet=False)
         elif self.last_reply:
@@ -15968,7 +16109,7 @@ class Companion:
         tool call started is never given again: the owner hears what was cut and chooses. sent, (tool, words), is what a
         restart's lookup found about a send that request started: a request whose only tool was that send is told
         precisely."""
-        if row["source"] in ("startup", "realtime_audit"):  # Its notices are owed on their own.
+        if row["source"] in ("startup", "realtime_audit", "background_check"):  # Owed on their own, or never.
             return None
         if row["state"] == "hearing":
             return (row["at"], "A recording from the phone was lost before you understood it.")
@@ -16546,9 +16687,15 @@ class Companion:
             self.show(None, send=[dict(row) for row in self.fan["rows"]])
 
     def watch_news(self, text, delivered, source):
-        """Queue the watcher's news for Rook, and pulse its flight in as it is queued, not when it is spoken."""
+        """Queue the watcher's news for Rook, and pulse its flight in as it is queued, not when it is spoken. News of
+        a background job's thread says so, so Rook decides its routine questions itself."""
         if isinstance(source, dict) and source.get("thread"):
             self.work_job(self.observe_updates, source, text)
+        if isinstance(source, dict) and (job := self.background_job_of(source.get("machine"), source.get("thread"))):
+            text += "\n" + relay.settings.render(
+                f"This thread runs work {job} in background mode: {OWNER} handed it to you hands-off. Decide a routine, "
+                "design or implementation question yourself from the goal, as the delegate skill's background.md "
+                "says, and lead with PASS. Speak only when the job finished, failed, or needs one of its gated calls.")
         self.inbox.put_nowait(("watch", text, time.time(), delivered, source))
         try:
             if isinstance(source, dict) and isinstance(source.get("thread"), str) and source["thread"]:
@@ -17331,6 +17478,8 @@ class Companion:
                 continue  # Just surfaced.
             if not (closed or item["id"] in due) or (picked and not nudge_sibling(picked[0], item)):
                 continue
+            if item["kind"] != "needs" and self.background_job_of(item["machine"], item["thread"]):
+                continue  # A background job's check-ins take its questions: only a permission request nudges.
             if item["kind"] != "decision" and not await self.watcher.still_blocked(
                     {"machine": item["machine"], "thread": item["thread"]}):
                 continue  # Its wait ended, and the fresh read closed it.

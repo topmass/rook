@@ -622,8 +622,9 @@ class PhoneSession:
             elif kind == "request" and data.get("state") == "answered" and turn:
                 route = self._event_route(turn, "request")
                 raw_answer = (data.get("answer") or data.get("spoken") or data.get("text") or "").strip()
-                if raw_answer and raw_answer.upper() != "PASS":
-                    spoken = raw_answer.split("\n\n", 1)[0].strip() or raw_answer
+                spoken = raw_answer.split("\n\n", 1)[0].strip() or raw_answer
+                # A PASS lead is Rook's silent record, such as a background job it handled itself: no push, as Android.
+                if raw_answer and not journal.roam_is_pass(spoken.replace("*", "").upper()):
                     self._turn_text[turn] = spoken
                     if len(self._turn_text) > 32:
                         self._turn_text.pop(next(iter(self._turn_text)))
@@ -637,8 +638,8 @@ class PhoneSession:
             elif kind in ("answer", "reply", "done") and turn:
                 route = self._event_route(turn, kind)
                 text = (data.get("spoken") or data.get("answer") or data.get("text") or "").strip()
-                if text and text.upper() != "PASS":
-                    spoken = text.split("\n\n", 1)[0].strip() or text
+                spoken = text.split("\n\n", 1)[0].strip() or text
+                if text and not journal.roam_is_pass(spoken.replace("*", "").upper()):
                     self._turn_text[turn] = spoken
                     if len(self._turn_text) > 32:
                         self._turn_text.pop(next(iter(self._turn_text)))

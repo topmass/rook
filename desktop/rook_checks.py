@@ -6585,11 +6585,73 @@ def check_dark():
             c.journal_writes.shutdown(wait=True)
             record.conn.close()
 
+    async def background():
+        """Background mode: a due job queues one silent check-in, which waits until Rook stops speaking, is filed
+        under its job, and times the next one from its end. A job turned off while its check-in waits is skipped."""
+        c = Companion.__new__(Companion)
+        speaking, submitted, filed = [True], [], []
+        c.__dict__.update(
+            loop=asyncio.get_running_loop(), exit=asyncio.Event(), pending_turns=set(), waiters={},
+            backend_silent_turns=set(), realtime_backend_queue={s: [] for s in SILENT_FRONT_SOURCES},
+            realtime_backend_ready=asyncio.Event(), realtime_backend_task=None, turn_lock=asyncio.Lock(),
+            realtime_front=None, dark=None, listen_end=None, roster=SimpleNamespace(rows={}),
+            log=lambda event, **fields: None, keep_work=lambda step: None,
+            journal_write=lambda *args: filed.append(args), handsoff=lambda: False, turn_source=None,
+            idle=lambda quiet=False: not c.pending_turns and not (quiet and speaking[0]))
+
+        async def list_read():
+            return []
+
+        async def facts(name):
+            return {"items": [], "sent": {}}
+
+        async def submit(prompt, label, shots, source=None, turn=None, listed=None, backend_waiter=None):
+            submitted.append((turn, speaking[0], source, "Background check-in" in prompt))  # The loop logs raises.
+            backend_waiter.set_result({"ok": True, "answer": "PASS\n\nLeft it alone."})
+            return True
+        c.list_read, c.store_write_async, c.submit = list_read, facts, submit
+        with work.changing(STATE / "work.json") as data:
+            entry = work.add(data, {"wish": "research koi food", "project": "research", "thread": "thr-bg"},
+                             "rook", time.time())
+            work.change(entry, {"state": "running"}, "rook", time.time())
+            entry["check_every"] = 1
+        await c.queue_background_checks()
+        assert c.background_seen and not c.background_running  # First sight only schedules it.
+        await asyncio.sleep(1.1)
+        await c.queue_background_checks()
+        await c.queue_background_checks()  # A second look while one waits queues nothing more.
+        await asyncio.sleep(0.3)
+        assert len(c.realtime_backend_queue["background_check"]) == 1 and not submitted
+        speaking[0] = False
+        for _ in range(40):
+            await asyncio.sleep(0.05)
+            if submitted and not c.background_running:
+                break
+        assert len(submitted) == 1 and not c.background_running, submitted
+        assert submitted[0][1:] == (False, "background_check", True), submitted  # Only once Rook stopped speaking.
+        assert ("handsoff_turn", journal.background_key(entry["id"]), submitted[0][0]) == filed[-1][:3], filed
+        assert c.background_ended[entry["id"]] <= time.time() and entry["id"] not in c.background_running
+        speaking[0] = True
+        await asyncio.sleep(1.1)
+        await c.queue_background_checks()
+        await asyncio.sleep(0.1)
+        assert len(c.realtime_backend_queue["background_check"]) == 1
+        with work.changing(STATE / "work.json") as data:
+            work.find(data, entry["id"]).pop("check_every")  # Turned off while its check-in waits.
+        speaking[0] = False
+        for _ in range(40):
+            await asyncio.sleep(0.05)
+            if not c.background_running:
+                break
+        assert len(submitted) == 1 and not c.realtime_backend_queue["background_check"], submitted
+        c.exit.set()
+
     asyncio.run(run())
     asyncio.run(held())
     asyncio.run(plugin_feed())
     asyncio.run(call_release())
     asyncio.run(handsoff())
+    asyncio.run(background())
     print("Dark turn speech: all checks passed.")
 
 

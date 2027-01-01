@@ -22,8 +22,11 @@ from pathlib import Path
 from uuid import uuid4
 
 FRONT_RELAY_SOURCES = frozenset({"watch", "inbox", "status", "job", "batch", "back", "timer", "nudge", "startup"})
-SILENT_FRONT_SOURCES = frozenset({"realtime_handoff", "realtime_audit"})
-SILENT_SQL = "('realtime_audit', 'realtime_handoff')"  # SILENT_FRONT_SOURCES, as SQL: phones never show them.
+# Rook's own silent turns: Realtime Front's handoffs and audits, and the daytime background check-ins. No phone, Pi Roam
+# or Realtime history ever shows them, and nobody hears them.
+SILENT_FRONT_SOURCES = frozenset({"realtime_handoff", "realtime_audit", "background_check"})
+SILENT_SQL = "(" + ", ".join(f"'{source}'" for source in sorted(SILENT_FRONT_SOURCES)) + ")"  # The same, as SQL.
+CALM_SOURCES = frozenset({"realtime_audit", "background_check"})  # Of those, the ones that leave Rook at rest on the desk.
 
 ENDED = ("closed", "interrupted", "empty")  # A row in any of these states owes the owner nothing.
 TABLES = (
@@ -569,7 +572,7 @@ class Journal:
             if not conn.execute("SELECT 1 FROM roam_turns LIMIT 1").fetchone():
                 conn.execute("INSERT OR IGNORE INTO roam_turns(turn_id) SELECT turn FROM ("
                              "SELECT r.turn, r.at FROM requests r WHERE r.answer IS NOT NULL AND trim(r.answer) != '' "
-                             "AND r.draft = 0 AND r.source NOT IN ('realtime_audit', 'realtime_handoff') "
+                             f"AND r.draft = 0 AND r.source NOT IN {SILENT_SQL} "
                              "AND NOT EXISTS (SELECT 1 FROM requests r2 WHERE r2.seq > r.seq AND r2.answer = r.answer "
                              "AND r2.draft = 0 AND abs(r2.updated - r.updated) < 2.0) "
                              "UNION ALL SELECT turn_id, at FROM front_turns WHERE trim(assistant_text) != '') ORDER BY at")
@@ -790,7 +793,7 @@ class Journal:
                                      "IN ('closed', 'interrupted', 'empty') THEN state ELSE 'answered' END WHERE turn = ?",
                                      (text, time.time(), turn)).rowcount:
                     row = self.conn.execute("SELECT state, source, text FROM requests WHERE turn = ?", (turn,)).fetchone()
-                    if row[1] not in ("realtime_audit", "realtime_handoff"):
+                    if row[1] not in SILENT_FRONT_SOURCES:
                         visible_turns.append((turn, row[1], row[2]))
                     self.event("request", {"turn": turn, "state": row[0], "answer": text}, turn)
         # A merged steer batch shares one reply: record a single canonical Roam chat entry with only owner prompts.
@@ -1768,11 +1771,7 @@ def handsoff_ledger(conn, night=None, every=False, morning=False):
             for send in conn.execute("SELECT * FROM sends WHERE turn = ? ORDER BY at, id", (turn["turn"],)).fetchall():
                 outcome = send["outcome"] or "not settled yet"
                 tally[outcome] = tally.get(outcome, 0) + 1
-                lines.append(f"  Send: {send['tool']} to thread {send['thread'] or 'none'}"
-                             + (f" ({send['project']})" if send["project"] else "")
-                             + (f" on {send['machine']}" if send["machine"] else "") + f" at {at(send['at'])}: {outcome}"
-                             + (f" ({send['result']})" if send["result"] and outcome != "landed" else "") + "."
-                             + (f" {send['description']}" if send["description"] else ""))
+                lines.append("  " + send_line(send, at(send["at"])))
         if tally:
             lines.append("Sends: " + ", ".join(f"{count} {outcome}" for outcome, count in sorted(tally.items())) + ".")
         items = conn.execute("SELECT h.item_id, h.at, i.kind, i.summary, i.state FROM handsoff_items h LEFT JOIN items i "
@@ -1790,6 +1789,42 @@ def handsoff_ledger(conn, night=None, every=False, morning=False):
                       + (f" {item['detail']}" if item["detail"] else "") for item in waiting]
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
+
+
+def send_line(send, when):
+    """One send of the record, for a ledger: its tool, where it went, when, and its outcome."""
+    outcome = send["outcome"] or "not settled yet"
+    return (f"Send: {send['tool']} to thread {send['thread'] or 'none'}"
+            + (f" ({send['project']})" if send["project"] else "")
+            + (f" on {send['machine']}" if send["machine"] else "") + f" at {when}: {outcome}"
+            + (f" ({send['result']})" if send["result"] and outcome != "landed" else "") + "."
+            + (f" {send['description']}" if send["description"] else ""))
+
+
+def background_key(number):
+    """The handsoff_turns id that files the check-ins of a background job under its work entry's number."""
+    return f"work:{number}"
+
+
+def background_ledger(conn, number):
+    """The ledger of one background job, by its work entry's number: each silent check-in Rook ran on it, with Rook's
+    answer, which is its record, then each send Rook made for that entry from any turn, with its outcome."""
+    def at(stamp):
+        return time.strftime("%a %d %b %H:%M", time.localtime(stamp))
+    conn.row_factory = sqlite3.Row
+    turns = conn.execute("SELECT t.turn, t.at, r.answer, r.state FROM handsoff_turns t LEFT JOIN requests r ON "
+                         "r.turn = t.turn WHERE t.handsoff_id = ? ORDER BY t.at, t.turn", (background_key(number),)
+                         ).fetchall() if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = "
+                                                      "'handsoff_turns'").fetchone() else []
+    sends = conn.execute("SELECT * FROM sends WHERE work = ? ORDER BY at, id", (number,)).fetchall()
+    lines = [f"Background check-ins of work {number}: {len(turns)}." if turns
+             else f"Rook ran no background check-in on work {number}."]
+    lines += [f"- {at(turn['at'])}. Rook's answer, its record: "
+              + (turn["answer"] if turn["answer"] else f"none recorded ({turn['state'] or 'no request row'}).")
+              for turn in turns]
+    lines.append(f"Sends Rook made for work {number}: {len(sends)}." if sends else f"Rook made no send for work {number}.")
+    lines += ["- " + send_line(send, at(send["at"])) for send in sends]
+    return "\n".join(lines)
 
 
 def card_event(key, turn, tool, summary):

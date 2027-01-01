@@ -54,6 +54,10 @@ STALE_UNSENT_DRAFT = STALE_RUNNING  # Unsent drafts with no send auto-retire aft
 STALE_ORPHAN = 5 * 86400  # Running/sent entries with no change for 5 days auto-close even without watcher state.
 SETTLED_GRACE_SECONDS = 300  # Allow post-send watcher bookkeeping right after settledAt.
 BRIEF = 20000  # The longest brief the list keeps.
+# A background job's entry holds check_every, in seconds: while it runs or waits, Rook checks its thread in a silent turn
+# that often, and notes the time in checked. relay.py work supervise sets it, with this default.
+CHECK_EVERY = 12 * 60
+CHECKED = ("sent", "running", "waiting")  # The states in which Rook checks a background job.
 # The watcher's words for what a thread waits on: a question or approval in T3 Code, one that may have lapsed when
 # the run ended after it, and a decision its report asks for. The first two name no one, so a plain match finds them.
 NEEDS = "an answer or approval in T3 Code"
@@ -85,7 +89,7 @@ def well_formed(entry):
             and isinstance(entry.get("machine"), (str, type(None)))
             and isinstance(entry.get("thread"), (str, type(None)))
             and number(entry.get("changed")) and (entry["state"] not in FINISHED or number(entry.get("finished")))
-            and all(entry.get(key) is None or number(entry[key]) for key in ("finished", "live_at", "quiet_since"))
+            and all(entry.get(key) is None or number(entry[key]) for key in ("finished", "live_at", "quiet_since", "checked"))
             and all(isinstance(entry.get(key), (str, type(None))) for key in ("news", "try", "waits_on", "name", "send")))
 
 
@@ -167,6 +171,23 @@ def wish_form(text):
     """A wish in the one form the list keeps, as add() saves it, or None when it is empty. Every path compares wishes
     in this form, so a send's own draft is always found."""
     return one_line(text) if str(text or "").strip() else None
+
+
+def checked_every(entry):
+    """How often Rook checks a background job's thread, in seconds, or 0 when it is no background job."""
+    every = entry.get("check_every")
+    return every if isinstance(every, int) and not isinstance(every, bool) and every > 0 else 0
+
+
+def background_jobs(data):
+    """The open entries Rook checks now, by number."""
+    return {e["id"]: e for e in data["entries"] if checked_every(e) and is_open(e) and e["state"] in CHECKED}
+
+
+def note_checked(data, number, now):
+    """Note when Rook last checked a background job. It changes nothing of the job's own, so changed stays."""
+    if entry := find(data, number):
+        entry["checked"] = now
 
 
 def find(data, number):
@@ -905,6 +926,10 @@ def line(entry, now, prefer_name=False):
         text += f" Quiet since {when(entry['quiet_since'], now)}."
     if entry["state"] != "live":
         text += f" Changed {when(entry['changed'], now)}."
+    if checked_every(entry) and entry["state"] in CHECKED:
+        minutes = checked_every(entry) // 60 or 1
+        text += f" Rook checks it every {minutes} minute{'s' * (minutes != 1)} in the background" + (
+            f", last at {when(entry['checked'], now)}." if entry.get("checked") else ".")
     target = entry.get("close_after_merge")
     if isinstance(target, dict) and target.get("thread"):
         text += f" Pending close-out: once this merge lands, close out {target['thread']} on {target.get('machine')}."
