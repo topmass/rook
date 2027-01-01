@@ -7818,7 +7818,8 @@ class Companion:
             for turn in self.pending_turns & self.backend_silent_turns:  # A check-in runs with no Realtime front too.
                 if (waiter := self.waiters.pop(turn, None)) and not waiter.done():
                     waiter.set_result({"ok": False, "error": STOP_ANSWER})
-            self.backend_silent_turns.difference_update(self.pending_turns)
+            if self.backend_silent_turns:
+                self.backend_silent_turns.difference_update(self.pending_turns)
             if self.realtime_front is not None:
                 self.front_relay_turns.difference_update(self.pending_turns)
                 self.realtime_backend_ready.set()
