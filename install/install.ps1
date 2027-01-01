@@ -306,8 +306,19 @@ with tempfile.TemporaryDirectory(dir=data) as work:
 
     opener = urllib.request.build_opener()
     opener.addheaders = [('User-Agent', ua)]
+    # Upstream split the encoder into .onnx plus .weights on 2026-12-25. A cached single-file encoder stays valid.
+    old_encoder = '6716910b7a0833997fec7a410494c995d70124001a0e9b66d6370d6aced577e0'
+    encoder = asr / 'encoder.int8.onnx'
+    check(encoder)
+    if encoder.exists() and not (asr / 'encoder.int8.weights').exists() and digest(encoder) == old_encoder:
+        encoders = {'encoder.int8.onnx': old_encoder}
+    else:
+        encoders = {
+            'encoder.int8.onnx': '8bc29bba33af21aabbfb181a1e256bf70af9e0865294653b6beb2623bb711e4c',
+            'encoder.int8.weights': 'f1cf4caab697aaa20988a590f8c85f9ad9f45858f5f80a5715e1aed758198523',
+        }
     for filename, sha in {
-        'encoder.int8.onnx': '6716910b7a0833997fec7a410494c995d70124001a0e9b66d6370d6aced577e0',
+        **encoders,
         'decoder.int8.onnx': 'a5e223392c90e75f8144cdb5eb95af7625db389e39edef2bd1a9c872b3298fe6',
         'joiner.int8.onnx': '869f43f7d24595c55581ad3bf249a935fb8a71389fbdaa7504b9f46f93140f8a',
         'tokens.txt': 'dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff',

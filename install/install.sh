@@ -2195,41 +2195,68 @@ import hashlib, sys
 from pathlib import Path
 
 name, folder = sys.argv[1], Path(sys.argv[2])
+# Each model lists its file layouts. Upstream split the encoder into .onnx plus .weights on 2026-12-25.
+# The older single-file layout stays valid for models that are already cached.
 known = {
     "parakeet-unified-en-0.6b-int8": [
-        ("encoder.int8.onnx", 654040552, "6716910b7a0833997fec7a410494c995d70124001a0e9b66d6370d6aced577e0"),
-        ("decoder.int8.onnx", 7257753, "a5e223392c90e75f8144cdb5eb95af7625db389e39edef2bd1a9c872b3298fe6"),
-        ("joiner.int8.onnx", 1735860, "869f43f7d24595c55581ad3bf249a935fb8a71389fbdaa7504b9f46f93140f8a"),
-        ("tokens.txt", 8952, "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff"),
+        [
+            ("encoder.int8.onnx", 42573649, "8bc29bba33af21aabbfb181a1e256bf70af9e0865294653b6beb2623bb711e4c"),
+            ("encoder.int8.weights", 611491584, "f1cf4caab697aaa20988a590f8c85f9ad9f45858f5f80a5715e1aed758198523"),
+            ("decoder.int8.onnx", 7257753, "a5e223392c90e75f8144cdb5eb95af7625db389e39edef2bd1a9c872b3298fe6"),
+            ("joiner.int8.onnx", 1735860, "869f43f7d24595c55581ad3bf249a935fb8a71389fbdaa7504b9f46f93140f8a"),
+            ("tokens.txt", 8952, "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff"),
+        ],
+        [
+            ("encoder.int8.onnx", 654040552, "6716910b7a0833997fec7a410494c995d70124001a0e9b66d6370d6aced577e0"),
+            ("decoder.int8.onnx", 7257753, "a5e223392c90e75f8144cdb5eb95af7625db389e39edef2bd1a9c872b3298fe6"),
+            ("joiner.int8.onnx", 1735860, "869f43f7d24595c55581ad3bf249a935fb8a71389fbdaa7504b9f46f93140f8a"),
+            ("tokens.txt", 8952, "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff"),
+        ],
     ],
     "parakeet-tdt-0.6b-v3-int8": [
-        ("encoder.int8.onnx", 652282294, "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"),
-        ("decoder.int8.onnx", 11845274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
-        ("joiner.int8.onnx", 6355277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
-        ("tokens.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+        [
+            ("encoder.int8.onnx", 42455691, "d3b34b1c10a55f1346d8d7d9ab20e162ecda65dc128c3eb46cc80580d5e126ec"),
+            ("encoder.int8.weights", 610897920, "20ae5418d9d0a91e0ebe711d1c308dc01b63995aa7e46da42ab2b4e53106e98f"),
+            ("decoder.int8.onnx", 11845274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+            ("joiner.int8.onnx", 6355277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+            ("tokens.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+        ],
+        [
+            ("encoder.int8.onnx", 652282294, "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"),
+            ("decoder.int8.onnx", 11845274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+            ("joiner.int8.onnx", 6355277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+            ("tokens.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+        ],
     ],
 }
-checks = known.get(name)
-if not checks:
+layouts = known.get(name)
+if not layouts:
     print(f"No pinned checksums for recogniser model {name}; verifying files are non-empty.", file=sys.stderr)
     sys.exit(0)
-for fname, want_size, want_sha in checks:
-    path = folder / fname
-    if not path.is_file():
-        print(f"Missing recogniser file: {path}", file=sys.stderr)
-        sys.exit(1)
-    size = path.stat().st_size
-    if size != want_size:
-        print(f"Size mismatch for {fname}: got {size}, expected {want_size}", file=sys.stderr)
-        sys.exit(1)
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    got_sha = h.hexdigest()
-    if got_sha != want_sha:
-        print(f"SHA256 mismatch for {fname}: got {got_sha}, expected {want_sha}", file=sys.stderr)
-        sys.exit(1)
+
+def problem(checks):
+    for fname, want_size, want_sha in checks:
+        path = folder / fname
+        if not path.is_file():
+            return f"Missing recogniser file: {path}"
+        size = path.stat().st_size
+        if size != want_size:
+            return f"Size mismatch for {fname}: got {size}, expected {want_size}"
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        got_sha = h.hexdigest()
+        if got_sha != want_sha:
+            return f"SHA256 mismatch for {fname}: got {got_sha}, expected {want_sha}"
+    return None
+
+# A folder with the .weights file must match the split layout, so a stray file never picks the old one.
+split = (folder / "encoder.int8.weights").exists()
+error = problem(layouts[0] if split else layouts[1])
+if error:
+    print(error, file=sys.stderr)
+    sys.exit(1)
 PY
 }
 
