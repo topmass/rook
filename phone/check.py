@@ -766,23 +766,21 @@ def check_presence(phone, scratch):
           overlay({state:"speaking"}); clickLoop("contextmenu", true);
         """)
         phone.page.call("Input.dispatchMouseEvent", type="mouseMoved", x=370, y=110)
-        phone.wait("!el('stop').hidden && hit('stop')")
-        assert phone.js("""(() => {
-            const s = el('stop').getBoundingClientRect(), h = el('swarm-hit').getBoundingClientRect();
-            return Math.abs((s.left + s.right) / 2 - (h.left + h.right) / 2) < 2 &&
-                s.top >= h.bottom - 30 && s.top <= h.bottom + 8;
-        })()""")
+        # The turn's Stop is the center pause button under Shift. The old Stop button stays hidden.
+        phone.wait("!el('pause').hidden && hit('pause') && el('stop').hidden")
         stop_x, stop_y = phone.js("""(() => {
-            const s = el('stop').getBoundingClientRect();
+            const s = el('pause').getBoundingClientRect();
             return [Math.round((s.left + s.right) / 2), Math.round((s.top + s.bottom) / 2)];
         })()""")
-        phone.page.call("Input.dispatchMouseEvent", type="mouseMoved", x=stop_x, y=stop_y)
+        phone.page.call("Input.dispatchMouseEvent", type="mouseMoved", x=stop_x, y=stop_y, modifiers=8)
+        phone.wait("el('pause').classList.contains('is-stop')")
         for kind in ("mousePressed", "mouseReleased"):
-            phone.page.call("Input.dispatchMouseEvent", type=kind, x=stop_x, y=stop_y, button="left", clickCount=1)
+            phone.page.call("Input.dispatchMouseEvent", type=kind, x=stop_x, y=stop_y, button="left", clickCount=1,
+                            modifiers=8)
         assert phone.js("events.filter(e => !['panel_state','permission'].includes(e.action))") == [
             {"action": "debug_replay", "shift": True}, {"action": "loop_click", "shift": True},
             {"action": "loop_click", "shift": False}, {"action": "answer_closed", "answer": "First", "newest": False},
-            {"action": "answer_closed", "answer": "Last", "newest": True}, {"action": "interrupt"}]
+            {"action": "answer_closed", "answer": "Last", "newest": True}, {"action": "drag_end"}, {"action": "interrupt"}]
 
         # A send reopens the Orrery. A stale open layout cannot launch a throw until Rust reports a fresh one.
         phone.page.call("Input.dispatchMouseEvent", type="mouseMoved", x=10, y=10)
@@ -802,8 +800,9 @@ def check_presence(phone, scratch):
         assert phone.js("el('flights').textContent === 'Build' && panel().hits.length === 2")
         phone.js("el('swarm').dispatchEvent(new PointerEvent('pointerleave')); now += 900; layout()")
         assert phone.js("el('flights').textContent === ''")
+        # An always-out orbit never folds for a send, so the hover view folds it first and the send reopens it.
         phone.js("""
-          now += 2000; overlay({state:"thinking"}); overlay({send:[{id:"s", name:"Build", flight:"f"}]});
+          now += 2000; overlay({state:"thinking", flights_view:"hover"}); overlay({send:[{id:"s", name:"Build", flight:"f"}]});
           now += 1000; overlay({planet_colors:true});
         """)
         assert phone.js("commands.filter(c => c.cmd === 'orrery').map(c => c.open).slice(-3)") == [True, False, True]
@@ -1067,12 +1066,9 @@ def check_presence(phone, scratch):
                     panel().surface.every((v,i) => v === [d.left,d.top,d.width,d.height,origin.x,origin.y][i]) &&
                     fit.arc === p.orbit.arc && fit.span === p.orbit.span && fit.fy === p.fy && host.info().flights.drop === 0;
                 })()""")
-                assert phone.js("['dust','guide','caption','stop'].every(inside)")
+                assert phone.js("['dust','guide','caption'].every(inside)")  # Stop is the pause button under Shift.
                 assert phone.js("host.info().peek.stack_side") == ("above" if y > 1080 else "below")
                 assert phone.js("host.info().peek.stop_side") == ("left" if x > 1920 else "right")
-                assert phone.js("rect('caption').bottom < rect('stop').top") == (y > 1080)
-                assert phone.js("""Math.abs((rect('stop').left + rect('stop').right) / 2 - (rect('swarm-hit').left + rect('swarm-hit').right) / 2) < 2 &&
-                    rect('stop').top >= rect('swarm-hit').bottom - 30 && rect('stop').top <= rect('swarm-hit').bottom + 8""")
                 phone.js("host.toggleQuickType('open')")
                 assert phone.js("inside('answer-panel') && rect('answer-panel').width === 520 && panel().quick")
                 phone.js("overlay({state:'permission', card:'peek', details:'Long request. '.repeat(500)})")
@@ -1087,7 +1083,8 @@ def check_presence(phone, scratch):
         assert phone.js("!panel().quick && editor.value.includes('Second line')")
         phone.js("""host.toggleQuickType(); editor.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true}))""")
         phone.wait("!panel().quick && events.some(e => e.action === 'typed' && e.text.includes('Second line'))")
-        phone.js("""overlay({state:"thinking",send:[{id:"peek-send",name:"Build",flight:"f"}]}); capable()""")
+        # The hover view fans the orbit out for a send. An always-out orbit keeps its shape.
+        phone.js("""overlay({state:"thinking",flights_view:"hover",send:[{id:"peek-send",name:"Build",flight:"f"}]}); capable()""")
         assert phone.js("""commands.findLast(c => c.cmd === 'orrery').open &&
             !commands.findLast(c => c.cmd === 'orrery').crescent && host.info().flights.drop === 0 &&
             commands.findLast(c => c.cmd === 'offset_y').value === host.info().peek.fy""")
