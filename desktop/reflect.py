@@ -365,7 +365,8 @@ def _searches(since, until):
                 except ValueError:
                     continue
                 at = row.get("at") if isinstance(row, dict) else None
-                if isinstance(at, (int, float)) and not isinstance(at, bool) and since <= at < until:
+                if (isinstance(at, (int, float)) and not isinstance(at, bool) and since <= at < until
+                        and row.get("kind", "search") == "search"):  # recall.py ask logs its runs here too.
                     found.append(row)
     except OSError:
         return []

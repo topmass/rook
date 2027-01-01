@@ -40,9 +40,9 @@ PROCESSES = (
 # commands for each command, and plugin_loader reads both files' text afresh at each call. Antigravity runs
 # antigravity_home.py's guard as a new process for each tool call. relay.py loads why.py for each why command,
 # deploy.py for each deploy, and snapshot.py for each snapshot or restore. launch.py starts each script it runs and
-# keeps nothing after that.
+# keeps nothing after that. Each recall.py ask or search, such as the recall agent's read-only search, is a new process.
 PER_USE = ("desktop/relay.py", "wow/relay_commands.py", "desktop/antigravity_home.py", "desktop/why.py",
-           "desktop/deploy.py", "desktop/snapshot.py", "desktop/launch.py")
+           "desktop/deploy.py", "desktop/snapshot.py", "desktop/launch.py", "desktop/recall.py")
 # Paths that are not modules, first match first. The step is a step, or the modules that cache those files, and then
 # the step is what each process that loads one of them needs. A path that matches no row needs a restart.
 FILES = (

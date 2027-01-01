@@ -1588,7 +1588,13 @@ class RealtimeFront:
             return {"timers": timers, "jobs": [{"name": j.name, "schedule": j.wish[:200], "enabled": j.state == "running"}
                                                 for j in scheduled]}
         if name == "recall_memory":
-            return await asyncio.to_thread(_recall_memory, args.get("query", ""), args.get("note", ""))
+            import recall
+            try:  # recall holds its own 60 s deadline. This outer guard keeps the voice turn's promise if it slips.
+                return await asyncio.wait_for(
+                    asyncio.to_thread(_recall_memory, args.get("query", ""), args.get("note", "")),
+                    timeout=recall.RECALL_TIMEOUT + 5.0)
+            except asyncio.TimeoutError:
+                return {"answer": recall.TIMEOUT_MESSAGE}
         if name == "read_clipboard":
             if not self.clipboard_cb:
                 return {"error": "Clipboard access is unavailable."}
@@ -3159,8 +3165,15 @@ async def _check():
                 assert await tool("recall_memory", query="prior") == "x" * 3000
                 ask_recall.assert_called_once_with("prior")
             with patch.object(recall, "notes_dir", return_value=pers_path.parent), \
-                 patch.object(recall, "_run_recall", return_value=None):
-                assert "extra «playful» and upbeat" in await tool("recall_memory", query="playful")
+                 patch.object(recall, "_run_recall", return_value=("failed", None, {})):
+                # A failed recall is one plain line: no raw matches reach Realtime.
+                assert await tool("recall_memory", query="playful") == recall.ASK_FAILED["failed"]
+            # The voice turn's outer guard waits RECALL_TIMEOUT + 5 seconds, here 0.1, then says the timeout line.
+            with patch.object(recall, "notes_dir", return_value=pers_path.parent), \
+                 patch.object(recall, "RECALL_TIMEOUT", -4.9), \
+                 patch.object(recall, "ask_recall", side_effect=lambda query: time.sleep(0.3) or "late"):
+                assert await tool("recall_memory", query="slow") == {"answer": recall.TIMEOUT_MESSAGE}
+            with patch.object(recall, "notes_dir", return_value=pers_path.parent):
                 assert await tool("recall_memory", note="personality.md") == pers_path.read_text()
                 for bad in ("../secret.md", "/secret.md", "settings.json"):
                     assert "error" in await tool("recall_memory", note=bad)

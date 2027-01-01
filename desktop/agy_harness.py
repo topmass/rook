@@ -39,6 +39,11 @@ import sys
 import time
 from uuid import uuid4
 
+# Isolated mode (-I), as the recall guard runs, omits this script's folder from sys.path; put it first.
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
 import antigravity_home  # Rook's private agy folder: its skills, instructions and command guard.
 import desk
 import harness
@@ -285,6 +290,61 @@ def safe_shell(command):
         if script.name == "relay.py" and not relay_allowed(words[2:]):
             return False
     return True
+
+
+# The recall agent's tools: agy's own reads and searches (and their Claude Code names), plus the few that do nothing.
+RECALL_TOOLS = {"read_file", "view_file", "view_file_outline", "view_code_item", "grep_search", "find_by_name",
+                "list_dir", "read", "grep", "glob", "finish", "wait", "wait_5_seconds", "command_status"}
+RECALL_SCRIPT = ROOT / "desktop/recall.py"
+RECALL_DENIED = "Recall is strictly read-only."
+
+
+def recall_safe_shell(command):
+    """Whether a recall agent's shell command only reads: recall.py search --read-only, or a program in SAFE_PROGRAMS
+    or tail, file and date in their read-only forms, joined by plain pipes. Never safe_shell(), which lets sends,
+    relay.py and t3_threads.py through."""
+    if not isinstance(command, str) or not command.strip() or re.search(r"[;&<>`$()\\\n]", command):
+        return False
+    if desk.IS_WINDOWS and antigravity_home.unsupported_shell(command):
+        return False
+    for part in command.split("|"):
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            return False
+        if not words or not (program := program_of(words[0])):
+            return False
+        if program.startswith("python"):
+            try:
+                if len(words) > 3 and words[2:4] == ["search", "--read-only"] and (
+                        Path(words[1]).resolve() == RECALL_SCRIPT.resolve()):
+                    continue
+            except (OSError, RuntimeError):
+                pass
+            return False
+        if program in SAFE_PROGRAMS or program in ("tail", "file", "date") and read_only(program, words[1:]):
+            continue
+        return False
+    return True
+
+
+def recall_hook_allows(tool_name, tool_input):
+    """The recall agent's whole policy, deny by default: reads, searches and recall_safe_shell() commands only."""
+    name = str(tool_name or "").strip().lower()
+    if name == "run_command":
+        args = tool_input if isinstance(tool_input, dict) else {}
+        return args.get("IsDaemon") is not True and recall_safe_shell(args.get("CommandLine", ""))
+    return name in RECALL_TOOLS
+
+
+def _recall_guard():
+    """The recall run's PreToolUse hook, in agy's shape. Anything it cannot read is denied."""
+    try:
+        call = (json.load(sys.stdin) or {}).get("toolCall") or {}
+        allowed = recall_hook_allows(call.get("name"), call.get("args") or {})
+    except Exception:
+        allowed = False
+    print(json.dumps({"decision": "allow" if allowed else "deny", "reason": "" if allowed else RECALL_DENIED}))
 
 
 def rook_shot_read(name, tool_input):
@@ -696,10 +756,28 @@ class Antigravity(Harness):
     async def compile_once(self, text, cwd=None, env=None, timeout=60.0):
         """Compile a replay script in a temporary RAM-only agy acp process with zero MCP servers and a deny-all tool
         hook. Never touches the live Antigravity session or writes conversation files to disk."""
+        quote = subprocess.list2cmdline if desk.IS_WINDOWS else shlex.join
+        deny_code = ("import json; print(json.dumps({'decision': 'deny', "
+                     "'reason': 'Tools are disabled during replay compilation. Return only the JSON object.'}))")
+        answer = await self._one_shot(text, cwd, env, timeout, quote([desk.python3_exe(), "-I", "-c", deny_code]))
+        return answer or None
+
+    async def recall_once(self, text, cwd=None, env=None, timeout=60.0):
+        """Answer a recall question in a temporary RAM-only agy acp process with zero MCP servers, skills or saved
+        conversation. A deny-by-default hook (recall_hook_allows) lets only reads, searches and read-only commands
+        run, and each permission ask gets the same answer. Return the answer, "" for an empty one, or None when the
+        run failed. A run past timeout raises asyncio.TimeoutError, and its whole process group is ended."""
+        quote = subprocess.list2cmdline if desk.IS_WINDOWS else shlex.join
+        guard = quote([desk.python_exe(), "-I", str(Path(__file__).resolve()), "recall-guard"])
+        return await self._one_shot(text, cwd, env, timeout, guard, recall=True)
+
+    async def _one_shot(self, text, cwd, env, timeout, hook_command, recall=False):
+        """One prompt in a scratch agy acp process that shares nothing with the live session. hook_command is its only
+        PreToolUse hook. Without recall every permission ask is cancelled. Return the joined answer, or None."""
         run_env = {**(env if env is not None else os.environ), **ENV}
         if not plugin_loader.cli("agy", run_env):
             return None
-        scratch = desk.runtime_dir() / f"rook-antigravity-compile-{uuid4().hex}"
+        scratch = desk.runtime_dir() / f"rook-antigravity-{'recall' if recall else 'compile'}-{uuid4().hex}"
         process = None
         try:
             config = desk.ensure_dir(scratch / "config")
@@ -708,18 +786,14 @@ class Antigravity(Harness):
                 {"id": "default-cli-project", "name": "CLI Project", "projectResources": {}}, indent=2) + "\n")
             (config / "skills.json").write_text(json.dumps({"entries": []}))
             (config / "mcp_config.json").write_text(json.dumps({"mcpServers": {}}))
-            quote = subprocess.list2cmdline if desk.IS_WINDOWS else shlex.join
-            deny_code = ("import json; print(json.dumps({'decision': 'deny', "
-                         "'reason': 'Tools are disabled during replay compilation. Return only the JSON object.'}))")
-            deny_cmd = quote([desk.python3_exe(), "-I", "-c", deny_code])
             (config / "hooks.json").write_text(json.dumps({"dcg": {"PreToolUse": [
-                {"matcher": ".*", "hooks": [{"type": "command", "command": deny_cmd, "timeout": 10}]}]}}))
+                {"matcher": ".*", "hooks": [{"type": "command", "command": hook_command, "timeout": 10}]}]}}))
             argv = harness.native_argv(
                 ["agy", "acp", "--gemini-dir", str(scratch), "--app-data-dir", APP], run_env)
             work = str(cwd or getattr(self, "workspace", None) or os.getcwd())
             process = await asyncio.create_subprocess_exec(
                 *argv, cwd=work, env=run_env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024, **desk.subprocess_kwargs())
+                stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024, **desk.subprocess_kwargs(new_group=recall))
 
             async def write_rpc(payload):
                 process.stdin.write((json.dumps({"jsonrpc": "2.0", **payload}) + "\n").encode())
@@ -774,7 +848,15 @@ class Antigravity(Harness):
                         return None
                     method, rpc = msg.get("method"), msg.get("id")
                     if method == "session/request_permission" and rpc is not None:
-                        await write_rpc({"id": rpc, "result": {"outcome": {"outcome": "cancelled"}}})
+                        params = msg.get("params") or {}
+                        call, options = params.get("toolCall") or {}, params.get("options") or []
+                        args = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else call.get("args") or {}
+                        kind = ("allow_once" if recall and recall_hook_allows(call.get("name") or call.get("title"), args)
+                                else "reject_once" if recall else None)
+                        option = next((option for option in options if kind and option.get("kind") == kind), None)
+                        await write_rpc({"id": rpc, "result": {"outcome": (
+                            {"outcome": "selected", "optionId": option["optionId"]} if option
+                            else {"outcome": "cancelled"})}})
                     elif method and rpc is not None:
                         await write_rpc({"id": rpc, "error": {"code": -32601, "message": "Rook does not offer this."}})
                     elif method == "session/update":
@@ -789,13 +871,16 @@ class Antigravity(Harness):
                         stop = (msg.get("result") or {}).get("stopReason")
                         if stop and stop != "end_turn":
                             return None
-                        return "".join(chunks) or None
+                        return "".join(chunks)
 
             return await asyncio.wait_for(run(), timeout=timeout)
         finally:
             if process and process.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
-                    process.kill()
+                    if recall:  # The whole group, so no command the agent started outlives the run.
+                        desk.kill_tree(process, force=True)
+                    else:
+                        process.kill()
                 await process.wait()
             shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1454,7 +1539,9 @@ class Antigravity(Harness):
                "request": {"subtype": "can_use_tool", "tool_name": name, "input": tool_input}}
 
 
-if __name__ == "__main__" and sys.argv[1:2] == ["--check"]:
+if __name__ == "__main__" and sys.argv[1:2] == ["recall-guard"]:
+    _recall_guard()
+elif __name__ == "__main__" and sys.argv[1:2] == ["--check"]:
     desk.refuse_real_state()
     # The self-checks live in agy_harness_checks.py, run in this module's namespace to see and change its globals.
     checks = Path(__file__).with_name("agy_harness_checks.py")

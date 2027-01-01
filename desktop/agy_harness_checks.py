@@ -1603,6 +1603,72 @@ def check():
         except TimeoutError:
             timed_out = True
         assert timed_out and set(desk.runtime_dir().glob("rook-antigravity-compile-*")) == before_dirs
+    # Recall's one-shot: reads, searches and recall.py search --read-only pass. Writes, sends, relay.py, shell
+    # chaining, redirects, daemons and MCP tools are denied, by the hook and by each permission ask alike.
+    helper = shlex.join([sys.executable, str(RECALL_SCRIPT), "search", "--read-only", "astrolabe"])
+    for name, args in (("read_file", {}), ("view_file", {}), ("grep_search", {}), ("find_by_name", {}),
+                       ("list_dir", {}), ("Read", {}), ("run_command", {"CommandLine": helper}),
+                       ("run_command", {"CommandLine": helper + " | head -5"}),
+                       ("run_command", {"CommandLine": "grep -rn astrolabe /tmp/notes | head -3"}),
+                       ("run_command", {"CommandLine": "tail -n 20 /tmp/turns.jsonl"})):
+        assert recall_hook_allows(name, args), (name, args)
+    relay = shlex.join([sys.executable, str(ROOT / "desktop/relay.py"), "tell", "hi"])
+    for name, args in (("write_to_file", {}), ("replace_file_content", {}), ("multi_replace_file_content", {}),
+                       ("Edit", {}), ("mcp_rook_tell", {}), ("browser_subagent", {}), ("send_command_input", {}),
+                       ("run_command", {"CommandLine": relay}), ("run_command", {"CommandLine": "t3 thread send x -"}),
+                       ("run_command", {"CommandLine": helper, "IsDaemon": True}),
+                       ("run_command", {"CommandLine": shlex.join([sys.executable, str(RECALL_SCRIPT), "rebuild"])}),
+                       ("run_command", {"CommandLine": helper + "; rm -rf /tmp/x"}),
+                       ("run_command", {"CommandLine": helper + " && touch /tmp/x"}),
+                       ("run_command", {"CommandLine": "cat /tmp/a > /tmp/b"}),
+                       ("run_command", {"CommandLine": "cat <<EOF\nx\nEOF"}),
+                       ("run_command", {"CommandLine": "echo $(id)"}), ("run_command", {"CommandLine": "rm /tmp/x"}),
+                       ("run_command", {"CommandLine": "tail -f /tmp/log"}), ("run_command", {"CommandLine": ""}),
+                       ("run_command", "not a dict"), (None, {})):
+        assert not recall_hook_allows(name, args), (name, args)
+    for call, decision in (({"name": "view_file", "args": {}}, "allow"), ({"name": "write_to_file", "args": {}}, "deny"),
+                           ("not json", "deny")):
+        guarded = subprocess.run([sys.executable, "-I", str(ROOT / "desktop/agy_harness.py"), "recall-guard"],
+                                 input=json.dumps({"toolCall": call}) if isinstance(call, dict) else call,
+                                 capture_output=True, text=True, timeout=30)
+        assert json.loads(guarded.stdout)["decision"] == decision, (call, guarded)
+    fake_recall = home / "fake-agy-recall.py"
+    fake_recall.write_text(
+        "import json, pathlib, sys, time\n"
+        "gdir = pathlib.Path(sys.argv[sys.argv.index('--gemini-dir') + 1])\n"
+        "assert json.loads((gdir / 'config/mcp_config.json').read_text()) == {'mcpServers': {}}\n"
+        "hook = json.loads((gdir / 'config/hooks.json').read_text())['dcg']['PreToolUse'][0]['hooks'][0]['command']\n"
+        "assert hook.endswith('agy_harness.py recall-guard') and ' -I ' in hook, hook\n"
+        "def send(obj): print(json.dumps(obj), flush=True)\n"
+        "options = [{'optionId': 'a', 'kind': 'allow_once'}, {'optionId': 'r', 'kind': 'reject_once'}]\n"
+        "for raw in sys.stdin:\n"
+        "    m = json.loads(raw)\n"
+        "    if m.get('method') == 'initialize': send({'id': m['id'], 'result': {}})\n"
+        "    elif m.get('method') == 'session/new': send({'id': m['id'], 'result': {'sessionId': 'recall-1'}})\n"
+        "    elif m.get('method') == 'session/set_config_option': send({'id': m['id'], 'result': {}})\n"
+        "    elif m.get('method') == 'session/prompt':\n"
+        "        if 'HANG' in m['params']['prompt'][0]['text']: time.sleep(5)\n"
+        "        for rpc, name, want in ((98, 'view_file', 'a'), (99, 'write_to_file', 'r')):\n"
+        "            send({'id': rpc, 'method': 'session/request_permission', 'params': {\n"
+        "                'toolCall': {'name': name, 'rawInput': {}}, 'options': options}})\n"
+        "            perm = json.loads(sys.stdin.readline())\n"
+        "            assert perm['id'] == rpc and perm['result']['outcome'] == {'outcome': 'selected', 'optionId': want}\n"
+        "        send({'method': 'session/update', 'params': {'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'On 2026-12-30.'}}}})\n"
+        "        send({'id': m['id'], 'result': {'stopReason': 'end_turn'}})\n"
+        "        break\n"
+    )
+    recaller = Antigravity()
+    with (patch.object(plugin_loader, "cli", return_value=[sys.executable, str(fake_recall)]),
+          patch.object(harness, "native_argv",
+                       side_effect=lambda argv, env=None: [sys.executable, str(fake_recall), *argv[1:]])):
+        before_dirs = set(desk.runtime_dir().glob("rook-antigravity-recall-*"))
+        assert asyncio.run(recaller.recall_once("Recall trace?", cwd=str(home), timeout=5.0)) == "On 2026-12-30."
+        timed_out = False
+        try:
+            asyncio.run(recaller.recall_once("HANG", cwd=str(home), timeout=0.15))
+        except TimeoutError:
+            timed_out = True
+        assert timed_out and set(desk.runtime_dir().glob("rook-antigravity-recall-*")) == before_dirs
     # Housekeeping ACP updates must not mark turn activity (activity_heard), while real thoughts, text, tools and asks do.
     hk = Antigravity()
     hk.calls = {7: ("prompt", "u1"), 8: ("session/set_config_option", None)}
