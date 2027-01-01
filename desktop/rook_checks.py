@@ -7821,30 +7821,6 @@ def check_speech():
             await c.submit("A thread finished.", source="watch")
         assert ("Thread lifecycle settings, as the rook:delegate skill applies them: auto_settle is merge."
                 in submitted[-1]), submitted[-1]
-        # 4j. Custom background_ack: default injects nothing, custom phrase or style rule injects live on owner turns
-        # only (not watch), and resetting to default drops it on the next turn without a restart.
-        assert "spoken acknowledgment preference" not in submitted[-1], submitted[-1]
-        c.pending_turns.clear()
-        with patch.object(relay, "read_settings", return_value=({"background_ack": "I'm on it."}, {})):
-            await c.submit("A thread finished.", source="watch")
-        assert "spoken acknowledgment preference" not in submitted[-1], submitted[-1]
-        c.pending_turns.clear()
-        with patch.object(relay, "read_settings", return_value=({"background_ack": "I'm on it."}, {})):
-            await c.submit("Handle this in the background.", source="spoken")
-        assert ("For quiet or background handoffs, follow this spoken acknowledgment preference "
-                "(say it verbatim if it is a fixed phrase, or follow it as a style rule): I'm on it."
-                in submitted[-1]), submitted[-1]
-        c.pending_turns.clear()
-        style_rule = "Make up 3 to 5 fresh words related to the task instead of repeating one canned phrase."
-        with patch.object(relay, "read_settings", return_value=({"background_ack": style_rule}, {})):
-            await c.submit("Handle this in the background.", source="typed")
-        assert ("For quiet or background handoffs, follow this spoken acknowledgment preference "
-                f"(say it verbatim if it is a fixed phrase, or follow it as a style rule): {style_rule}"
-                in submitted[-1]), submitted[-1]
-        c.pending_turns.clear()
-        with patch.object(relay, "read_settings", return_value=({}, {})):
-            await c.submit("Handle another in the background.", source="spoken")
-        assert "spoken acknowledgment preference" not in submitted[-1], submitted[-1]
 
         # 5. Interrupt mid-paragraph: sentence 2 is never spoken after interrupt().
         c, sent, _, _, _, _, _ = make_companion()
@@ -10818,6 +10794,19 @@ def check_mailbox():
         assert await c.nudge() == other["id"]
         arrived, item = c.inbox.get_nowait()
         assert "items" not in item[2] or item[2]["items"] == [other["id"]], item
+        # A nudge whose turn failed counts nothing, so it comes back after NUDGE_RECENT_SECONDS.
+        c.harness.name = "Claude Code"
+        await c.hand_over(item[0], item[1], list(item[2:]), arrived=arrived)
+        await agent([{"type": "result", "user_message_uuids": sorted(c.pending_turns), "result": "API Error: 500",
+                      "is_error": True, "terminal_reason": "completed"}])
+        await hear()  # The failure line plays.
+        assert mailbox.get(other["id"])["checkin_count"] == 0
+        arrived, item = c.inbox.get_nowait()  # The agent's health notice, told apart from the nudge.
+        assert item[0] == "status" and c.inbox.empty(), item
+        c.inbox.done(arrived, item[0], item[1])
+        clock[0] += NUDGE_RECENT_SECONDS + 60
+        assert await c.nudge() == other["id"]
+        arrived, item = c.inbox.get_nowait()
         # A nudge answered PASS counts its mention too, so it waits its next 30 minutes, not 10.
         await c.hand_over(item[0], item[1], list(item[2:]), arrived=arrived)
         await agent(result("PASS"))

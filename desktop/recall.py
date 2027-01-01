@@ -38,6 +38,16 @@ RECENCY_DAYS = 365  # A turn this old needs about twice the relevance to beat a 
 RECALL_TIMEOUT = 60  # Seconds, as in the harnesses' isolated one-shot runs.
 WHO = {"spoken": "the owner spoke", "typed": "the owner typed",
        "side": "the owner asked a side question, and a one-shot copy of Rook answered"}
+# Words that name no topic. In a question such as "what did we decide about the voice", they match nearly every turn,
+# so the any-word search would return the whole journal. A search drops them when it has other words.
+STOP_WORDS = frozenset("""
+    a about above after again against all am an and any anything are as at be because been before being below between
+    both but by can could d did do does doing don down during each few for from further had has have having here how i
+    if in into is it its itself just know let ll m me more most my myself no nor not now of off on once only or other our ours ourselves out over own re recall remember s same should so some
+    something such t tell than that the their theirs them themselves then there these they this those through to too
+    under until up us ve very was we were what when where which while who whom why will with would you your yours
+    yourself yourselves didn doesn isn wasn weren aren haven hasn hadn won wouldn couldn shouldn
+""".split())
 NO_WORDS = "Give one or more words to search for."
 MEMORY_OFF = "Rook's memory is off, so there is nothing to search."
 
@@ -371,6 +381,7 @@ def search_data(query, *, full_notes=False, skip_active=False):
     words = re.findall(r"[^\W_]+", unicodedata.normalize("NFC", query))
     if not words:
         return dict(code=2, message=NO_WORDS)
+    words = [word for word in words if word.casefold() not in STOP_WORDS] or words
     shown, start = " ".join(words), time.perf_counter()
 
     def work(conn, record, now, folder):
@@ -634,6 +645,14 @@ def check():
         # A letter with a combining accent is one word, as the tokenizer reads it. A linked note is not read.
         assert "on a «naïve» plan." in found("nai\u0308ve")
         assert found("quokka").startswith("No turn or note matches")
+        # A spoken question's filler words match nearly every turn, so they never reach the any-word search.
+        asked = search_data("What do you remember about the albatross?", full_notes=True, skip_active=True)
+        assert (asked["query"], asked["match"], asked["turns"]) == ("albatross", "all", []), asked
+        assert [n["filename"] for n in asked["notes"]] == ["long.md"], asked
+        asked = search_data("Did we pick the north side for the dashboards?", skip_active=True)
+        assert asked["match"] == "any" and [t["request"] for t in asked["turns"]] == [
+            "What did we decide about the zebra crossing?",
+            "Should we move the dashboards to Postgres before the migration?"], asked
         # A note that vanishes during the scan leaves the others in the index.
         real_scandir = os.scandir
 

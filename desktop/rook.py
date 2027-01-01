@@ -2176,27 +2176,6 @@ def startup_notes(earlier, note, started):
                         f"At {relay.time_of_day(at)}: {text}" for at, text in notes)
 
 
-def background_ack_note(saved=None):
-    """Live per-turn note for a user-saved background_ack phrase or style rule, or "" when default or unavailable."""
-    if saved is None:
-        raw = relay.read_settings()
-        saved = raw[0] if isinstance(raw, tuple) and raw and isinstance(raw[0], dict) else {}
-    if not isinstance(saved, dict):
-        return ""
-    fn = getattr(getattr(relay, "settings", None), "background_ack_in_force", None)
-    default = getattr(getattr(relay, "settings", None), "BACKGROUND_ACK", "default")
-    if not callable(fn):
-        return ""
-    result = fn(saved)
-    value = result[0] if isinstance(result, tuple) and result else default
-    if not isinstance(value, str) or not value or value == default:
-        return ""
-    return (
-        "For quiet or background handoffs, follow this spoken acknowledgment preference "
-        f"(say it verbatim if it is a fixed phrase, or follow it as a style rule): {value}"
-    )
-
-
 def work_lines(started, log=None):
     """The startup turn's lines for actively running threads from the work list, or "" when none are running or the
     list cannot be read. Nothing in the list may break a start, so any error leaves the lines out, with one work_error
@@ -6239,8 +6218,6 @@ class Companion:
         if off_default := [f"{key} is {lifecycle[key]}" for key, modes in relay.settings.LIFECYCLE_SETTINGS.items()
                            if lifecycle.get(key, modes[0]) != modes[0]]:
             now += f" Thread lifecycle settings, as the rook:delegate skill applies them: {', '.join(off_default)}."
-        if source in ("spoken", "typed") and (bg_ack := background_ack_note(lifecycle)):
-            now += f" {bg_ack}"
         if client:  # Where this answer plays, as can_speak_stream and the phone's speech queue decide it.
             voiced = (self.phone and self.phone.wants_voice(self.latest_turn)
                       and self.voice and self.voice.returncode is None)  # render_speech's own test.
@@ -6729,8 +6706,10 @@ class Companion:
                 # An answer with nothing to say aloud uses its own news up untold. Any other answer the owner does not
                 # hear to its end, such as one his own words cut off, gives its news back to be told again.
                 quiet = bool(message.get("is_error")) or not answer or passed(spoken_lead(answer)) or silent
+                # Only a real PASS counts a nudge's mention. An error or an empty reply leaves it due again.
+                pass_reply = not message.get("is_error") and bool(answer) and passed(spoken_lead(answer))
                 if self.latest_turn not in completed or self.latest_turn is None:
-                    self.settle_stamp(completed, False, quiet)
+                    self.settle_stamp(completed, False, quiet, pass_reply)
                     self.settle_request(completed, answer, message.get("is_error"), False)
                     continue
                 if self.stamp and self.stamp["turn"] in completed:  # A steer merged into its turn: the answer is theirs.
@@ -6764,7 +6743,7 @@ class Companion:
                 if backend:
                     if not audit:
                         self.show(None, activity="")
-                    self.settle_stamp(completed, False, True)
+                    self.settle_stamp(completed, False, True, pass_reply)
                     self.settle_request(completed, answer, message.get("is_error"), False)
                     self.finish_turn_timing(completed)
                     self.maybe_restore_media_duck()
@@ -6797,7 +6776,7 @@ class Companion:
                     if (answer and not quiet and (accidental or self.silenced_turn not in completed)
                             and not muted and self.voice is not None and self.voice.returncode is None):
                         self.note_unplayed(spoken_lead(answer), news, entries, alone)  # His next turn says so.
-                    self.settle_stamp(completed, False, quiet)  # The owner talks: no speech now.
+                    self.settle_stamp(completed, False, quiet, pass_reply)  # The owner talks: no speech now.
                     self.settle_request(completed, answer, message.get("is_error"), False)
                     self.finish_turn_timing(completed)
                     if accidental and self.capture_finished.is_set():
@@ -6857,7 +6836,7 @@ class Companion:
                         and self.stamp and self.stamp["turn"] in completed and self.stamp.get("notices")):
                     self.notices_heard(self.stamp["notices"])
                 self.settle_stamp(completed, speaking and not no_voice,
-                                  quiet or no_voice or self.silenced_turn in completed or away_delivered)
+                                  quiet or no_voice or self.silenced_turn in completed or away_delivered, pass_reply)
                 self.settle_request(completed, answer, message.get("is_error"),
                                     speaking and not no_voice)
                 self.finish_turn_timing(completed)
@@ -13669,8 +13648,6 @@ class Companion:
             self._rt_voice_items.clear()
         context_note = self.silence_context() or "\n".join(
             self.cut_lines(note, realtime=True) for note in self.deliveries.values())
-        if ack_note := background_ack_note():
-            context_note = f"{context_note}\n{ack_note}" if context_note else ack_note
         delivery = self.new_delivery(user_text=text, front=True)
         delivery["source"] = source
         if self.journal:
@@ -13828,8 +13805,6 @@ class Companion:
         said += self.silence_context()
         for key in cuts:
             said += "\n" + self.cut_lines(self.deliveries[key], realtime=True)
-        if ack_note := background_ack_note():
-            said += f"\n{ack_note}"
         self.rt_phone_turn = turn
         try:
             result = await self.realtime_front.handle_turn(
@@ -17045,10 +17020,11 @@ class Companion:
             self.attach_stamp(note, stamp)
             self.save_delivery(stamp["turn"], note)
 
-    def settle_stamp(self, completed, heard, quiet=False):
+    def settle_stamp(self, completed, heard, quiet=False, pass_reply=False):
         """The turn with the stamp ended. heard says whether its answer is speech the owner can hear: not an error, not
         PASS, not silenced or muted. Then the stamp waits for its speech to play to the end. quiet says the answer had
-        nothing to say aloud, such as PASS, an error or no running voice, so its own news is used up untold."""
+        nothing to say aloud, such as PASS, an error or no running voice, so its own news is used up untold. pass_reply
+        says the answer was a real PASS, which counts a nudge's mention."""
         if self.latest_turn in completed:
             if heard:
                 self.delivery_ready(self.latest_turn)
@@ -17059,7 +17035,7 @@ class Companion:
                 self.stamp["turns"] = set(completed)
                 self.heard_check()
             else:
-                self.unheard(self.stamp, quiet)
+                self.unheard(self.stamp, quiet, pass_reply)
                 self.stamp = None
 
     def notices_heard(self, ids):
@@ -17118,7 +17094,7 @@ class Companion:
                 self.realtime_front.settle_carried_updates(deferred, heard)
             self.close_stamp(stamp)
 
-    def unheard(self, stamp, quiet=False):
+    def unheard(self, stamp, quiet=False, pass_reply=False):
         """The owner did not hear the turn that took this stamp's news along, to its end. That news goes back to the
         front of the queue, to be told the usual way. Every way a stamp ends without heard_check passing comes here:
         settle_stamp of a turn not heard (an error, PASS, silenced, muted, a dead voice), a new turn or a new stamp that
@@ -17142,7 +17118,7 @@ class Companion:
                     if event == "watch":
                         extra[1]()
                 stamp[field] = remaining
-        if stamp and quiet and stamp.get("checkin"):  # A nudge answered PASS counts its mention: the next wait starts.
+        if stamp and pass_reply and stamp.get("checkin"):  # A nudge answered PASS counts its mention: the next wait starts.
             self.loop.create_task(self.mail(mailbox.checkin_done, stamp["checkin"]))
             stamp["checkin"] = []
         if stamp and quiet:

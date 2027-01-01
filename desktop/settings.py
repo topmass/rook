@@ -315,8 +315,6 @@ SPEAK_THOUGHTS = "off"
 # Single-turn overrides stay pure prompt behavior with no config write.
 TOOL_CHECKINS_MODES = ("on", "off")
 TOOL_CHECKINS = "on"
-# Optional custom spoken acknowledgment phrase for quiet/background handoffs ("default" lets Rook pick naturally).
-BACKGROUND_ACK = "default"
 # How Rook handles agent threads over their life. thread_reuse is how Rook picks a thread or Herdr agent for new work.
 # reopen_settled is whether Rook may send new work to a settled T3 thread on its own. auto_settle is when Rook closes
 # out a finished thread or agent without being asked. The first value of each is its default. Rook reads them from the
@@ -369,7 +367,7 @@ DEFAULT_THEME_PACK = "devs"
 THEMES_DIR = Path(__file__).resolve().parent.parent / "themes"
 SETTINGS = ("voice", "voice_engine", "voice_medium", "font", "light_dust", "theme", "stage", "companion_screen", "companion_home", "listen_after", "smart_turn",
             "thread_milestones", "talk_sound", "talk_start_sound", "talk_end_sound", "debug_replay", "flights_view", "flight_titles", "roam_busy_mode", "planet_colors", "icons", "neo_speaking", "koi_speaking", "update_check", "nightly_reflection", "memory", "speak_thoughts",
-            "call_hold", "voice_muted", "pair_on_loopback", "tool_checkins", "background_ack", *LIFECYCLE_SETTINGS, "recording_minutes", "context_trigger_tokens", *RANGES, *AGENT_SETTINGS, AGENT_FALLBACKS,
+            "call_hold", "voice_muted", "pair_on_loopback", "tool_checkins", *LIFECYCLE_SETTINGS, "recording_minutes", "context_trigger_tokens", *RANGES, *AGENT_SETTINGS, AGENT_FALLBACKS,
             "owner_name", "owner_pronouns", "talk_keys", "side_chat", "side_keys", "orchestrator", "projects_folder", "screenshots", "assistant_name",
             "recogniser_model", "presence_mode", "quick_key", "media_key",
             "headset_claim", "headset_reply_seconds", "headset_device")
@@ -537,8 +535,6 @@ def valid(data):
             found[key] = value.strip().lower()
         elif key == "tool_checkins" and isinstance(value, str) and value.strip().lower() in TOOL_CHECKINS_MODES:
             found[key] = value.strip().lower()
-        elif key == "background_ack" and isinstance(value, str) and (cleaned := " ".join(value.split())):
-            found[key] = BACKGROUND_ACK if cleaned.lower() == BACKGROUND_ACK else cleaned
         elif key in LIFECYCLE_SETTINGS and isinstance(value, str) and value.strip().lower() in LIFECYCLE_SETTINGS[key]:
             found[key] = value.strip().lower()
         elif (key == "recording_minutes" and isinstance(value, int) and not isinstance(value, bool)
@@ -1301,14 +1297,6 @@ def tool_checkins_in_force(saved):
     if saved.get("tool_checkins") in TOOL_CHECKINS_MODES:
         return saved["tool_checkins"], "settings file"
     return TOOL_CHECKINS, "default"
-
-
-def background_ack_in_force(saved):
-    """Return (value, source): the saved custom quiet/background acknowledgment phrase or style rule, else default."""
-    raw = saved.get("background_ack")
-    if isinstance(raw, str) and (cleaned := " ".join(raw.split())) and cleaned.lower() != BACKGROUND_ACK:
-        return cleaned, "settings file"
-    return BACKGROUND_ACK, "default"
 
 
 def lifecycle_in_force(saved, key):
