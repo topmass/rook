@@ -5,6 +5,7 @@ import {
 	SettingsIcon, useAction, useHeld, useNarrowViewport, usePageSlot, usePopup, workspacePage, type Action, type AppProps,
 	type Held,
 } from "@earendil-works/pi-roam/v1/web";
+import { useChrome } from "@earendil-works/pi-roam/v1/web/chrome";
 import {
 	applyPaneEdit, groupOf, PaneLayout, paneTree, splitPane, type Pane, type PaneId, type PaneNode,
 } from "@earendil-works/pi-roam/v1/web/layout";
@@ -20,6 +21,9 @@ const bridge = plugin("rook.bridge");
 const Draft = bridge.pageSlot("draft", { initial: "", stored: { version: 1, schema: str() } });
 const ChatSide = bridge.pageSlot("chat-side", { initial: "left", stored: { version: 1, schema: str() } });
 const ChatFold = bridge.pageSlot("chat-fold", { initial: "open", stored: { version: 1, schema: str() } });
+const ThemeSync = bridge.pageSlot("theme-sync", { initial: "on", stored: { version: 1, schema: str() } });
+const LocalTheme = bridge.pageSlot("local-theme", { initial: "devs", stored: { version: 1, schema: str() } });
+const HostChrome = bridge.pageSlot("host-chrome", { initial: "hidden", stored: { version: 1, schema: str() } });
 const chat = "chat" as PaneId;
 const focus = "focus" as PaneId;
 const mission = "mission" as PaneId;
@@ -31,22 +35,98 @@ export default defineFacet((_, self) => {
 	const title = messages.message("title");
 	self.contribute(Translations, messages.translations);
 	workspacePage(self, Desk, { title, icon: ChatBubbleIcon });
-	appView(self, { id: RookApp, title, icon: ChatBubbleIcon, component: RookView });
+	appView(self, { id: RookApp, title, icon: ChatBubbleIcon, chrome: "app", component: RookView });
 });
+
+const themeOf = (name: string | undefined): Theme => name === "koi-pond" || name === "neo" ? name : "devs";
 
 function RookView(_props: AppProps) {
 	const pairing = useHeld(Pairing, {}, ["status"]);
 	const console = useHeld(Console, {}, read);
+	const [sync, setSync] = usePageSlot(ThemeSync);
+	const [local, setLocal] = usePageSlot(LocalTheme);
+	const [hostChrome, setHostChrome] = usePageSlot(HostChrome);
+	const showHostChrome = hostChrome === "shown";
+	// With nothing of Rook to draw, the host's bar is the only way on.
+	const lost = [pairing, console].some(({ kind }) => kind === "failed" || kind === "unavailable");
+	useChrome(showHostChrome || lost);
 	if (pairing.kind === "failed") return <ErrorLine text={pairing.error} />;
 	if (pairing.kind === "unavailable") return <NotAvailable />;
 	if (pairing.kind !== "ready") return null;
-	const pack = console.kind === "ready" ? console.held.data.live.theme : undefined;
-	const theme = pack === "koi-pond" || pack === "neo" ? pack : "devs";
-	return <Pair held={pairing.held} theme={theme}>{(pair, settings) => {
+	const synced = sync !== "off";
+	const theme = themeOf(synced ? console.kind === "ready" ? console.held.data.live.theme : undefined : local);
+	const host: Host = { shown: showHostChrome, toggle: () => setHostChrome(showHostChrome ? "hidden" : "shown") };
+	return <Pair held={pairing.held} theme={theme} host={host}>{(pair, settings) => {
 		if (console.kind === "failed") return <ErrorLine text={console.error} />;
 		if (console.kind !== "ready") return null;
-		return <DeskView theme={theme} key={pair.installation_id} pair={pair} held={console.held} settings={settings} />;
+		return <DeskView theme={theme} key={pair.installation_id} pair={pair} held={console.held} bare={!showHostChrome}
+			settings={<div className={styles.tools}>
+				<ThemeSwitcher theme={theme} synced={synced} pick={next => {
+					setLocal(next);
+					setSync("off");
+				}} toggleSync={() => {
+					// Leaving Rook's theme keeps what is on screen, so nothing changes until the owner picks.
+					if (synced) setLocal(theme);
+					setSync(synced ? "off" : "on");
+				}} />
+				{settings}
+			</div>} />;
 	}}</Pair>;
+}
+
+/** Pi Roam's own bar round Rook: hidden unless the owner asks for it. */
+type Host = { shown: boolean; toggle: () => void };
+
+function HostToggle({ host }: { host: Host }) {
+	return <Button className={styles.button} hierarchy="tertiary" data-host-chrome-toggle=""
+		onClick={host.toggle}>{host.shown ? "Hide Pi Roam bar" : "Show Pi Roam bar"}</Button>;
+}
+
+const THEMES: readonly { theme: Theme; name: string }[] = [
+	{ theme: "devs", name: "Devs" }, { theme: "koi-pond", name: "Koi Pond" }, { theme: "neo", name: "Neo" },
+];
+
+/** This device's theme: Rook's own while synced, or one picked here that leaves Rook's alone. */
+function ThemeSwitcher({ theme, synced, pick, toggleSync }: {
+	theme: Theme; synced: boolean; pick: (theme: Theme) => void; toggleSync: () => void;
+}) {
+	const popup = usePopup();
+	const id = useId();
+	return <Popover.Root popup={popup}>
+		<Popover.Trigger render={<IconButton className={styles.gear} density="default" aria-label="Theme settings"
+			data-theme-switcher-trigger="" />}>
+			<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"
+				strokeLinejoin="round" aria-hidden="true">
+				<path d="M10 2.75a7.25 7.25 0 1 0 0 14.5c1.1 0 1.7-.75 1.7-1.6 0-.95-.7-1.25-.7-2.05 0-.75.6-1.35 1.45-1.35h1.6a3.2 3.2 0 0 0 3.2-3.25C17.25 5.4 14 2.75 10 2.75Z" />
+				<path d="M6.4 10.4h.01M7.9 6.9h.01M11.9 6.3h.01" strokeWidth="2" />
+			</svg>
+		</Popover.Trigger>
+		<Popover.Portal>
+			<Popover.Positioner align="end" sideOffset={6}>
+				<Popover.Popup className={`${styles.theme} ${styles.popover}`} data-theme={theme} data-theme-switcher="">
+					<header>
+						<Popover.Title>Theme</Popover.Title>
+						<Popover.Close render={<IconButton className={styles.gear} aria-label="Close theme settings" />}>
+							<CloseIcon />
+						</Popover.Close>
+					</header>
+					<button type="button" className={styles.switchRow} role="switch" aria-checked={synced} data-theme-sync=""
+						aria-labelledby={`${id}name`} aria-describedby={`${id}note`} onClick={toggleSync}>
+						<span><strong id={`${id}name`}>Sync with Rook</strong>
+							<small id={`${id}note`}>Follows Rook's active theme on this device</small></span>
+						<i className={styles.switch} aria-hidden="true" />
+					</button>
+					<div className={styles.themes} role="group" aria-label="Theme">
+						{THEMES.map(each => <button key={each.theme} type="button" data-theme-option={each.theme}
+							aria-pressed={theme === each.theme} onClick={() => pick(each.theme)}>
+							<i className={styles.swatch} aria-hidden="true">{each.theme === "devs" && <InfinityMark />}</i>
+							{each.name}
+						</button>)}
+					</div>
+				</Popover.Popup>
+			</Popover.Positioner>
+		</Popover.Portal>
+	</Popover.Root>;
 }
 
 const LOOP = "M32 18C25.5 9.5 20.5 6 15.5 6 9 6 4.5 11.4 4.5 18S9 30 15.5 30C20.5 30 25.5 26.5 32 18S43.5 6 48.5 6"
@@ -102,8 +182,8 @@ function Moment({ at }: { at: number }) {
 	</time>;
 }
 
-function Pair({ held, theme, children }: {
-	theme: Theme;
+function Pair({ held, theme, host, children }: {
+	theme: Theme; host: Host;
 	held: Held<typeof Pairing, readonly ["status"]>;
 	children: (pair: Binding, settings: ReactNode) => ReactNode;
 }) {
@@ -126,9 +206,10 @@ function Pair({ held, theme, children }: {
 			const result = await action.run(ctx => held.plain.mint({}, ctx));
 			if (result.kind === "done") setMinted(result.value);
 		}}>{minted ? "Create a new code" : "Create pairing code"}</Button>
+		<HostToggle host={host} />
 		<ErrorLine text={action.error} />
 	</section>;
-	return children(pair, <PairingSettings theme={theme} pair={pair} action={action}
+	return children(pair, <SettingsMenu theme={theme} host={host} pair={pair} action={action}
 		rotate={async () => {
 			const result = await action.run(ctx => held.plain.rotate({}, ctx));
 			if (result.kind === "done") setMinted(result.value);
@@ -136,8 +217,22 @@ function Pair({ held, theme, children }: {
 		unpair={async () => { await action.run(ctx => held.plain.revoke(ctx)); }} />);
 }
 
-function PairingSettings({ pair, theme, action, rotate, unpair }: {
-	theme: Theme;
+/**
+ * The one place for who is signed in. Rook has no account of its own yet, so it states the local workspace and nothing
+ * else. A sign-in shared by every surface, such as a company account, replaces the body of this section.
+ */
+function AccountSeam() {
+	return <section className={styles.setting} data-account-seam="">
+		<h3>Account</h3>
+		<div className={styles.settingRow}>
+			<p>Local workspace<small>Signed in through Pi on this device</small></p>
+			<Status tone="good">Active</Status>
+		</div>
+	</section>;
+}
+
+function SettingsMenu({ pair, theme, host, action, rotate, unpair }: {
+	theme: Theme; host: Host;
 	pair: Binding; action: Action; rotate: () => Promise<void>; unpair: () => Promise<void>;
 }) {
 	const popup = usePopup();
@@ -146,24 +241,26 @@ function PairingSettings({ pair, theme, action, rotate, unpair }: {
 		if (!popup.open) setConfirm(null);
 	}, [popup.open]);
 	return <Popover.Root popup={popup}>
-		<Popover.Trigger render={<IconButton className={styles.gear} density="default" aria-label="Pairing settings" />}>
+		<Popover.Trigger render={<IconButton className={styles.gear} density="default" aria-label="Settings" />}>
 			<SettingsIcon />
 		</Popover.Trigger>
 		<Popover.Portal>
 			<Popover.Positioner align="end" sideOffset={6}>
 				<Popover.Popup className={`${styles.theme} ${styles.popover}`} data-theme={theme} data-pairing-settings="">
 					<header>
-						<Popover.Title>Pairing</Popover.Title>
-						<Popover.Close render={<IconButton className={styles.gear} aria-label="Close pairing settings" />}>
+						<Popover.Title>Settings</Popover.Title>
+						<Popover.Close render={<IconButton className={styles.gear} aria-label="Close settings" />}>
 							<CloseIcon />
 						</Popover.Close>
 					</header>
-					<dl>
-						<div><dt>Status</dt><dd>Paired</dd></div>
-						<div><dt>Device</dt><dd><code>{pair.installation_id}</code></dd></div>
-						<div><dt>Workspace</dt><dd><code>{pair.workspace}</code></dd></div>
-					</dl>
-					<section className={styles.danger}>
+					<AccountSeam />
+					<section className={styles.setting} data-pairing="">
+						<h3>Pairing</h3>
+						<dl>
+							<div><dt>Status</dt><dd>Paired</dd></div>
+							<div><dt>Device</dt><dd><code>{pair.installation_id}</code></dd></div>
+							<div><dt>Workspace</dt><dd><code>{pair.workspace}</code></dd></div>
+						</dl>
 						{confirm ? <>
 							<p>{confirm === "rotate" ? "Disconnect Rook and create a new pairing code?"
 								: "Unpair Rook? Sync stops until you pair again."}</p>
@@ -184,6 +281,13 @@ function PairingSettings({ pair, theme, action, rotate, unpair }: {
 							</div>
 						</>}
 						<ErrorLine text={action.error} />
+					</section>
+					<section className={styles.setting}>
+						<h3>Host &amp; Plugins</h3>
+						<div className={styles.settingRow}>
+							<p>Pi Roam bar<small>Home, Plugins and preferences</small></p>
+							<HostToggle host={host} />
+						</div>
 					</section>
 				</Popover.Popup>
 			</Popover.Positioner>
@@ -228,7 +332,7 @@ function describe(row: Row) {
 }
 
 const TONES = {
-	working: ["working", "running", "active", "thinking", "speaking", "pending", "queued", "in progress"],
+	working: ["working", "running", "active", "listening", "transcribing", "thinking", "speaking", "pending", "queued", "in progress"],
 	asking: ["asking", "waiting", "blocked", "permission", "failed", "failing", "failure", "error", "changes requested",
 		"conflicting", "conflicts"],
 	good: ["ready", "live", "passing", "passed", "success", "approved", "mergeable"],
@@ -657,7 +761,9 @@ function WorkRow({ row, settled }: { row: Row; settled?: boolean }) {
 	</article>;
 }
 
-function WorkLedger({ rows, snapshotAt, empty }: { rows: readonly Row[]; snapshotAt: number; empty: string }) {
+function WorkLedger({ heading, rows, snapshotAt, empty }: {
+	heading: ReactNode; rows: readonly Row[]; snapshotAt: number; empty: string;
+}) {
 	const [query, setQuery] = useState("");
 	const sorted = [...rows]
 		.map((row, index) => ({ key: String(row.id ?? row.item_id ?? index), row, index, time: workTime(row), numId: Number(row.id) || 0 }))
@@ -673,19 +779,25 @@ function WorkLedger({ rows, snapshotAt, empty }: { rows: readonly Row[]; snapsho
 	const active = filtered.filter(({ row }) => isWorkActive(row));
 	const completed = filtered.filter(({ row }) => !isWorkActive(row));
 
-	if (!sorted.length) return <p>{snapshotAt ? empty : "Waiting for Rook's first update."}</p>;
+	if (!sorted.length) return <>
+		<div className={styles.sectionHead}>{heading}</div>
+		<p>{snapshotAt ? empty : "Waiting for Rook's first update."}</p>
+	</>;
 	return <div className={styles.ledger} data-work-ledger="">
-		<div className={styles.searchBar}>
-			<svg className={styles.searchIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"
-				strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-				<circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" />
-			</svg>
-			<input type="search" className={styles.searchInput} data-work-search="" aria-label="Search work"
-				placeholder="Search work" value={query}
-				onChange={event => setQuery(event.currentTarget.value)} />
-			{needle && <span className={styles.searchCount}>{filtered.length} of {sorted.length}</span>}
-			{query && <button type="button" className={styles.searchClear} aria-label="Clear work search"
-				onClick={() => setQuery("")}><CloseIcon /></button>}
+		<div className={styles.sectionHead}>
+			{heading}
+			<div className={styles.searchBar} data-work-search-bar="">
+				<svg className={styles.searchIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6"
+					strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+					<circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" />
+				</svg>
+				<input type="search" className={styles.searchInput} data-work-search="" aria-label="Search work"
+					placeholder="Search work" value={query}
+					onChange={event => setQuery(event.currentTarget.value)} />
+				{needle && <span className={styles.searchCount}>{filtered.length} of {sorted.length}</span>}
+				{query && <button type="button" className={styles.searchClear} aria-label="Clear work search"
+					onClick={() => setQuery("")}><CloseIcon /></button>}
+			</div>
 		</div>
 		{filtered.length > 0 ? <>
 			{active.length > 0 ? <div className={styles.ledgerList} data-work-active-list="">
@@ -936,8 +1048,12 @@ const sections = [
 ] as const;
 type Source = (typeof sections)[number]["source"];
 
-function Glyph({ name }: { name: Source | "all" }) {
-	return <svg className={styles.glyph} data-glyph={name} viewBox="0 0 24 24" fill="none"
+/**
+ * A tab's icon. `face` parts are areas that fill when the tab is open, `ink` parts are lines on a face, and `ghost`
+ * parts show only while the icon plays.
+ */
+function Glyph({ name, playing }: { name: Source | "all"; playing?: boolean }) {
+	return <svg className={styles.glyph} data-glyph={name} data-playing={playing ? "" : undefined} viewBox="0 0 24 24" fill="none"
 		stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
 		{name === "all" && <>
 			<rect x="3.4" y="3.4" width="7.2" height="9" rx="2.3" />
@@ -950,19 +1066,62 @@ function Glyph({ name }: { name: Source | "all" }) {
 			<path d="M20.7 3.3 10.4 13.6" />
 		</>}
 		{name === "prs" && <>
-			<path d="M6.3 8.4v7.2m11.4 0V9.9a4 4 0 0 0-4-4h-2m2-2.8-2.8 2.8 2.8 2.8" />
-			<circle cx="6.3" cy="5.9" r="2.5" /><circle cx="6.3" cy="18.1" r="2.5" /><circle cx="17.7" cy="18.1" r="2.5" />
+			<path d="M6.3 8.4v7.2" />
+			<path data-part="branch" d="M17.7 15.6V9.9a4 4 0 0 0-4-4h-2" />
+			<path data-part="arrow" d="m13.7 3.1-2.8 2.8 2.8 2.8" />
+			<path data-part="packet" data-ghost="" pathLength="1" strokeWidth="3.8" d="M17.7 15.6V9.9a4 4 0 0 0-4-4H8.9" />
+			<circle data-part="trunk" cx="6.3" cy="5.9" r="2.5" /><circle data-part="base" cx="6.3" cy="18.1" r="2.5" />
+			<circle data-part="commit" cx="17.7" cy="18.1" r="2.5" />
 		</>}
 		{name === "mailbox" && <>
-			<rect x="2.9" y="5.4" width="18.2" height="13.4" rx="3.1" />
-			<path d="m4.1 7.4 6.2 5.1a2.7 2.7 0 0 0 3.4 0l6.2-5.1" />
+			<path data-part="open" data-ghost="" d="M4.4 6.4 10.5 1.5a2.4 2.4 0 0 1 3 0l6.1 4.9" />
+			<g data-part="letter" data-ghost="">
+				<path data-face="" d="M7.6 3.2h8.8a1.2 1.2 0 0 1 1.2 1.2V15H6.4V4.4a1.2 1.2 0 0 1 1.2-1.2Z" />
+				<path data-ink="" strokeWidth="1.2" d="M9.3 6.5h5.4" />
+			</g>
+			<rect data-face="" x="2.9" y="5.4" width="18.2" height="13.4" rx="3.1" />
+			<path data-ink="" data-part="flap" d="m4.1 7.4 6.2 5.1a2.7 2.7 0 0 0 3.4 0l6.2-5.1" />
 		</>}
 		{name === "work" && <>
 			<path d="M8.5 7.3V6.1a2.3 2.3 0 0 1 2.3-2.3h2.4a2.3 2.3 0 0 1 2.3 2.3v1.2" />
 			<rect x="2.9" y="7.3" width="18.2" height="12.4" rx="3.1" />
-			<path d="M3 12.2a21 21 0 0 0 18 0M12 13v2.5" />
+			<path data-ink="" data-part="belt" d="M3 12.2a21 21 0 0 0 18 0M12 13v2.5" />
+			<path data-ink="" data-part="check" data-ghost="" pathLength="1" d="m6.2 11.3 1.2 1.2 2.1-2.4" />
+			<path data-ink="" data-part="bar" data-ghost="" d="M12 11.4h5.6" />
+			<path data-ink="" data-part="bullet" data-ghost="" strokeWidth="2.4" d="M7.8 15.9h.01" />
+			<path data-ink="" data-part="bar" data-ghost="" d="M12 15.9h4" />
 		</>}
 	</svg>;
+}
+
+/** One tab of Mission Control. Its icon plays when the pointer arrives, when the tab is pressed and when `beat` changes. */
+function Tab({ name, beat, pressed, className, onPress, children }: {
+	name: Source | "all"; beat: string | number; pressed: boolean; className: string; onPress: () => void; children: ReactNode;
+}) {
+	const [plays, setPlays] = useState(0);
+	const until = useRef(0);
+	const heard = useRef(beat);
+	// A play that is under way finishes, so a press right after the pointer arrives never cuts it short.
+	const play = () => {
+		const now = performance.now();
+		if (now < until.current) return;
+		until.current = now + 850;
+		setPlays(count => count + 1);
+	};
+	useEffect(() => {
+		if (heard.current === beat) return;
+		heard.current = beat;
+		play();
+	}, [beat]);
+	return <button type="button" className={className} aria-pressed={pressed}
+		onPointerEnter={event => event.pointerType === "mouse" && play()}
+		onClick={() => {
+			play();
+			onPress();
+		}}>
+		<Glyph key={plays} name={name} playing={plays > 0} />
+		{children}
+	</button>;
 }
 
 function Surface({ theme }: { theme: Theme }) {
@@ -1061,12 +1220,12 @@ function MissionControl({ theme, reply, live, snapshot, settings, showChat, send
 	const pulse: Partial<Record<Source, Tone | false>> = {
 		flights: activeFlightTones.includes("asking") ? "asking" : activeFlightTones.includes("working") && "working",
 		prs: prNeedsAction && "asking",
-		mailbox: openMailbox.length > 0 && "asking",
 		work: activeWorkTones.includes("asking") ? "asking" : activeWorkTones.includes("working") && "working",
 	};
 	return <section className={`${styles.column} ${styles.mission}`}>
 		<header className={styles.sky}>
-			<RookStage theme={theme} flights={activeFlights.length} />
+			<RookStage theme={theme} flights={activeFlights.length} state={live.state} connected={live.connected}
+				activityCount={live.activity.length} />
 			<div className={styles.head}>
 				<h2>Mission Control</h2>
 				{live.connected && <Status tone="good">Connected</Status>}
@@ -1082,42 +1241,43 @@ function MissionControl({ theme, reply, live, snapshot, settings, showChat, send
 		<div className={styles.shelf}>
 			{theme === "devs" && <Surface theme={theme} />}
 			<div className={styles.strip} role="group" aria-label="Show in Mission Control">
-				<button type="button" className={styles.all} aria-pressed={shown === "all"} onClick={() => setShown("all")}>
-					{theme !== "devs" && shown === "all" && <Surface theme={theme} />}
-					<Glyph key={String(shown === "all")} name="all" />All
-				</button>
-				{sections.map(({ source, title }) => <button key={source} type="button" className={styles.metric}
-					aria-pressed={shown === source} onClick={() => setShown(shown === source ? "all" : source)}>
+				<Tab name="all" beat={Object.values(counts).join()} className={styles.all} pressed={shown === "all"}
+					onPress={() => setShown("all")}>
+					{theme !== "devs" && shown === "all" && <Surface theme={theme} />}All
+				</Tab>
+				{sections.map(({ source, title }) => <Tab key={source} name={source} beat={counts[source]} className={styles.metric}
+					pressed={shown === source} onPress={() => setShown(shown === source ? "all" : source)}>
 					{theme !== "devs" && shown === source && <Surface theme={theme} />}
-					<Glyph key={String(shown === source)} name={source} />
-					<b data-zero={counts[source] ? undefined : ""} data-mail={source === "mailbox" ? "" : undefined}>{counts[source]}</b>
+					<b>{counts[source]}</b>
 					{" "}<span className={styles.label}>{title}</span>
 					{stale(source) ? <i className={styles.dot} data-stale="" title="This source is out of date" />
 						: pulse[source] && <i className={styles.dot} data-tone={pulse[source]} />}
-				</button>)}
+				</Tab>)}
 			</div>
 		</div>
 		<div className={styles.board}>
-			{sections.filter(({ source }) => shown === "all" || shown === source).map(({ source, heading, empty }) =>
-				<section key={source} className={styles.section} data-section={source}
+			{sections.filter(({ source }) => shown === "all" || shown === source).map(({ source, heading, empty }) => {
+				const title = <h3 className={styles.label}>{heading}{stale(source) && <small>{stale(source)}</small>}</h3>;
+				return <section key={source} className={styles.section} data-section={source}
 					data-empty={rows[source].length ? undefined : ""}>
-					<div className={styles.sectionHead}>
-						<h3 className={styles.label}>{heading}{stale(source) && <small>{stale(source)}</small>}</h3>
+					{source !== "work" && <div className={styles.sectionHead}>
+						{title}
 						{source === "prs" && allPrs.length > 0 && <button type="button" className={styles.filterBtn}
 							data-pr-old-toggle="" aria-pressed={hideOldPrs} onClick={toggleHideOldPrs}>
 							{hideOldPrs ? (oldPrCount > 0 ? `Show all (${oldPrCount} older)` : "Show all")
 								: (oldPrCount > 0 ? `Hide >30d (${oldPrCount})` : "Hide >30d")}
 						</button>}
-					</div>
+					</div>}
 					{source === "mailbox"
 						? <MailboxFeed rows={rows.mailbox} snapshotAt={snapshot.snapshot_at} empty={empty} send={send} />
 						: source === "prs"
 							? <PullRequestFeed rows={allPrs} archivedKeys={archivedKeys} hideOldPrs={hideOldPrs}
 								snapshotAt={snapshot.snapshot_at} empty={empty} onArchive={archivePr} onUnarchive={unarchivePr} />
 							: source === "work"
-								? <WorkLedger rows={rows.work} snapshotAt={snapshot.snapshot_at} empty={empty} />
+								? <WorkLedger heading={title} rows={rows.work} snapshotAt={snapshot.snapshot_at} empty={empty} />
 								: <FlightsView rows={rows.flights} snapshotAt={snapshot.snapshot_at} empty={empty} />}
-				</section>)}
+				</section>;
+			})}
 		</div>
 	</section>;
 }
@@ -1252,7 +1412,9 @@ const onEnter = (submit: () => void) => (event: KeyboardEvent) => {
 
 const kinds = { board: "Board", widget: "Widget", doc: "Doc" } as const;
 
-function DeskView({ pair, held, settings, theme }: { theme: Theme; pair: Binding; held: Held<typeof Console, typeof read>; settings: ReactNode }) {
+function DeskView({ pair, held, settings, theme, bare }: {
+	theme: Theme; pair: Binding; held: Held<typeof Console, typeof read>; settings: ReactNode; bare: boolean;
+}) {
 	const { live, mission: snapshot, turns } = held.data;
 	const target = snapshot.focused_target;
 	const narrow = useNarrowViewport();
@@ -1373,6 +1535,8 @@ function DeskView({ pair, held, settings, theme }: { theme: Theme; pair: Binding
 		}
 	}, [arrangement]);
 	const busy = live.state === "thinking" || live.state === "speaking";
+	// Rook also shows life while it hears the owner. The composer still sends, since nothing runs yet to steer.
+	const lively = busy || live.state === "listening" || live.state === "transcribing";
 	const mode = live.busy_mode === "queue" ? "Queue" : "Steer";
 	async function sendDraft() {
 		if (!draft.trim() || action.pending) return;
@@ -1420,13 +1584,13 @@ function DeskView({ pair, held, settings, theme }: { theme: Theme; pair: Binding
 			requestAnimationFrame(() => composer.current?.focus());
 		}} live={live} snapshot={snapshot} settings={settings} send={send} showChat={folded && <Button
 			className={`${styles.button} ${styles.showChat}`} hierarchy="secondary" aria-label="Show chat"
-			title={live.card ? "Rook needs an answer" : busy ? `Rook is ${live.state}` : undefined}
+			title={live.card ? "Rook needs an answer" : lively ? `Rook is ${live.state}` : undefined}
 			onClick={() => {
 				setFold("open");
 				setActive(chat);
 			}}>
 			<DockIcon side={side} />Show Chat
-			{(live.card || busy) && <i className={styles.dot} data-tone={live.card ? "asking" : "working"} />}
+			{(live.card || lively) && <i className={styles.dot} data-tone={live.card ? "asking" : "working"} />}
 		</Button>} />,
 	});
 	if (!folded) panes.push({
@@ -1510,7 +1674,7 @@ function DeskView({ pair, held, settings, theme }: { theme: Theme; pair: Binding
 		</section>,
 	});
 	const shown = panes.some(({ pane }) => pane === active) ? active : folded ? mission : chat;
-	return <div className={`${styles.theme} ${styles.app}`} data-theme={theme}>
+	return <div className={`${styles.theme} ${styles.app}`} data-theme={theme} data-bare={bare ? "" : undefined}>
 		<ErrorLine text={action.error} />
 		<PaneLayout panes={panes} tree={trees[arrangement]} focused={shown}
 			onFocus={setActive} onClose={() => {}}

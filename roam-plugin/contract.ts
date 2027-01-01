@@ -21,7 +21,7 @@ export const Target = obj({ kind: oneOf("board", "widget", "doc"), id: ThingId, 
 export const Focus = union([Target, nul()]);
 export const Live = obj({
 	draft: str(), activity: arr(union([str(), Fields])),
-	state: oneOf("ready", "thinking", "speaking", "permission", "dark", "paused"),
+	state: oneOf("ready", "listening", "transcribing", "thinking", "speaking", "permission", "dark", "paused"),
 	card: union([Fields, nul()]), connected: bool(), last_seen_at: int(), busy_mode: str(),
 	theme: opt(str()),
 });

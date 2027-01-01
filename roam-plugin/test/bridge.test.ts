@@ -120,6 +120,7 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 	assert.ok(commits > 0);
 	await call("live", { state: "speaking", draft: "Live", activity: ["Writing"] });
 	await until(console.live, value => value.draft === "Live", within("live draft", context));
+	await call("live", { state: "pondering" }, device, 400);
 	assert.equal(server.count("chord.store.commits"), commits);
 	assert.deepEqual(bursts, ["", "Live"]);
 	listener.stop();
@@ -285,16 +286,18 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			assert.doesNotMatch(await browser.text("body"), /Rotate code|Unpair/);
 			const has = (selector: string, words: string) =>
 				`document.querySelector(${JSON.stringify(selector)})?.innerText.includes(${JSON.stringify(words)})`;
-			const gear = 'button[aria-label="Pairing settings"]';
+			const gear = 'button[aria-label="Settings"]';
 			const settings = "[data-pairing-settings]";
+			const pairingSection = settings + " [data-pairing]";
 			await browser.click(gear);
 			await browser.settled(settings);
-			assert.match(await browser.text(settings), /Paired[\s\S]*Rotate code[\s\S]*Unpair/);
-			await browser.click(settings + " section button:last-child");
+			assert.match(await browser.text(settings),
+				/Settings[\s\S]*Account[\s\S]*Local workspace[\s\S]*Pairing[\s\S]*Paired[\s\S]*Rotate code[\s\S]*Unpair[\s\S]*Host & Plugins/);
+			await browser.click(pairingSection + " button:last-child");
 			await browser.wait(has(settings, "Confirm unpair"));
-			await browser.click(settings + " section button:first-child");
+			await browser.click(pairingSection + " button:first-child");
 			await browser.wait(has(settings, "Rotate code"));
-			await browser.click(settings + " section button:first-child");
+			await browser.click(pairingSection + " button:first-child");
 			await browser.wait(has(settings, "Disconnect and rotate"));
 			await browser.escape();
 			await browser.wait(`!document.querySelector("${settings}")`);
@@ -304,6 +307,58 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			await browser.click(gear);
 			await browser.wait(`!document.querySelector("${settings}")`);
 			assert.equal((await call("health")).connected, false);
+
+			// Pi Roam's own bar stays away until the owner asks for it, and leaves again the same way.
+			const appTop = "document.querySelector('[data-pane=mission]').getBoundingClientRect().y";
+			const hostToggle = "[data-host-chrome-toggle]";
+			assert.equal(await browser.evaluate(appTop), 0);
+			for (const [words, place] of [["Hide Pi Roam bar", "> 20"], ["Show Pi Roam bar", "=== 0"]]) {
+				await browser.click(gear);
+				await browser.settled(settings);
+				await browser.click(hostToggle);
+				await browser.wait(`${has(hostToggle, words)} && ${appTop} ${place}`);
+				await browser.escape();
+				await browser.wait(`!document.querySelector("${settings}")`);
+			}
+
+			// The stage names what Rook is doing, and keeps its canvas from one state to the next.
+			const stage = "[data-stage-state]";
+			assert.equal(await browser.evaluate(`document.querySelector("${stage}").dataset.stageState`), "offline");
+			await browser.evaluate(`void (document.querySelector("${stage} canvas").kept = true)`);
+			for (const state of ["listening", "transcribing", "thinking", "speaking", "permission", "paused", "dark", "ready"]) {
+				await call("live", { state });
+				await browser.wait(`document.querySelector('[data-stage-state="${state}"]')`);
+			}
+			assert.equal(await browser.evaluate(`document.querySelector("${stage} canvas").kept`), true);
+
+			// This device follows Rook's theme until the owner picks one here, and again once it syncs.
+			const wears = (theme: string) => `document.querySelector("[data-pane=mission]").closest("[data-theme]").dataset.theme === "${theme}"`;
+			const syncSwitch = "[data-theme-sync]";
+			const synced = (on: boolean) => `document.querySelector("${syncSwitch}").getAttribute("aria-checked") === "${on}"`;
+			await browser.wait(wears("devs"));
+			await call("live", { theme: "koi-pond" });
+			await browser.wait(wears("koi-pond"));
+			await browser.click("[data-theme-switcher-trigger]");
+			await browser.settled("[data-theme-switcher]");
+			assert.ok(await browser.evaluate(synced(true)));
+			await browser.click('[data-theme-option="neo"]');
+			await browser.wait(`${wears("neo")} && ${synced(false)}`);
+			assert.equal(await browser.evaluate(`document.querySelector('[data-theme-option="neo"]').getAttribute("aria-pressed")`), "true");
+			await call("live", { theme: "devs", draft: "Theme moved" });
+			await browser.wait(has("[role=log]", "Theme moved"));
+			assert.ok(await browser.evaluate(wears("neo")));
+			await browser.click(syncSwitch);
+			await browser.wait(`${wears("devs")} && ${synced(true)}`);
+			await call("live", { theme: "koi-pond" });
+			await browser.wait(wears("koi-pond"));
+			await browser.click(syncSwitch);
+			await browser.wait(`${wears("koi-pond")} && ${synced(false)}`);
+			await browser.click(syncSwitch);
+			await browser.wait(synced(true));
+			await browser.escape();
+			await browser.wait("!document.querySelector('[data-theme-switcher]')");
+			await call("live", { theme: "devs", draft: "", connected: false });
+			await browser.wait(`${wears("devs")} && document.querySelector('[data-stage-state="offline"]')`);
 
 			const nowSec = Math.floor(Date.now() / 1000);
 			await call("snapshot", {
@@ -336,6 +391,32 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			assert.match(items, /All clear\. Nothing in flight\.[\s\S]*No unmerged PRs managed by Rook right now\.[\s\S]*decision[\s\S]*Pick a colour[\s\S]*Dismiss[\s\S]*Snooze 1h[\s\S]*Older build report/);
 			assert.match(items, /stale[\s\S]*running[\s\S]*site[\s\S]*abcdef1[\s\S]*Ship the page[\s\S]*The build passed\./);
 			assert.doesNotMatch(items, /[{}]|\*\*|###|file:\/\/\/|\[id 1402\]|first_choice/);
+			// An open Mailbox item counts as quietly as any other tab: the same look, and no dot.
+			const look = (index: number) => browser.evaluate<string>(`(({ color, backgroundColor, fontSize, fontWeight, borderRadius }) =>
+				[color, backgroundColor, fontSize, fontWeight, borderRadius].join(" "))(getComputedStyle(document.querySelector("${tile(index)} b")))`);
+			assert.match(await browser.text(tile(4)), /^2\b/);
+			assert.equal(await look(4), await look(2));
+			assert.equal(await browser.evaluate(`document.querySelector("${tile(4)} [data-tone], ${tile(4)} [data-stale]")`), null);
+			// Work's search bar keeps clear of the sticky tabs in every theme, at rest and focused, wide and narrow.
+			await browser.click(tile(5));
+			await browser.wait("document.querySelectorAll('[data-section]').length === 1");
+			for (const size of [DESKTOP, { ...DESKTOP, width: 820 }]) {
+				await browser.size(size);
+				for (const theme of ["devs", "koi-pond", "neo"]) {
+					await call("live", { theme, connected: false });
+					await browser.wait(wears(theme));
+					for (const act of ["blur", "focus"]) {
+						await browser.evaluate(`document.querySelector("[data-work-search]").${act}()`);
+						const bar = await browser.box("[data-work-search-bar]");
+						const strip = await browser.box("[data-pane=mission] [role=group]");
+						assert.ok(bar.y >= strip.y + strip.height, `${theme} ${act} at ${size.width}px: search ${bar.y}, tabs end ${strip.y + strip.height}`);
+					}
+				}
+			}
+			await browser.size(DESKTOP);
+			await call("live", { theme: "devs", connected: false });
+			await browser.click(tile(1));
+			await browser.wait("document.querySelectorAll('[data-section]').length === 4");
 			// Active-only Work count: 1 running + 1 done -> WORK tile reads 1, completed sits under Completed / Live (1).
 			assert.match(await browser.text(tile(5)), /^1\b/);
 			assert.match(await browser.text("[data-work-completed-heading]"), /Completed \/ Live \(1\)/);

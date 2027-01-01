@@ -14163,6 +14163,19 @@ def check_journal(roam_only=False):
             c.phone._turn_origin = saved_origins
         c.voice_id = "speaking"
         assert c.roam_busy_mode == "steer"
+        # Listening and transcribing states surface live to Pi Roam so the Command Center stage animates voice capture.
+        saved_recording, saved_transcribing, saved_voice = c.recording, c.transcribing_since, c.voice_id
+        try:
+            c.voice_id = None
+            c.recording = True
+            assert (await c.roam_request(poll))["live"]["state"] == "listening"
+            c.recording = False
+            c.transcribing_since = time.monotonic()
+            assert (await c.roam_request(poll))["live"]["state"] == "transcribing"
+            c.transcribing_since = None
+            assert (await c.roam_request(poll))["live"]["state"] == "ready"
+        finally:
+            c.recording, c.transcribing_since, c.voice_id = saved_recording, saved_transcribing, saved_voice
         assert await send(1, "chat_send", text="First") == "dispatched"
         assert not c.voice_id and "Images: none." in sent[-1] and sent[-1].endswith("First")
         c.roam_busy_mode = "queue"

@@ -566,8 +566,13 @@ class PhoneSession:
         speaking = bool(c.voice_id or c.playing)
         real_proactive = (not owner_turn) and _is_real_proactive_draft(raw_draft)
         proactive_replying = (not owner_turn) and (speaking or real_proactive)
+        overlay_state = c.overlay_last.get("state") if isinstance(getattr(c, "overlay_last", None), dict) else None
+        listening = bool(overlay_state == "listening" or (callable(getattr(c, "is_listening", None)) and c.is_listening()))
+        transcribing = bool(overlay_state == "transcribing" or getattr(c, "transcribing_since", None) is not None)
         state = ("dark" if c.gone_dark() else "paused" if c.speech_pause is not None else
-                 "permission" if card else "speaking" if speaking or real_proactive else
+                 "permission" if card else "listening" if listening else
+                 "transcribing" if transcribing else
+                 "speaking" if speaking or real_proactive else
                  "thinking" if owner_turn else "ready")
         show_draft = raw_draft if (owner_turn or real_proactive) else ""
         activity = self.running_activity() if (owner_turn or proactive_replying) else []
