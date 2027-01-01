@@ -52,7 +52,8 @@ orchestrate_mixed = ["fable:high", "opus:high", "neon:high"]
 # Background Rook orchestrator threads that handle multi-step tasks end to end
 background        = ["opus:high", "neon:high", "sol:high"]
 
-# Read-only answers from memory notes and past conversations. Nightly dreams use separate settings.
+# Read-only answers from memory notes and past conversations (recall.py ask). It tries each in order until one answers,
+# with no deadline, so put a faster model first for faster answers. Nightly dreams use separate settings.
 recall            = ["terra:medium", "sonnet:medium", "neon:medium"]
 
 # Standing starter threads, started only when the owner asks (relay.py starter new)
