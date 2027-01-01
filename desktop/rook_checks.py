@@ -10797,6 +10797,38 @@ def check_mailbox():
         clock[0] += 60 * 60
         assert await c.nudge() is None and c.inbox.empty()
         assert not [item for item in mailbox.items(("open",)) if item["id"] == ended["id"]]
+        # Siblings from one project go in one nudge, and each counts its mention. Another project waits its turn.
+        clock[0] = start + 2700 * 60
+        kids = [mailbox.observe("decision", f"Pick test {n}?", machine="oak", thread=f"t-yt{n}", project="yt", run="r1")
+                for n in (1, 2)]
+        other = mailbox.observe("decision", "Pick a font?", machine="oak", thread="t-font", project="site", run="r1")
+        clock[0] += 15 * 60
+        assert await c.nudge() in [kid["id"] for kid in kids] and await c.nudge() is None
+        arrived, item = c.inbox.get_nowait()
+        assert sorted(item[2]["items"]) == sorted(kid["id"] for kid in kids) and "Pick a font?" not in item[1], item
+        assert all(f"Pick test {n}?" in item[1] for n in (1, 2)), item[1]
+        await c.hand_over(item[0], item[1], list(item[2:]), arrived=arrived)
+        await agent(result("Two test picks wait.\n\nDetails."))
+        await hear()
+        assert [mailbox.get(kid["id"])["checkin_count"] for kid in kids] == [1, 1]
+        assert mailbox.get(other["id"])["checkin_count"] == 0
+        for kid in kids:
+            mailbox.done(kid["id"])
+        clock[0] += NUDGE_QUIET_SECONDS
+        assert await c.nudge() == other["id"]
+        arrived, item = c.inbox.get_nowait()
+        assert "items" not in item[2] or item[2]["items"] == [other["id"]], item
+        # A nudge answered PASS counts its mention too, so it waits its next 30 minutes, not 10.
+        await c.hand_over(item[0], item[1], list(item[2:]), arrived=arrived)
+        await agent(result("PASS"))
+        assert mailbox.get(other["id"])["checkin_count"] == 1
+        assert mailbox.get(other["id"])["checkin_from"] == clock[0]
+        clock[0] += NUDGE_RECENT_SECONDS + 60
+        assert await c.nudge() is None and c.inbox.empty()
+        clock[0] += 20 * 60
+        assert await c.nudge() == other["id"]
+        c.inbox.get_nowait()
+        mailbox.done(other["id"])
 
         # 17f. Spoken stop mid-answer ("only speech") keeps a reminder open while notices/ask still count as heard.
         clock[0] = start + 2800 * 60
