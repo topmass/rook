@@ -2397,8 +2397,8 @@ def check_herdr():
             watcher.entries[(here, "herdr:fake4")]["watched_at"] -= 24 * 3600
             assert poll(fake4=agent("fake4", "idle", 5)) is None and (here, "herdr:fake4") in watcher.entries
             del watcher.entries[(here, "herdr:fake4")]
-            assert "herdr:" not in (base / "state/rook/work.json").read_text("utf-8") if (
-                base / "state/rook/work.json").exists() else True  # The work list names T3 threads only.
+            listed = {e["thread"] for e in work.load(base / "state/rook/work.json")["entries"]}
+            assert not listed & {"herdr:fake2", "herdr:gone", "herdr:fake5", "herdr:fake4"}  # Only a send adds an entry.
             assert len([line for line in calls.read_text().splitlines() if "prompt" in line]) == 5  # The watcher sent none.
             # A prompt that went out but whose outcome could not be written stays "sending", and is never resent.
             fake(machines={"local": {"fake9": agent("fake9", "idle", 3)}})
@@ -2437,6 +2437,8 @@ def check_herdr():
         with patch.dict(os.environ, env), patch.dict(globals(), ask_rook=lambda cmd, body: requests.append(
                 (cmd, json.loads(body))) or {"ok": True}):
             requests = []
+            import journal
+            journal.Journal(base / "state/rook/mailbox.db").open().conn.close()  # Rook's own open makes the record.
             herdr_command(["start", "/tmp/live", "--kind", "agy", "Begin."])
             fake(machines={"local": {"agy-live": agent("agy-live", "done", 4, "agy")}})
             herdr_command(["send", "agy-live", "Continue."])
@@ -2444,6 +2446,18 @@ def check_herdr():
             assert [data["place"].get("start", False) for _, data in requests] == [True, False]
             assert all(data["thread"] == "herdr:agy-live" and data["place"]["kind"] == "agy"
                        and data["place"]["outcome"] == "sent" for _, data in requests)
+            # Each send has its work entry and its row in the record of sends, as a T3 send has, so a background job
+            # on a Herdr agent is supervised by the agent's name and its ledger lists every send.
+            live = [e for e in work.load(base / "state/rook/work.json")["entries"] if e["thread"] == "herdr:agy-live"]
+            assert len(live) == 1 and live[0]["state"] == "running" and live[0]["project"] == "proj", live  # The fake names /tmp/proj.
+            fake(machines={"local": {"agy-live": agent("agy-live", "done", 6, "agy")}})
+            herdr_command(["send", "agy-live", "Rook steered this for a background job, not the owner."])
+            ledger = record_send(journal.background_ledger, live[0]["id"])
+            assert f"Sends Rook made for work {live[0]['id']}: 3." in ledger and "herdr send to thread herdr:agy-live" \
+                in ledger and "herdr start" in ledger, ledger
+        code, out = run("work", "supervise", "agy-live")
+        assert code == 0 and work.find(work.load(base / "state/rook/work.json"), live[0]["id"])["check_every"] == \
+            work.CHECK_EVERY, out
 
         # Screens as Claude Code and Codex draw them: blank padding above the bottom box, and dialogs Herdr reads as idle.
         pad = "\n" * 40

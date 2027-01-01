@@ -1942,6 +1942,24 @@ def herdr_watch(machine, agent, row=None, saved=None, thread_context=None):
     return settings.render(f" Rook will say when it is done or needs {OWNER}.")
 
 
+def herdr_work(machine, agent, text, verb, outcome, project=None):
+    """Give a Herdr send its work entry and its row in Rook's record of sends, as a T3 send gets them. The send joins
+    the agent's open entry or adds one, so work supervise finds it and decisions --work lists the send."""
+    import journal
+    local, thread, key, number = watch.local_machine(), watch.herdr_thread(machine, agent), journal.handoff_key(), None
+    try:
+        with work.changing() as data:
+            entry = work.for_send(data, f"herdr {verb}", local, thread, agent, text, key, "rook", time.time(), project)
+            number = entry["id"] if entry else None
+            if number:  # A send Herdr could not confirm is still sent: Rook watches the agent all the same.
+                work.thread_sent(data, local, thread, None, "started" if outcome == "sent" else None, time.time(), number)
+    except (work.Unreadable, OSError) as error:  # The send matters more than its entry.
+        print(f"Rook's work list is unavailable ({type(error).__name__}), so this send has no entry.", file=sys.stderr)
+    record_send(journal.intend, journal.CLIENT, key, f"herdr {verb}", local, thread, work=number, project=project,
+                description=handoff_description(text), text_digest=journal.digest(text))
+    record_send(journal.settle, journal.CLIENT, key, "landed" if outcome == "sent" else "unknown", None)
+
+
 def herdr_command(argv):
     """List, read, send to, start, or close Herdr agents, or install Herdr."""
     import herdr
@@ -2042,6 +2060,8 @@ def herdr_command(argv):
             agent = herdr.target(info)
             said = f"Started {agent} ({kind}) in {herdr.short_path(info.get('cwd'))}. "
         outcome, words, row = herdr.send(machine, agent, text)
+        if outcome in ("sent", "unknown"):
+            herdr_work(machine, agent, text, verb, outcome, Path(info.get("cwd") or args[0]).name if verb == "start" else None)
         if outcome in ("sent", "unknown") or verb == "start":  # A started agent is watched whatever its prompt did.
             if row and verb == "start":
                 row["start"] = True
@@ -2824,7 +2844,8 @@ def work_command(argv):
         try:
             with work.changing() as data:
                 entry = (work.find(data, int(args[0])) if args[0].isdigit()
-                         else work.open_for_thread(data, machine, args[0]))
+                         else work.open_for_thread(data, machine, args[0])
+                         or work.open_for_thread(data, machine, watch.herdr_thread(None, args[0])))  # A Herdr agent's name.
                 if entry is None or not work.is_open(entry):
                     leave(f"The work list has no open entry for {args[0]}. A thread just launched gets its entry "
                           "within a moment: try again, or give the entry's number.")
