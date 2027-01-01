@@ -432,6 +432,23 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			await browser.wait(synced(true));
 			await browser.escape();
 			await browser.wait("!document.querySelector('[data-theme-switcher]')");
+			// Mission Control's board fills the viewport floor seamlessly in every theme, matching Chat's base ground.
+			for (const theme of ["koi-pond", "neo", "devs"]) {
+				await call("live", { theme });
+				await browser.wait(wears(theme));
+				const seam = await browser.evaluate<{ boardBottom: number; missionBottom: number; sameFloor: boolean }>(`(() => {
+					const mission = document.querySelector("[data-pane=mission] section");
+					const chatCol = document.querySelector("[data-pane=chat] section");
+					const board = mission.querySelector("[data-section]")?.parentElement;
+					return {
+						boardBottom: Math.round(board.getBoundingClientRect().bottom),
+						missionBottom: Math.round(mission.getBoundingClientRect().bottom),
+						sameFloor: getComputedStyle(mission).backgroundColor === getComputedStyle(chatCol).backgroundColor,
+					};
+				})()`);
+				assert.ok(seam.boardBottom >= seam.missionBottom - 1, `${theme}: board stopped short (${seam.boardBottom} < ${seam.missionBottom})`);
+				assert.ok(seam.sameFloor, `${theme}: mission floor differs from chat floor`);
+			}
 			await call("live", { theme: "devs", draft: "", connected: false });
 			await browser.wait(`${wears("devs")} && document.querySelector('[data-stage-state="offline"]')`);
 

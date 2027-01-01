@@ -299,18 +299,20 @@
 
 /* The title and stage scroll away together. The filters stay above the lists. */
 .mission {
-	display: block;
+	display: flex;
+	flex-direction: column;
 	overflow-y: auto;
 	overflow-x: hidden;
 	scroll-padding-block-start: 7.5rem;
 	overscroll-behavior: contain;
 	scrollbar-width: thin;
-	background: var(--rook-surface);
+	background: var(--rook-bg);
 	--inset: max(var(--rook-gutter), (100% - var(--rook-measure)) / 2);
 }
 
 .sky {
 	position: relative;
+	flex: none;
 	isolation: isolate;
 	min-block-size: clamp(15rem, 36dvh, 25rem);
 	padding-block-end: 2.25rem;
@@ -336,7 +338,9 @@
 }
 
 [data-theme="koi-pond"] .sky {
-	background: radial-gradient(ellipse 65% 145% at 69% 38%, #286768, #104042 57%, #0a2a2e);
+	background:
+		linear-gradient(to bottom, transparent 58%, #072227cc 100%),
+		radial-gradient(ellipse 65% 145% at 69% 38%, #286768, #104042 57%, #0a2a2e);
 }
 
 [data-theme="koi-pond"] .stage {
@@ -352,7 +356,11 @@
 	background: repeating-radial-gradient(ellipse 10% 31% at var(--rook-x, 73%) var(--rook-y, 50%),
 		transparent 22%, #76d8cc14 72%, #b3fff848 86%, #082d3440 99%, transparent 115%);
 	filter: blur(4px);
-	mask-image: radial-gradient(ellipse 48% 86% at var(--rook-x, 73%) var(--rook-y, 50%), black, transparent);
+	mask-image:
+		radial-gradient(ellipse 48% 84% at var(--rook-x, 73%) var(--rook-y, 50%), black, transparent),
+		linear-gradient(to bottom, black 0%, black 72%, transparent 97%);
+	mask-composite: intersect;
+	-webkit-mask-composite: source-in;
 }
 
 [data-theme="neo"] .sky { background: radial-gradient(ellipse 68% 130% at 86% 34%, #1a1f26, var(--rook-bg)); }
@@ -363,7 +371,11 @@
 	background:
 		linear-gradient(168deg, transparent 56%, #6885a64d 66%, #92c8ff85 67%, #d9cb6a80 68%, #c53d2f66 69%, transparent 70%),
 		linear-gradient(187deg, transparent 68%, #6589c266 75%, #91cb785e 77%, #cc393d5e 79%, transparent 81%);
-	mask-image: linear-gradient(90deg, transparent 10%, black 70%);
+	mask-image:
+		linear-gradient(90deg, transparent 10%, black 70%),
+		linear-gradient(to bottom, black 0%, black 76%, transparent 98%);
+	mask-composite: intersect;
+	-webkit-mask-composite: source-in;
 	filter: blur(3px);
 }
 
@@ -411,6 +423,7 @@
 
 .shelf {
 	position: sticky;
+	flex: none;
 	inset-block-start: 0;
 	z-index: 2;
 }
@@ -586,13 +599,17 @@
 
 .board {
 	display: grid;
+	flex: 1 0 auto;
+	align-content: start;
 	grid-template-columns: minmax(0, 1fr);
 	gap: 1.25rem 5cqi;
-	padding-block: .625rem 2rem;
-	background: linear-gradient(var(--sheet), var(--rook-surface) 7rem, var(--rook-bg) 90rem);
+	padding-block: .625rem 2.5rem;
+	background: linear-gradient(
+		var(--sheet) 0,
+		color-mix(in oklab, var(--sheet) 52%, var(--rook-bg)) 10rem,
+		var(--rook-bg) 28rem
+	);
 }
-
-[data-theme="devs"] .mission { --rook-surface: #060607; }
 
 @container (inline-size >= 48rem) {
 	.board:has(.section + .section) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
