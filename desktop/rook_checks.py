@@ -5918,6 +5918,21 @@ def check_dark():
         woke = c.latest_turn
         await stream(tool("Bash", "/usr/bin/python /x/desktop/relay.py dark off"), result("Morning."))
         assert c.dark_call == woke, c.dark_call
+        # A background check-in stays calm: fired timers and owed notes wait for the next turn that is heard, and its
+        # thought and held command show nothing, reach no phone and mark no wait.
+        waits, owed, c.fired, c.dark, shown = [], [], ["Tea is ready."], None, len(states)
+        c.__dict__.update(realtime_front=None, backend_silent_turns=set(), live_clients=lambda: True,
+                          idle=lambda quiet=False: True, quiet_for_check=lambda: True, owed_lines=lambda: owed.append(1) or [],
+                          realtime_backend_queue={s: [] for s in SILENT_FRONT_SOURCES},
+                          journal_write=lambda *args: waits.append(args[0]))
+        await c.submit("Background check-in.", source="background_check",
+                       backend_waiter=asyncio.get_running_loop().create_future())
+        assert c.turn_source == "background_check" and c.pending_turns and c.fired == ["Tea is ready."], c.fired
+        assert "Tea is ready." not in sent[-1] and not owed, sent[-1]
+        await stream([{"type": "thought", "text": "Reading the thread."},
+                      {"type": "rook_held", "active": True, "turn": c.latest_turn, "tools": ["Bash"]}],
+                     result("PASS\n\nLeft it alone."))
+        assert len(states) == shown and "set_wait" not in waits and not c.pending_turns, (states[shown:], waits)
 
     async def held():
         """What dark and a hold on updates hold, and how each end gives it back."""
@@ -6588,6 +6603,7 @@ def check_dark():
     async def background():
         """Background mode: a due job queues one silent check-in, which waits until Rook stops speaking, is filed
         under its job, and times the next one from its end. A job turned off while its check-in waits is skipped."""
+        from unittest.mock import patch
         c = Companion.__new__(Companion)
         speaking, submitted, filed = [True], [], []
         c.__dict__.update(
@@ -6607,8 +6623,14 @@ def check_dark():
 
         async def submit(prompt, label, shots, source=None, turn=None, listed=None, backend_waiter=None):
             submitted.append((turn, speaking[0], source, "Background check-in" in prompt))  # The loop logs raises.
-            backend_waiter.set_result({"ok": True, "answer": "PASS\n\nLeft it alone."})
+            c.loop.call_later(0.1, backend_waiter.set_result, {"ok": True, "answer": "PASS\n\nLeft it alone."})
             return True
+        real_wait_for = asyncio.wait_for
+
+        async def hurried(waited, timeout):  # The old 180 seconds pass at once: a check-in waits for its turn's end.
+            if timeout == 180.0:
+                raise TimeoutError
+            return await real_wait_for(waited, timeout)
         c.list_read, c.store_write_async, c.submit = list_read, facts, submit
         with work.changing(STATE / "work.json") as data:
             entry = work.add(data, {"wish": "research koi food", "project": "research", "thread": "thr-bg"},
@@ -6623,10 +6645,11 @@ def check_dark():
         await asyncio.sleep(0.3)
         assert len(c.realtime_backend_queue["background_check"]) == 1 and not submitted
         speaking[0] = False
-        for _ in range(40):
-            await asyncio.sleep(0.05)
-            if submitted and not c.background_running:
-                break
+        with patch.object(asyncio, "wait_for", hurried):
+            for _ in range(40):
+                await asyncio.sleep(0.05)
+                if submitted and not c.background_running:
+                    break
         assert len(submitted) == 1 and not c.background_running, submitted
         assert submitted[0][1:] == (False, "background_check", True), submitted  # Only once Rook stopped speaking.
         assert ("handsoff_turn", journal.background_key(entry["id"]), submitted[0][0]) == filed[-1][:3], filed

@@ -6029,7 +6029,7 @@ class Companion:
         if exclusive:
             if self.pending_turns or (source in journal.CALM_SOURCES and
                                       (self.realtime_backend_queue["realtime_handoff"] or not self.idle())) or (
-                    source == "background_check" and not self.quiet_for_check()):
+                    source == "background_check" and (not self.quiet_for_check() or self.handsoff())):
                 return False
             self.end_listen_after()
             if source != "show":
@@ -6281,7 +6281,7 @@ class Companion:
             now += (f"\n{relay.words(count).capitalize()} game event{'s' if count != 1 else ''} went unspoken while "
                     "another program used the microphone.")
             self.missed_events = 0
-        if self.fired and source != "realtime_audit":
+        if self.fired and source not in journal.CALM_SOURCES:
             now += "\nTimers that went off since your last turn: " + " ".join(self.fired)
             self.fired = []
         if source in ("spoken", "typed") and (notes := getattr(self, "strike_notes", None)):  # Only he closes a wait.
@@ -6292,7 +6292,7 @@ class Companion:
         once = now[extras:].strip("\n")  # The lines below are read afresh by a turn given again.
         # After the lines a turn given again keeps: a line its stalled turn carried is owed again, not given twice.
         # A steered turn leaves them for the next new one. A new turn first compares the replaceable inputs.
-        lines_owed = self.baseline_lines(self.owed_lines()) if not steer and source != "realtime_audit" else []
+        lines_owed = self.baseline_lines(self.owed_lines()) if not steer and source not in journal.CALM_SOURCES else []
         if lines_owed:  # Rook's own heading. Each line passes as its writer left it.
             now += "\n" + relay.settings.render(
                 f"Notes for you, not from {OWNER}. {OWNER_START} has not heard them, and nobody has said them aloud. "
@@ -6562,7 +6562,7 @@ class Companion:
             audit = self.turn_source == "realtime_audit"
             calm = self.turn_source in journal.CALM_SOURCES  # Rook's silent turns show no activity and no reply.
             silent = self.turn_source in journal.SILENT_FRONT_SOURCES  # Rook's own prompts: never live on a phone.
-            if audit and kind in ("thought", "rook_held", "rook_retry"):
+            if calm and kind in ("thought", "rook_held", "rook_retry"):
                 continue
             if kind == "system" and message.get("subtype") == "init":
                 if self.t3_status != "not-running":
@@ -7290,7 +7290,7 @@ class Companion:
         if self.stamp and self.stamp["turn"] in self.pending_turns:  # Its turn ended unanswered, so it is never heard.
             self.unheard(self.stamp)
         asked = bool(self.pending_turns)
-        private_audit = asked and self.turn_source == "realtime_audit"
+        private_audit = asked and self.turn_source in journal.CALM_SOURCES
         if self.backend_silent_turns:
             self.backend_silent_turns.difference_update(self.pending_turns)
         self.pending_turns.clear()
@@ -7815,11 +7815,11 @@ class Companion:
             if self.stamp and self.stamp["turn"] in self.pending_turns:  # The cut turn is never heard.
                 self.unheard(self.stamp)
             self.latest_turn = None
+            for turn in self.pending_turns & self.backend_silent_turns:  # A check-in runs with no Realtime front too.
+                if (waiter := self.waiters.pop(turn, None)) and not waiter.done():
+                    waiter.set_result({"ok": False, "error": STOP_ANSWER})
+            self.backend_silent_turns.difference_update(self.pending_turns)
             if self.realtime_front is not None:
-                for turn in self.pending_turns & self.backend_silent_turns:
-                    if (waiter := self.waiters.pop(turn, None)) and not waiter.done():
-                        waiter.set_result({"ok": False, "error": STOP_ANSWER})
-                self.backend_silent_turns.difference_update(self.pending_turns)
                 self.front_relay_turns.difference_update(self.pending_turns)
                 self.realtime_backend_ready.set()
                 self.realtime_front.schedule_flush_deferred()
@@ -13635,8 +13635,8 @@ class Companion:
                         continue
                     if not durable:
                         queue.pop(0)
-                try:
-                    answer = await asyncio.wait_for(waiter, timeout=180.0)
+                try:  # A check-in waits for its turn's end however long it runs, so its record and checked time are kept.
+                    answer = await (waiter if source == "background_check" else asyncio.wait_for(waiter, timeout=180.0))
                 except TimeoutError:
                     self.waiters.pop(turn, None)
                     answer = {"ok": False, "error": "Rook did not answer within 180 seconds."}

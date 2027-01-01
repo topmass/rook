@@ -629,20 +629,20 @@ def check():
                                            "herdr send fixer - <<'EOF'\nCarry on.\nEOF",
                                            "herdr start ~/Code/x --kind pi 'Begin.'")] == ["allow"] * 7
     assert bash(f"{relay} herdr keys fixer y") == "ask"
-    assert [bash(f"{relay} {c}") for c in ("note gone", "ask x", "handoff -", "tell x", "darkness", "settle x", "dream",
+    assert [bash(f"{relay} {c}") for c in ("note gone", "ask x", "handoff -", "darkness", "settle x", "dream",
                                            "memory install-shared", "memory remove-shared",
                                            "handoff --work 'fix x' - <<'EOF'\nbrief\nEOF",
                                            "handoff --work --print - <<'EOF'\nbrief\nEOF")
-            ] == ["ask"] * 11
+            ] == ["ask"] * 10
     assert [bash(f"{relay} {c}") for c in ("timer list", "timer set 10m", "remember 'prefers dark mode'",
                                            "get", "set voice Hugh", "show /tmp/a.png",
                                            "media", "media status", "media pause", "media play", "media toggle",
                                            "media pause chromium",
-                                           "work list", "watch abc", "dark on", "dark off",
+                                           "work list", "watch abc", "tell x", "dark on", "dark off",
                                            "set agent claude", "set agent_model gemini-4-neon",
                                            "handoff --print --work 'fix x' --done 'y' - <<'EOF'\nbrief\nEOF",
                                            "handoff --to opus --work 'fix x' --print - <<'EOF'\nbrief\nEOF",
-                                           "handoff --to neon --print --work 'fix x' - <<'EOF'\nbrief\nEOF")] == ["allow"] * 21
+                                           "handoff --to neon --print --work 'fix x' - <<'EOF'\nbrief\nEOF")] == ["allow"] * 22
     assert bash(f"{relay} wow-data gear") == ("allow" if "wow-data " in active_relay else "ask")
     # Read-only in every form: an option that writes, runs a command or waits goes to the card.
     assert [bash(c) for c in ("git show --output=/home/x/.config/hypr/hyprland.conf HEAD", "git diff --output=/tmp/x",
