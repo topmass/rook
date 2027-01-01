@@ -446,8 +446,8 @@ def parity():
     if ticks.keys() != discovered.keys():
         failures.append("worker themes differ from the discovered manifests")
     for theme, t in ticks.items():
-        print(f"Worker tick, {theme} (shipped wasm, this machine): p50 {t['p50']} ms, p99 {t['p99']} ms (limit 6), "
-              f"max {t['max']} ms, warm-up {t['warm_ms']} ms off the page thread, {t['rows']} rows, "
+        print(f"Worker tick, {theme} (shipped wasm, this machine, each tick at its fastest of 3 runs): p50 {t['p50']} ms, "
+              f"p99 {t['p99']} ms (limit 6), max {t['max']} ms, warm-up {t['warm_ms']} ms off the page thread, {t['rows']} rows, "
               f"{t['nonfinite']} non-finite values")
         if t["p99"] >= 6 or t["nonfinite"]:
             failures.append(f"{theme} tick p99 {t['p99']} ms or non-finite rows")
