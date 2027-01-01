@@ -157,6 +157,10 @@ def check():
         want.append(" ".join([activity, *([forms] if isinstance(forms, str) else forms)]))
     have = (HERE.parent / "scripts" / "particles" / "activities.txt").read_text().splitlines()
     assert have == want, f"scripts/particles/activities.txt differs from ACTIVITY_FORMS: {set(have) ^ set(want)}"
+    roam_forms = HERE.parent / "roam-plugin" / "assets" / "forms.json"
+    if roam_forms.parent.is_dir():
+        assert roam_forms.exists() and roam_forms.read_text() == saved_text, (
+            "roam-plugin/assets/forms.json differs from phone/forms.json: run phone/forms.py")
     print("phone forms: forms.json and the engine's activities match the desktop.")
 
 
@@ -195,7 +199,11 @@ if __name__ == "__main__":
     if "--check" in sys.argv:
         sys.exit(check())
     out = HERE / "forms.json"
-    out.write_text(export())
+    text = export()
+    out.write_text(text)
+    roam_forms = HERE.parent / "roam-plugin" / "assets" / "forms.json"
+    if roam_forms.parent.is_dir():
+        roam_forms.write_text(text)
     print(f"Wrote {out} ({out.stat().st_size // 1024} KiB).")
     if "--desktop" in sys.argv:
         desktop(sys.argv[sys.argv.index("--desktop") + 1])

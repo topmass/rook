@@ -3668,6 +3668,8 @@ class Companion:
     _roam_bridge_last_seen = -math.inf
     roam_busy_mode = "steer"
     roam_theme = "devs"
+    roam_icons = {}
+    roam_planet_colors = True
     roam_focused_target = None
     roam_front = None
     roam_cursor = 1
@@ -4052,6 +4054,8 @@ class Companion:
         saved_settings = relay.read_settings()[0]
         self.roam_busy_mode = roam_mode(saved_settings)
         self.roam_theme = relay.theme_pack_in_force(saved_settings)[0]
+        self.roam_icons = relay.settings.icons_in_force(saved_settings)[0]
+        self.roam_planet_colors = relay.settings.planet_colors_in_force(saved_settings)[0] == "on"
         self.vision_sidecar = None
         self._rt_glance_task = None
         front = realtime_front.config_from_env_and_settings(args, saved_settings)
@@ -4598,9 +4602,12 @@ class Companion:
             if state != "speaking":
                 self.overlay_last.pop("paused", None)
         elif self.overlay_last:
+            activity_before = self.overlay_last.get("activity")
             for key in ("activity", "retrying", "paused"):
                 if key in fields:
                     self.overlay_last[key] = fields[key]
+            if self.overlay_last.get("activity") != activity_before:
+                self.roam_changed()
         if Companion.paired_flights(self):
             presence = {key: fields[key] for key in ("send", "activity") if key in fields}
             if presence:
@@ -9502,8 +9509,13 @@ class Companion:
         font, dust = relay.font_in_force(saved)[0], relay.light_dust_in_force(saved)[0]
         presence = session.presence_settings(saved, settings.theme_packs())
         theme_pack = presence["theme"]
-        if theme_pack != self.roam_theme:
+        theme_icons = presence["icons"]
+        planet_colors = presence["planet_colors"]
+        if (theme_pack != self.roam_theme or theme_icons != self.roam_icons
+                or planet_colors != self.roam_planet_colors):
             self.roam_theme = theme_pack
+            self.roam_icons = theme_icons
+            self.roam_planet_colors = planet_colors
             self.roam_changed()
         stage = relay.stage_in_force(saved)[0]
         was_pinned = getattr(self, "companion_screen_on", False)
@@ -9955,6 +9967,8 @@ class Companion:
                 live.update(state=state, activity=[activity] if activity else [], draft=draft)
         live["busy_mode"] = self.roam_busy_mode
         live["theme"] = self.roam_theme
+        live["icons"] = self.roam_icons
+        live["planet_colors"] = self.roam_planet_colors
         result = {"ok": True, "cursor": self.roam_cursor, "turn_cursor": turns[-1]["seq"] if turns else high,
                   "live": live, "turns": turns, "snapshot": dict(data, snapshot_at=int(time.time() * 1000)),
                   "changed": {"live": cursor != self.roam_cursor, "turns": bool(turns),

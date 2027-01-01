@@ -14174,7 +14174,19 @@ def check_journal(roam_only=False):
             assert (await c.roam_request(poll))["live"]["state"] == "transcribing"
             c.transcribing_since = None
             assert (await c.roam_request(poll))["live"]["state"] == "ready"
+            # Desktop tool activity key and theme icon choices forward cleanly for shot-for-shot Command Center forms.
+            c.pending_turns.add("user-tool")
+            c.latest_turn = "user-tool"
+            c.turn_source = "spoken"
+            c.phone._turn_origin["user-tool"] = {"client": "desktop", "source": "spoken"}
+            c.overlay_last = {"state": "thinking", "activity": "Read"}
+            live_tool = (await c.roam_request(poll))["live"]
+            assert live_tool["state"] == "thinking" and live_tool["overlay_activity"] == "Read", live_tool
+            assert isinstance(live_tool["icons"], dict) and isinstance(live_tool["planet_colors"], bool), live_tool
         finally:
+            c.pending_turns.discard("user-tool")
+            c.phone._turn_origin.pop("user-tool", None)
+            c.overlay_last = {}
             c.recording, c.transcribing_since, c.voice_id = saved_recording, saved_transcribing, saved_voice
         assert await send(1, "chat_send", text="First") == "dispatched"
         assert not c.voice_id and "Images: none." in sent[-1] and sent[-1].endswith("First")

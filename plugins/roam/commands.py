@@ -301,7 +301,8 @@ def outbound(config, stop, resend):
             live = sync["live"]
             elapsed = time.monotonic() - sent_at
             pending = live != last_live
-            immediate = force or any(live[key] != last_live[key] for key in ("state", "card", "busy_mode"))
+            immediate = force or any(live.get(key) != last_live.get(key)
+                                     for key in ("state", "card", "busy_mode", "overlay_activity", "theme", "icons", "planet_colors"))
             if immediate or elapsed >= 15 or (pending and elapsed >= 0.25):
                 request(config, "live", live)
                 last_live, sent_at, pending = live, time.monotonic(), False

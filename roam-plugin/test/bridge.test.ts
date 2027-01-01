@@ -124,6 +124,13 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 	assert.equal(server.count("chord.store.commits"), commits);
 	assert.deepEqual(bursts, ["", "Live"]);
 	listener.stop();
+	const look = { overlay_activity: "Read", icons: { "koi-pond": { thinking: "paper-orb" } }, planet_colors: false };
+	await call("live", look);
+	await until(console.live, value => value.overlay_activity === "Read", within("the stage's own fields", context));
+	assert.deepEqual(console.live.value.icons, look.icons);
+	assert.equal(console.live.value.planet_colors, false);
+	await call("live", { planet_colors: "off" }, device, 400);
+	await call("live", { overlay_activity: "", icons: {}, planet_colors: true });
 	assert.equal((await call("health")).connected, true);
 	const turn = { turn_id: "one", prompt: "Question", reply: "Answer" };
 	assert.equal((await call("turn", turn)).seq, 1);
@@ -204,6 +211,12 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			await browser.open(origin + "/w/" + store.pi + "/" + pair.workspace);
 			const input = 'textarea[aria-label="Message Rook"]';
 			await browser.wait(`document.querySelector('${input}')`);
+			// Headless Chromium draws the stage in software, which slows every click. It shows only while it is under test.
+			const showStage = (shown: boolean) => browser.evaluate(`void (rest => {
+				if (!rest.cssRules.length) document.adoptedStyleSheets.push(rest);
+				rest.replaceSync(${JSON.stringify(`[data-stage-state] { display: ${shown ? "block" : "none"} }`)});
+			})(globalThis.stageRest ??= new CSSStyleSheet())`);
+			await showStage(false);
 			const gap = () => browser.evaluate<number>(
 				"(log => log.scrollHeight - log.clientHeight - log.scrollTop)(document.querySelector('[role=log]'))");
 			// Initial load snaps straight to the newest messages at the bottom, and stays pinned across viewport resizes.
@@ -228,12 +241,16 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			assert.match(mission, /Deploy[\s\S]*Herdr[\s\S]*asking[\s\S]*remote/);
 			assert.doesNotMatch(mission, /Settled thread/);
 			assert.match(await browser.text("[data-flights-landed-toggle]"), /Recently landed \(1\)/);
+			// One lane for a flight and one for each subagent. Their light runs while Rook is connected and holds still otherwise.
+			const lanes = (play: string) => `(rows => rows.join() === "working ${play},working ${play},asking ${play}" && rows)(
+				[...document.querySelectorAll("[data-flights-active] > article > span:first-child > [data-state]")].map(each =>
+					each.dataset.state + " " + each.getAnimations({ subtree: true }).map(({ playState }) => playState).join("+")))`;
+			await browser.wait(lanes("paused"));
 			await browser.click("[data-flights-landed-toggle]");
 			await browser.wait("document.querySelector('[data-flights-landed-list]')");
 			assert.match(await browser.text("[data-flights-landed-list]"), /Settled thread[\s\S]*landed/);
 			await browser.click("[data-flights-landed-toggle]");
 			await browser.wait("!document.querySelector('[data-flights-landed-list]')");
-			assert.ok((await browser.box("[data-pane=mission] header [data-infinity-mark]")).width > 0);
 			// PRs sort by action priority (failing/conflict -> review/changes -> ready -> draft) with human age labels.
 			const prOrder = await browser.evaluate<string[]>(
 				`[...document.querySelectorAll("[data-pr-feed] [data-pull-request]")].map(el => el.querySelector("code")?.textContent?.trim() ?? "")`);
@@ -323,6 +340,9 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 
 			// The stage names what Rook is doing, and keeps its canvas from one state to the next.
 			const stage = "[data-stage-state]";
+			await showStage(true);
+			await browser.wait(`document.querySelector('[data-stage-engine="webgl2"]')`);
+			assert.ok((await browser.box("[data-pane=mission] header [data-infinity-mark]")).width > 0);
 			assert.equal(await browser.evaluate(`document.querySelector("${stage}").dataset.stageState`), "offline");
 			await browser.evaluate(`void (document.querySelector("${stage} canvas").kept = true)`);
 			for (const state of ["listening", "transcribing", "thinking", "speaking", "permission", "paused", "dark", "ready"]) {
@@ -330,6 +350,61 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 				await browser.wait(`document.querySelector('[data-stage-state="${state}"]')`);
 			}
 			assert.equal(await browser.evaluate(`document.querySelector("${stage} canvas").kept`), true);
+			await browser.wait(lanes("running"));
+
+			// The stage draws the desktop's own forms, and each state has a form of its own in each theme.
+			/** How brightly each part of the canvas is lit, as a 32 by 12 grid, read in the frame that drew it. */
+			const picture = () => browser.evaluate<number[]>(`new Promise(done => requestAnimationFrame(() => {
+				const small = new OffscreenCanvas(32, 12).getContext("2d");
+				small.drawImage(document.querySelector("${stage} canvas"), 0, 0, 32, 12);
+				done([...small.getImageData(0, 0, 32, 12).data].filter((_, i) => i % 4 === 3));
+			}))`);
+			const light = (grid: readonly number[]) => grid.reduce((sum, v) => sum + v, 0);
+			/** How much of two pictures lies in different places: 0 for the same form, 1 for two that never overlap. */
+			const apart = (a: readonly number[], b: readonly number[]) =>
+				a.reduce((sum, v, i) => sum + Math.abs(v / light(a) - b[i] / light(b)), 0) / 2;
+			for (const theme of ["devs", "koi-pond", "neo"]) {
+				const seen: [string, number[]][] = [];
+				for (const [state, overlay_activity] of [["ready", ""], ["listening", ""], ["thinking", ""], ["speaking", ""], ["thinking", "Read"]]) {
+					await call("live", { theme, state, overlay_activity });
+					await new Promise(done => setTimeout(done, state === "ready" ? 2500 : 1300));
+					const name = `${theme} ${state} ${overlay_activity}`, grid = await picture();
+					assert.ok(light(grid) > 800, `${name} drew ${light(grid)}`);
+					for (const [other, drawn] of seen) {
+						assert.ok(apart(grid, drawn) > .3, `${name} and ${other} differ by ${apart(grid, drawn)}`);
+					}
+					seen.push([name, grid]);
+				}
+			}
+			// One theme turns into the next grain by grain, so the stage is never empty on the way.
+			await call("live", { state: "ready", overlay_activity: "" });
+			const during = (async () => {
+				const lit: number[] = [];
+				for (const end = Date.now() + 3000; Date.now() < end;) lit.push(light(await picture()));
+				return lit;
+			})();
+			await call("live", { theme: "devs" });
+			const lit = await during;
+			assert.ok(Math.min(...lit) > 800, `the stage's light fell to ${Math.min(...lit)}`);
+
+			// Without WebGL 2 the same grains show on a plain canvas.
+			const { identifier } = await browser.call("Page.addScriptToEvaluateOnNewDocument", { source: `{
+				const context = HTMLCanvasElement.prototype.getContext;
+				HTMLCanvasElement.prototype.getContext = function (kind, ...more) {
+					return kind === "webgl2" ? null : context.call(this, kind, ...more);
+				};
+			}` }) as { identifier: string };
+			await browser.reload();
+			await browser.wait(`document.querySelector('[data-stage-engine="canvas2d"]')`);
+			for (const theme of ["devs", "koi-pond", "neo"]) {
+				await call("live", { theme });
+				await new Promise(done => setTimeout(done, 1500));
+				assert.ok(light(await picture()) > 400, `${theme} drew nothing on a plain canvas`);
+			}
+			await browser.call("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+			await call("live", { theme: "devs" });
+			await browser.reload();
+			await showStage(false);
 
 			// This device follows Rook's theme until the owner picks one here, and again once it syncs.
 			const wears = (theme: string) => `document.querySelector("[data-pane=mission]").closest("[data-theme]").dataset.theme === "${theme}"`;
@@ -637,6 +712,7 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			await browser.type(input, "Unsent");
 			await browser.size(PHONE);
 			await browser.reload();
+			await showStage(false);
 			await browser.wait(`document.querySelector('${input}')?.value === 'Unsent'`);
 			await browser.click("[data-pane-chip=mission] button");
 			await browser.wait('document.querySelector("[data-pane=mission]")');
@@ -679,6 +755,7 @@ it("pairs a device on a provider-free Pi and recovers durable work", async t => 
 			await browser.wait('!document.querySelector("[data-pane=chat]")');
 			await near("mission", 1);
 			await browser.reload();
+			await showStage(false);
 			const show = 'button[aria-label="Show chat"]';
 			await browser.wait(`document.querySelector('${show}')`);
 			assert.equal(await browser.evaluate('document.querySelector("[data-pane=chat]")'), null);

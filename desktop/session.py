@@ -576,9 +576,14 @@ class PhoneSession:
                  "thinking" if owner_turn else "ready")
         show_draft = raw_draft if (owner_turn or real_proactive) else ""
         activity = self.running_activity() if (owner_turn or proactive_replying) else []
+        raw_overlay_activity = (c.overlay_last.get("activity")
+                                if isinstance(getattr(c, "overlay_last", None), dict) else None)
+        overlay_activity = (str(raw_overlay_activity)
+                            if state == "thinking" and not silent and isinstance(raw_overlay_activity, str) else "")
         if silent:
             activity = [line for line in activity if line["turn"] != c.latest_turn]
-        return {"draft": show_draft, "activity": activity, "state": state, "card": card, "connected": True}
+        return {"draft": show_draft, "activity": activity, "overlay_activity": overlay_activity,
+                "state": state, "card": card, "connected": True}
 
     def publish(self, event):
         with self.lock:

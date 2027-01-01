@@ -205,6 +205,13 @@ def build():
     if missing:
         raise SystemExit(f"the wasm lacks {missing}")
     WASM_OUT.write_bytes(data)
+    roam_assets = ROOT / "roam-plugin" / "assets"
+    if roam_assets.is_dir():
+        (roam_assets / "dust-themes.wasm").write_bytes(data)
+        for name in ("koi-pond", "neo"):
+            src = ROOT / "themes" / name / "manifest.json"
+            if src.exists():
+                (roam_assets / f"{name}-manifest.json").write_bytes(src.read_bytes())
     manifest = {
         "abi": ABI, "hero_rows": 1792, "row_stride_bytes": 48, "inputs": 16, "look_rows": 51,
         "wasm": WASM_OUT.name, "wasm_bytes": len(data), "wasm_sha256": hashlib.sha256(data).hexdigest(),
@@ -247,6 +254,16 @@ def check():
     guard = (PARTICLES / "src" / "koi" / "thinking.rs").read_text()
     if '#[cfg(not(target_arch = "wasm32"))]\n    std::thread::spawn(' not in guard:
         problems.append("koi/thinking.rs lost its wasm32 guard")
+    roam_assets = ROOT / "roam-plugin" / "assets"
+    if roam_assets.is_dir():
+        roam_wasm = roam_assets / "dust-themes.wasm"
+        if not roam_wasm.exists() or roam_wasm.read_bytes() != data:
+            problems.append("roam-plugin/assets/dust-themes.wasm differs from phone/dust-themes.wasm")
+        for name in ("koi-pond", "neo"):
+            src = ROOT / "themes" / name / "manifest.json"
+            dst = roam_assets / f"{name}-manifest.json"
+            if src.exists() and (not dst.exists() or dst.read_bytes() != src.read_bytes()):
+                problems.append(f"roam-plugin/assets/{name}-manifest.json differs from themes/{name}/manifest.json")
     if problems:
         raise SystemExit("dust-themes stale: " + "; ".join(problems) + ". Run scripts/particles-web/build.py")
     print(f"dust-themes ok: ABI {ABI}, {len(data)} bytes, 0 imports, sources {manifest['source_hash'][:12]}, "

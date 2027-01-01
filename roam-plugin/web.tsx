@@ -9,11 +9,11 @@ import { useChrome } from "@earendil-works/pi-roam/v1/web/chrome";
 import {
 	applyPaneEdit, groupOf, PaneLayout, paneTree, splitPane, type Pane, type PaneId, type PaneNode,
 } from "@earendil-works/pi-roam/v1/web/layout";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { Console, Desk, Pairing, type Binding, type Live, type Mission, type OwnerEvent } from "./contract.ts";
 import { Markdown, webAddress, Written } from "./markdown.tsx";
 import { rook, RookApp } from "./plugin.ts";
-import { RookStage, type Theme } from "./stillwater.tsx";
+import { agentOf, RookStage, type Theme } from "./stillwater.tsx";
 import styles from "./rook.module.css";
 
 const messages = rook.messages({ en: { title: "Rook" } });
@@ -385,6 +385,12 @@ function countSubagents(row: Row): number {
 	return total;
 }
 
+/** What a flight's light does: it runs along the lane for work, breathes for a question and holds still once landed. */
+const lane = (row: Row) => ({
+	"data-agent": agentOf(row),
+	"data-state": !isFlightActive(row) ? "landed" : tone(prose(row.status || row.state)) === "asking" ? "asking" : "working",
+});
+
 function Flight({ row, nested, settled }: { row: Row; nested?: boolean; settled?: boolean }) {
 	const children = row.subagents ?? row.children;
 	const source = nested ? "" : flightSource(row);
@@ -396,11 +402,11 @@ function Flight({ row, nested, settled }: { row: Row; nested?: boolean; settled?
 	const subCount = nested ? 0 : countSubagents(row);
 	return <article className={nested ? styles.flight : `${styles.panel} ${styles.flight}`}
 		data-flight-card="" data-settled={settled ? "" : undefined} data-tone={tone(status)}>
-		{!nested && <span className={styles.lanes} data-agent={word(row.agent).toLowerCase()} aria-hidden="true">
-			{[row, ...subagents].map((_, i) => <i key={i} />)}
+		{!nested && <span className={styles.lanes} aria-hidden="true">
+			{[row, ...subagents].slice(0, 4).map((each, i) => <i key={i} {...lane(each)} />)}
 		</span>}
 		<div className={styles.titleRow}>
-			<strong>{title}</strong>
+			<strong>{nested && <i className={styles.pip} {...lane(row)} aria-hidden="true" />}{title}</strong>
 			{subCount > 0 && <span className={styles.badge} data-subagent-count="">
 				{subCount} {subCount === 1 ? "subagent" : "subagents"}
 			</span>}
@@ -1049,7 +1055,7 @@ const sections = [
 type Source = (typeof sections)[number]["source"];
 
 /**
- * A tab's icon. `face` parts are areas that fill when the tab is open, `ink` parts are lines on a face, and `ghost`
+ * A tab's icon. `face` parts are areas that fill in the filled drawing, `ink` parts are lines on a face, and `ghost`
  * parts show only while the icon plays.
  */
 function Glyph({ name, playing }: { name: Source | "all"; playing?: boolean }) {
@@ -1094,20 +1100,51 @@ function Glyph({ name, playing }: { name: Source | "all"; playing?: boolean }) {
 	</svg>;
 }
 
+const RAYS = [
+	["red", "1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0"],
+	["green", "0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 1 0"],
+	["blue", "0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 1 0"],
+] as const;
+
+/** A stylesheet resolves a url against its own file, so the page hands these to it. */
+const LIT: CSSProperties & Record<`--${string}`, string> = { "--lit-body": "url(#rook-lit-body)", "--lit-rim": "url(#rook-lit-rim)" };
+
+/** The gold that Devs' open tab fills with, and the filters that part Neo's moving icon into three colours of light. */
+function IconLight() {
+	return <svg className={styles.light} aria-hidden="true">
+		<linearGradient id="rook-lit-body" gradientUnits="userSpaceOnUse" x1="12" y1="2.5" x2="12" y2="21.5">
+			<stop stopColor="#17110a" /><stop offset=".42" stopColor="#26190a" />
+			<stop offset=".74" stopColor="#6e4413" /><stop offset="1" stopColor="#d98e2c" />
+		</linearGradient>
+		<linearGradient id="rook-lit-rim" gradientUnits="userSpaceOnUse" x1="12" y1="3" x2="12" y2="21">
+			<stop stopColor="#b87a29" /><stop offset="1" stopColor="#fbbd5e" />
+		</linearGradient>
+		{RAYS.map(([ray, values]) => <filter key={ray} id={`rook-ray-${ray}`} x="-60%" y="-60%" width="220%" height="220%"
+			colorInterpolationFilters="sRGB"><feColorMatrix values={values} /></filter>)}
+	</svg>;
+}
+
 /** One tab of Mission Control. Its icon plays when the pointer arrives, when the tab is pressed and when `beat` changes. */
-function Tab({ name, beat, pressed, className, onPress, children }: {
-	name: Source | "all"; beat: string | number; pressed: boolean; className: string; onPress: () => void; children: ReactNode;
+function Tab({ name, theme, beat, pressed, className, onPress, children }: {
+	name: Source | "all"; theme: Theme; beat: string | number; pressed: boolean; className: string; onPress: () => void; children: ReactNode;
 }) {
 	const [plays, setPlays] = useState(0);
+	const [moving, setMoving] = useState(false);
 	const until = useRef(0);
 	const heard = useRef(beat);
 	// A play that is under way finishes, so a press right after the pointer arrives never cuts it short.
 	const play = () => {
 		const now = performance.now();
 		if (now < until.current) return;
-		until.current = now + 850;
+		until.current = now + 950;
 		setPlays(count => count + 1);
+		setMoving(true);
 	};
+	useEffect(() => {
+		if (!moving) return;
+		const timer = setTimeout(() => setMoving(false), 950);
+		return () => clearTimeout(timer);
+	}, [moving]);
 	useEffect(() => {
 		if (heard.current === beat) return;
 		heard.current = beat;
@@ -1119,7 +1156,14 @@ function Tab({ name, beat, pressed, className, onPress, children }: {
 			play();
 			onPress();
 		}}>
-		<Glyph key={plays} name={name} playing={plays > 0} />
+		<span className={styles.art} data-moving={moving ? "" : undefined}>
+			{(theme === "neo" ? RAYS : [[]]).map(([ray], i) => <span key={i} className={styles.ray}
+				style={ray && moving ? { filter: `url(#rook-ray-${ray})` } : undefined}>
+				{[styles.thin, styles.full].map(look => <span key={look} className={look}>
+					<Glyph key={plays} name={name} playing={plays > 0} />
+				</span>)}
+			</span>)}
+		</span>
 		{children}
 	</button>;
 }
@@ -1224,8 +1268,7 @@ function MissionControl({ theme, reply, live, snapshot, settings, showChat, send
 	};
 	return <section className={`${styles.column} ${styles.mission}`}>
 		<header className={styles.sky}>
-			<RookStage theme={theme} flights={activeFlights.length} state={live.state} connected={live.connected}
-				activityCount={live.activity.length} />
+			<RookStage theme={theme} flights={activeFlights} live={live} />
 			<div className={styles.head}>
 				<h2>Mission Control</h2>
 				{live.connected && <Status tone="good">Connected</Status>}
@@ -1240,13 +1283,14 @@ function MissionControl({ theme, reply, live, snapshot, settings, showChat, send
 		</header>
 		<div className={styles.shelf}>
 			{theme === "devs" && <Surface theme={theme} />}
-			<div className={styles.strip} role="group" aria-label="Show in Mission Control">
-				<Tab name="all" beat={Object.values(counts).join()} className={styles.all} pressed={shown === "all"}
+			<IconLight />
+			<div className={styles.strip} style={LIT} role="group" aria-label="Show in Mission Control">
+				<Tab name="all" theme={theme} beat={Object.values(counts).join()} className={styles.all} pressed={shown === "all"}
 					onPress={() => setShown("all")}>
 					{theme !== "devs" && shown === "all" && <Surface theme={theme} />}All
 				</Tab>
-				{sections.map(({ source, title }) => <Tab key={source} name={source} beat={counts[source]} className={styles.metric}
-					pressed={shown === source} onPress={() => setShown(shown === source ? "all" : source)}>
+				{sections.map(({ source, title }) => <Tab key={source} name={source} theme={theme} beat={counts[source]}
+					className={styles.metric} pressed={shown === source} onPress={() => setShown(shown === source ? "all" : source)}>
 					{theme !== "devs" && shown === source && <Surface theme={theme} />}
 					<b>{counts[source]}</b>
 					{" "}<span className={styles.label}>{title}</span>
@@ -1674,7 +1718,8 @@ function DeskView({ pair, held, settings, theme, bare }: {
 		</section>,
 	});
 	const shown = panes.some(({ pane }) => pane === active) ? active : folded ? mission : chat;
-	return <div className={`${styles.theme} ${styles.app}`} data-theme={theme} data-bare={bare ? "" : undefined}>
+	return <div className={`${styles.theme} ${styles.app}`} data-theme={theme} data-bare={bare ? "" : undefined}
+		data-connected={live.connected ? "" : undefined} data-colors={live.planet_colors !== false ? "" : undefined}>
 		<ErrorLine text={action.error} />
 		<PaneLayout panes={panes} tree={trees[arrangement]} focused={shown}
 			onFocus={setActive} onClose={() => {}}

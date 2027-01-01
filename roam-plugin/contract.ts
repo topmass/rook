@@ -23,7 +23,7 @@ export const Live = obj({
 	draft: str(), activity: arr(union([str(), Fields])),
 	state: oneOf("ready", "listening", "transcribing", "thinking", "speaking", "permission", "dark", "paused"),
 	card: union([Fields, nul()]), connected: bool(), last_seen_at: int(), busy_mode: str(),
-	theme: opt(str()),
+	theme: opt(str()), overlay_activity: opt(str()), icons: opt(Fields), planet_colors: opt(bool()),
 });
 export type Live = Static<typeof Live>;
 export type MissionPr = Static<typeof Fields> & {

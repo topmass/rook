@@ -62,6 +62,10 @@ Use Unix milliseconds for timestamps. The owner-only Console object exposes live
 - POST live accepts partial updates with draft (text), activity (strings or objects), state, card, connected and busy_mode.
   States are ready, listening, transcribing, thinking, speaking, permission, dark and paused.
   A card carries id, question and optional desk. Clear it with null.
+  The stage also follows theme (devs, koi-pond or neo), overlay_activity, icons and planet_colors.
+  overlay_activity names the tool in use, such as Read, and is empty when there is none.
+  icons holds the owner's choices by theme and state, as in {"koi-pond":{"thinking":"paper-orb"}}.
+  planet_colors false keeps every flight in the theme's own colour.
   Each update sets last_seen_at and defaults connected to true. Send an empty object as a heartbeat within 30 seconds.
   Silence marks Rook disconnected. A restart clears live state. Resend current state on reconnect.
 - POST turn takes {turn_id, prompt, reply}. The bridge keeps the complete object, including additional fields.
