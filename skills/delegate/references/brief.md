@@ -52,9 +52,9 @@ For a thread on this machine, use this paragraph, with the command copied from S
 
 ```text
 When you finish, and whenever you need ⟦owner⟧ to decide or answer something, tell Rook. Start with a one-sentence headline anyone would follow, with no jargon. For finished work, follow it with a short summary that stands on its own: what you did and found, what changed and where, what you verified, what you decided and why, and what is left. Give Rook enough to answer later questions about this work without reading your thread, in at most 5,500 characters. A progress note or a question needs only the headline and the ask. Rook speaks a short version of it. Name the work in plain words and never write a work number in anything you tell Rook. Say what ⟦owner⟧ has to do, if anything:
-/usr/bin/python <the relay.py path from SKILL.md> tell "<the headline and summary, then the proof lines>"
+⟦python⟧ <the relay.py path from SKILL.md> tell "<the headline and summary, then the proof lines>"
 Write plain sentences, with no markdown or code blocks. File, function and branch names are fine. If the command fails, Rook is not running. Carry on without it.
-Keep your entry on Rook's list current, with the name on the brief's first line in single quotes: run /usr/bin/python <the relay.py path from SKILL.md> work update '<the name>' --state running when you start, work update '<the name>' --state done --commit <hash> just before you tell Rook it is finished, and work update '<the name>' --state live --try "<what ⟦owner⟧ should try>" once it is in use.
+Keep your entry on Rook's list current, with the name on the brief's first line in single quotes: run ⟦python⟧ <the relay.py path from SKILL.md> work update '<the name>' --state running when you start, work update '<the name>' --state done --commit <hash> just before you tell Rook it is finished, and work update '<the name>' --state live --try "<what ⟦owner⟧ should try>" once it is in use.
 <Proof lines>
 ```
 

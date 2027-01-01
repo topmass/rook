@@ -13,7 +13,7 @@ Use this skill whenever you explain an architecture, data flow, lifecycle, compa
 - **When ⟦owner⟧ asks to customize how you draw** (colors, card layout, minimalism vs. detail, icon style, fill texture, or slide structure):
   1. Never edit Rook's own repository files.
   2. Create or update `$XDG_CONFIG_HOME/rook/skills/draw/SKILL.md` (default `~/.config/rook/skills/draw/SKILL.md`) starting from this skill and applying ⟦his⟧ requested style edits. Keep the YAML front matter (`name: draw` and `description`) and keep the `draft_slide` visual-verification loop.
-  3. Run `/usr/bin/python ${CLAUDE_SKILL_DIR}/../../desktop/relay.py refresh` so the updated skill is live immediately with no restart.
+  3. Run `⟦python⟧ ${CLAUDE_SKILL_DIR}/../../desktop/relay.py refresh` so the updated skill is live immediately with no restart.
   4. Tell ⟦owner⟧ ⟦his⟧ drawing style is saved and ready.
 
 ---

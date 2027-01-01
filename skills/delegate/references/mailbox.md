@@ -1,10 +1,10 @@
 # The mailbox
 
-Rook's mailbox keeps everything that needs ⟦owner⟧ until it is settled, across tangents and restarts. Code records each item as soon as Rook learns of it. Items are thread questions, report decisions, and finishes that a focus lock holds. Code also records when ⟦owner⟧ heard an item, closes reminders once spoken, and records when T3 took ⟦his⟧ answer. You close the rest. Every command below starts with `/usr/bin/python ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py mailbox`.
+Rook's mailbox keeps everything that needs ⟦owner⟧ until it is settled, across tangents and restarts. Code records each item as soon as Rook learns of it. Items are thread questions, report decisions, and finishes that a focus lock holds. Code also records when ⟦owner⟧ heard an item, closes reminders once spoken, and records when T3 took ⟦his⟧ answer. You close the rest. Every command below starts with `⟦python⟧ ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py mailbox`.
 
 ## "What needs me?"
 
-Answer from the mailbox list in this turn. Every turn carries it whole, and the newest one is current. Lead with what needs ⟦owner⟧ now, then what is marked later. For what is in flight, run `/usr/bin/python ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py status`. Run `list --sync` only when ⟦owner⟧ asks for a fresh check. Never read a mailbox id aloud, and use bracketed ids for commands only. Run `show ID` when ⟦verb:he wants|they want⟧ the whole item. Read the thread only when ⟦verb:he asks|they ask⟧ to dig deeper.
+Answer from the mailbox list in this turn. Every turn carries it whole, and the newest one is current. Lead with what needs ⟦owner⟧ now, then what is marked later. For what is in flight, run `⟦python⟧ ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py status`. Run `list --sync` only when ⟦owner⟧ asks for a fresh check. Never read a mailbox id aloud, and use bracketed ids for commands only. Run `show ID` when ⟦verb:he wants|they want⟧ the whole item. Read the thread only when ⟦verb:he asks|they ask⟧ to dig deeper.
 
 ## A choice that is not on the list
 

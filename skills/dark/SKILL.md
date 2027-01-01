@@ -1,12 +1,12 @@
 ---
 name: dark
 description: "Turn Rook dark, as if ⟦owner⟧ turned it off for a while, hold updates without going dark, and bring it back online. While dark, the swarm is gone, Rook takes no screenshots, and every message waits until Rook comes back. Use when ⟦owner⟧ asks Rook to go dark or quiet, to stay dark longer, to wake up or come back online, to hold or release updates, such as \"go dark for an hour\", \"go quiet until three\", \"stay dark for another hour\", \"wake up\", \"good morning, I'm up\", \"come back online\", \"hold updates for half an hour\", \"release updates\", \"what came in\", \"are you dark\" or \"I'm going to bed, keep things moving\"."
-allowed-tools: Bash(/usr/bin/python ${CLAUDE_SKILL_DIR}/../../desktop/relay.py dark *), Bash(/usr/bin/python ${CLAUDE_SKILL_DIR}/../../desktop/relay.py decisions*)
+allowed-tools: Bash(⟦python⟧ ${CLAUDE_SKILL_DIR}/../../desktop/relay.py dark *), Bash(⟦python⟧ ${CLAUDE_SKILL_DIR}/../../desktop/relay.py decisions*)
 ---
 
 # Going dark
 
-The relay script is `${CLAUDE_SKILL_DIR}/../../desktop/relay.py`. Run it with `/usr/bin/python`.
+The relay script is `${CLAUDE_SKILL_DIR}/../../desktop/relay.py`. Run it with `⟦python⟧`.
 
 | ⟦Owner⟧ says | Run |
 |---|---|

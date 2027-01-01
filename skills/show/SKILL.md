@@ -1,12 +1,12 @@
 ---
 name: show
 description: "Show ⟦owner⟧ a picture or animation in Rook's media viewer, or open a video in the system default media player. Use when ⟦owner⟧ asks to see an image, a render, a screenshot, a chart, or a video clip, from this machine or from another one, or when a thread's message hands you media meant for ⟦him⟧, such as \"show me\", \"let me see it\", \"pull up that image\", \"play the clip\", \"grab the picture from Fable\" or \"close the picture\"."
-allowed-tools: Bash(/usr/bin/python ${CLAUDE_SKILL_DIR}/../../desktop/relay.py show *)
+allowed-tools: Bash(⟦python⟧ ${CLAUDE_SKILL_DIR}/../../desktop/relay.py show *)
 ---
 
 # Showing media
 
-The relay script is `${CLAUDE_SKILL_DIR}/../../desktop/relay.py`. Run it with `/usr/bin/python`.
+The relay script is `${CLAUDE_SKILL_DIR}/../../desktop/relay.py`. Run it with `⟦python⟧`.
 
 - `relay.py show /full/path/file.png --title "A few words"` shows a picture or animated GIF/WebP in Rook's media viewer.
 - `relay.py show /full/path/file.mp4 --title "A few words"` opens a video in the system default media player. On Omarchy/Hyprland it opens tiled on the focused monitor without taking focus, never floating over a game or taking its keys, while videos ⟦owner⟧ opens keep their own float rule, and playback stays open at the end so ⟦owner⟧ can scrub or replay it. During a turn, Rook holds the player launch until your short spoken intro finishes so you never talk over the video.

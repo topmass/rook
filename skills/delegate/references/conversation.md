@@ -69,7 +69,7 @@ Read the thread. A thread on another machine ends finished work with a paragraph
 
 ## "What's running?"
 
-Run `/usr/bin/python ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py threads` first. It answers at once from Rook's roster, with each thread's status as of its last change. Your own calls update it at once. Other changes take up to five minutes on another machine and up to twenty on this one. Call `t3_thread_list` only for a machine it does not cover, or when ⟦owner⟧ needs the status this minute: on each machine ⟦owner⟧ asked about, every machine when ⟦he⟧ named none, in one turn. Pass `allProjects: true`, `includeSubagents: false`, `statuses: ["preparing", "queued", "starting", "running", "waiting"]`, and `limit: 15`. Leave out waiting threads whose only background task watches a pull request. Name each thread by project and title, and say what each does in a few words. Name its machine aloud only if two machines share the project or ⟦owner⟧ asks (keep machines in the written part). When nothing runs, say so. A "quiet since" mark means a thread showed nothing new for 40 minutes. Mention it only when ⟦owner⟧ asks what runs.
+Run `⟦python⟧ ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py threads` first. It answers at once from Rook's roster, with each thread's status as of its last change. Your own calls update it at once. Other changes take up to five minutes on another machine and up to twenty on this one. Call `t3_thread_list` only for a machine it does not cover, or when ⟦owner⟧ needs the status this minute: on each machine ⟦owner⟧ asked about, every machine when ⟦he⟧ named none, in one turn. Pass `allProjects: true`, `includeSubagents: false`, `statuses: ["preparing", "queued", "starting", "running", "waiting"]`, and `limit: 15`. Leave out waiting threads whose only background task watches a pull request. Name each thread by project and title, and say what each does in a few words. Name its machine aloud only if two machines share the project or ⟦owner⟧ asks (keep machines in the written part). When nothing runs, say so. A "quiet since" mark means a thread showed nothing new for 40 minutes. Mention it only when ⟦owner⟧ asks what runs.
 
 ## "What needs me?"
 
@@ -97,7 +97,7 @@ The interrupt stops the running turn only. It drops messages that were steered i
 "Close it out" and "settle it" mean ⟦owner⟧ is done with a thread or Herdr agent. Closing out keeps its history.
 
 - **A T3 thread:** call `t3_thread_organize` with `action: "settle"`, its `threadId`, and the `environmentId` of its machine.
-- **A Herdr agent:** run `/usr/bin/python ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py herdr close AGENT [--machine NAME]`. It refuses an agent that is working, blocked, or waiting at a dialog. Tell ⟦owner⟧ why. Pass `--force` only when ⟦verb:he asks|they ask⟧ you to stop or kill that agent. The herdr skill has the details.
+- **A Herdr agent:** run `⟦python⟧ ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py herdr close AGENT [--machine NAME]`. It refuses an agent that is working, blocked, or waiting at a dialog. Tell ⟦owner⟧ why. Pass `--force` only when ⟦verb:he asks|they ask⟧ you to stop or kill that agent. The herdr skill has the details.
 - Never close out your own build thread.
 - Confirm the close-out, for example, "Closed out the Acme Demo thread."
 
@@ -106,7 +106,7 @@ The interrupt stops the running turn only. It drops messages that were steered i
 The merge often runs in the project's main thread, while ⟦owner⟧ means to close the feature thread.
 
 1. Send the merge as pull-requests.md says.
-2. In the same turn, save the close-out on the merge's work entry with `/usr/bin/python ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py work close-after-merge MERGE_THREAD TARGET [--machine NAME] [--merge-machine NAME]`. MERGE_THREAD is the thread you sent the merge to, on `--merge-machine`. TARGET is the thread to close, as its T3 thread id or `herdr:[MACHINE/]AGENT`, on `--machine`.
+2. In the same turn, save the close-out on the merge's work entry with `⟦python⟧ ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py work close-after-merge MERGE_THREAD TARGET [--machine NAME] [--merge-machine NAME]`. MERGE_THREAD is the thread you sent the merge to, on `--merge-machine`. TARGET is the thread to close, as its T3 thread id or `herdr:[MACHINE/]AGENT`, on `--machine`.
 3. The entry's work line then says "Pending close-out" in reports, in updates, and after a restart.
 4. When the merge thread reports, check that it merged into the branch ⟦owner⟧ asked for. Then close out the target as above, and clear the close-out with `relay.py work close-after-merge ID none`.
 5. When the merge fails or stalls, leave the target open, keep the close-out, and tell ⟦owner⟧ why.

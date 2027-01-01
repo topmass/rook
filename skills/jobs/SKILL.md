@@ -1,12 +1,12 @@
 ---
 name: jobs
 description: "Watch something for ⟦owner⟧ with a job: a small script that Rook runs and that tells Rook when its thing happens. Use when ⟦owner⟧ asks to be told when something happens, such as \"tell me when CI goes green\", \"let me know when the render finishes\" or \"watch this file\", to list, pause, resume or remove a job, or to repair a job that failed."
-allowed-tools: Bash(/usr/bin/python ${CLAUDE_SKILL_DIR}/../../desktop/relay.py job *)
+allowed-tools: Bash(⟦python⟧ ${CLAUDE_SKILL_DIR}/../../desktop/relay.py job *)
 ---
 
 # Watch jobs
 
-The relay script is `${CLAUDE_SKILL_DIR}/../../desktop/relay.py`. Run it with `/usr/bin/python`.
+The relay script is `${CLAUDE_SKILL_DIR}/../../desktop/relay.py`. Run it with `⟦python⟧`.
 
 A job is a shell script that Rook runs until it exits 0. It keeps running through a restart and while Rook is dark. Use a job only for something that takes a while. For a time of day, use a timer.
 

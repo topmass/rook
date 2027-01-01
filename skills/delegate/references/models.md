@@ -4,7 +4,7 @@
 
 ## Looking a model up
 
-Your context already carries the **Live T3 model table** (reconciled automatically from the connected T3 server(s) and `models.toml`, and refreshed mid-session whenever T3 updates or adds models). **Trust the injected table directly** for `t3_thread_launch`: copy the exact `modelSelection` JSON for the role or family + effort in one shot with zero lookup calls. `relay.py` here is `/usr/bin/python ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py`.
+Your context already carries the **Live T3 model table** (reconciled automatically from the connected T3 server(s) and `models.toml`, and refreshed mid-session whenever T3 updates or adds models). **Trust the injected table directly** for `t3_thread_launch`: copy the exact `modelSelection` JSON for the role or family + effort in one shot with zero lookup calls. `relay.py` here is `⟦python⟧ ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py`.
 
 - **For a launch,** copy `modelSelection` straight from the injected Live T3 model table. Only run `relay.py models pick <role|family[:effort]>` (or pass `--role` to `relay.py work add`) if a requested model/version is missing from the injected table or you need Herdr / `t3` CLI flags.
 - **A family name,** such as Sol or Fable, means the newest live version in the injected table. When ⟦owner⟧ names an exact version, such as "six point one Sol" or "Fable five one", use that exact slug if it appears in the injected `Live T3 models` line (or substitute that version into the family's slug, e.g. `gpt-6.1-sol` or `claude-fable-5-1`).

@@ -13,7 +13,7 @@
 
 Use the same command on every machine. It runs `t3 project add` on the machine itself, so it works where the T3 tools may not change projects. It also creates the folder and the repository, and it is safe to run again for a project that already exists.
 
-`/usr/bin/python ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py project new <name> --machine <machine> [--git]`
+`⟦python⟧ ${CLAUDE_PLUGIN_ROOT}/../desktop/relay.py project new <name> --machine <machine> [--git]`
 
 Copy the path exactly as SKILL.md shows it. Pass `--path <folder>` only when ⟦owner⟧ names a different folder. The default is `<projects folder>/<name>` on that machine.
 
