@@ -58,6 +58,13 @@ CHUNK_SECONDS = 0.32  # 4 codec steps per chunk, as on the remote server.
 MAX_TEXT = 2000
 TEMPERATURE = {"default": 0.9, "min": 0.5, "max": 1.2}  # The same limits as the remote server.
 CLIP_FADE_MS = 30
+# Qwen3-TTS sampling on every engine (2027-01-01). The model often picks its end code while the last sound is still
+# loud, and the causal codec decoder cannot add the release, so the last syllable stops short ("remind" for
+# "reminder"). One more frame after the first end code lets the talker finish the sound. mlx-audio also forces a 1.5
+# repetition penalty on cloned voices, which doubles those cuts, so Rook uses the model's own 1.05. qwentts.cpp
+# samples natively: it gets the penalty but not the hold.
+QWEN_REPETITION_PENALTY = 1.05
+QWEN_END_HOLD_FRAMES = 1
 # Cap MLX's reusable Metal buffer pool on Mac so buffers stay warm between sentences without growing unbounded.
 MLX_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
 # The user's own voices: <name>.wav or <name>/ref.wav (or .mp3) in custom_voice_dir(), each with an optional .txt of
@@ -288,6 +295,36 @@ def _cache_speaker_embeddings(model, refs):
     model.extract_speaker_embedding = cached
 
 
+def _hold_the_end(model):
+    """Give an mlx-audio Qwen3-TTS talker QWEN_REPETITION_PENALTY, and QWEN_END_HOLD_FRAMES more frames after its
+    first end code, drawn with the end code masked."""
+    sample = getattr(model, "_sample_token", None)
+    eos = getattr(getattr(getattr(model, "config", None), "talker_config", None), "codec_eos_token_id", None)
+    if not callable(sample) or not isinstance(eos, int):
+        return
+    left = [None]  # Frames still to make after this take's first end code, or None before it.
+
+    def talker_sample(logits, *args, suppress_tokens=None, **kw):
+        if suppress_tokens is None or args:  # The code predictor's other codebooks.
+            return sample(logits, *args, suppress_tokens=suppress_tokens, **kw)
+        kw["repetition_penalty"] = QWEN_REPETITION_PENALTY
+        if not kw.get("generated_tokens"):  # A take's first frame.
+            left[0] = None
+        if left[0] == 0:
+            import mlx.core as mx
+            tok = sample(logits, suppress_tokens=suppress_tokens, **kw)
+            return mx.full(tok.shape, eos, dtype=tok.dtype)
+        if left[0] is None:
+            tok = sample(logits, suppress_tokens=suppress_tokens, **kw)
+            if int(tok[0, 0]) != eos or QWEN_END_HOLD_FRAMES < 1:
+                return tok
+            left[0] = QWEN_END_HOLD_FRAMES
+        left[0] -= 1
+        return sample(logits, suppress_tokens=[*suppress_tokens, eos], **kw)
+
+    model._sample_token = talker_sample
+
+
 def max_audio_seconds(text):
     """Per-request audio safety ceiling (>2x normal English TTS speed plus 6 s cushion) for missed EOS."""
     return max(8.0, len(text) / 8.0 + 6.0)
@@ -340,6 +377,7 @@ class Engine:
             _configure_mlx_cache()
             model = load_model(model_path())
             _cache_speaker_embeddings(model, refs)
+            _hold_the_end(model)
         else:
             model = load_ggml()
         if not isinstance(voice, str) or voice not in VOICES:
@@ -390,7 +428,8 @@ class Engine:
             codes = {"ref_codes": ref.ref_codes, "ref_text": words} if words else {}  # No words: the embedding alone.
             yield from bounded(audio for audio, _ in model.stream(
                 text=req["text"], lang=req["language"].lower(), ref_spk_emb=ref.ref_spk_emb,
-                temperature=req["temperature"], codec_chunk_sec=CHUNK_SECONDS, **codes))
+                temperature=req["temperature"], repetition_penalty=QWEN_REPETITION_PENALTY,
+                codec_chunk_sec=CHUNK_SECONDS, **codes))
             return
         with _keep_metal_cache():  # With ref_text None, mlx-audio clones from the speaker embedding alone.
             yield from bounded(result.audio for result in model.generate(
@@ -562,6 +601,30 @@ class Handler(BaseHTTPRequestHandler):
 
 
 PINNED = Path(__file__).resolve().parent.parent / "install/medium-voice-model-8bit.json"
+
+
+def check_end_hold():
+    """The talker makes QWEN_END_HOLD_FRAMES frames past its first end code, then ends, at the model's penalty."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    eos, picks, calls = 7, [], []
+
+    def sample(logits, suppress_tokens=None, **kw):
+        calls.append((suppress_tokens, kw.get("repetition_penalty")))
+        return np.array([[eos if suppress_tokens is not None and eos not in suppress_tokens and picks.pop(0) else 3]])
+
+    talker = SimpleNamespace(codec_eos_token_id=eos)
+    model = SimpleNamespace(_sample_token=sample, config=SimpleNamespace(talker_config=talker))
+    _hold_the_end(model)
+    fake_mx = SimpleNamespace(full=np.full)
+    with patch.dict(sys.modules, {"mlx": SimpleNamespace(core=fake_mx), "mlx.core": fake_mx}):
+        for _ in range(2):  # The second take starts fresh.
+            picks[:] = [False, False, True, False]
+            made = [int(model._sample_token(None, suppress_tokens=[9], repetition_penalty=1.5,
+                                            generated_tokens=list(range(step)) or None)[0, 0]) for step in range(4)]
+            assert made == [3, 3, 3, eos], made  # The end code on frame 2 became a hold frame, and frame 3 ends.
+        assert calls[2] == ([9], 1.05) and calls[3] == ([9, eos], 1.05), calls
+        assert int(model._sample_token(None, temperature=0.9)[0, 0]) == 3 and calls[-1] == (None, None)
 
 
 def check_load():
@@ -765,6 +828,7 @@ def model_problem(folder, drop=False):
 if __name__ == "__main__":
     if sys.argv[1:] == ["--check"]:
         desk.refuse_real_state()
+        check_end_hold()
         check_load()
     elif sys.argv[1:] == ["--download"]:
         folder = model_path(download=True)
