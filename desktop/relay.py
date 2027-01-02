@@ -2832,20 +2832,28 @@ def work_command(argv):
                "Nothing is open on the work list."))
         return
     if command == "supervise":
+        import herdr
         usage = "Usage: relay.py work supervise ID|THREAD [--machine NAME] [--every DURATION|off]"
         machine, every = take_option(args, "--machine"), take_option(args, "--every", str(work.CHECK_EVERY // 60) + "m")
         if len(args) != 1 or args[0].startswith("--"):
             leave(usage)
-        if machine and machine not in watch.machines():
+        if machine and machine not in watch.machines() and machine not in herdr.machines():
             leave(no_machine_error(machine))
         seconds = 0 if every.lower() == "off" else _parse_mailbox_duration(every)
         if seconds is None:
             leave(f"{every!r} is not a duration. Use one such as 10m or 1h, or off.")
+        target, local = args[0], watch.local_machine()
+        remote = machine if machine != local else None  # Herdr stores the remote machine in the local thread id.
         try:
             with work.changing() as data:
-                entry = (work.find(data, int(args[0])) if args[0].isdigit()
-                         else work.open_for_thread(data, machine, args[0])
-                         or work.open_for_thread(data, machine, watch.herdr_thread(None, args[0])))  # A Herdr agent's name.
+                if target.isdigit():
+                    entry = work.find(data, int(target))
+                elif target.startswith(watch.HERDR):
+                    where, _ = watch.herdr_target(target)
+                    entry = work.open_for_thread(data, local, target) if not remote or where == remote else None
+                else:
+                    entry = (work.open_for_thread(data, machine, target)
+                             or work.open_for_thread(data, local, watch.herdr_thread(remote, target)))
                 if entry is None or not work.is_open(entry):
                     leave(f"The work list has no open entry for {args[0]}. A thread just launched gets its entry "
                           "within a moment: try again, or give the entry's number.")

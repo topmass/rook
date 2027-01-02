@@ -2458,6 +2458,16 @@ def check_herdr():
         code, out = run("work", "supervise", "agy-live")
         assert code == 0 and work.find(work.load(base / "state/rook/work.json"), live[0]["id"])["check_every"] == \
             work.CHECK_EVERY, out
+        # A machine saved only in Herdr can have an agent with the same name as a local one.
+        fake(machines={"nimbus": {"agy-live": agent("agy-live", "idle", kind="agy")}}, saved=[{"label": "nimbus"}])
+        code, out = run("herdr", "send", "agy-live", "--machine", "nimbus", "Begin.")
+        assert code == 0, out
+        for target, every, seconds in (("agy-live", "10m", 600), ("herdr:nimbus/agy-live", "off", None)):
+            code, out = run("work", "supervise", target, "--machine", "nimbus", "--every", every)
+            assert code == 0, out
+            data = work.load(base / "state/rook/work.json")
+            assert work.open_for_thread(data, here, "herdr:nimbus/agy-live").get("check_every") == seconds, out
+            assert work.find(data, live[0]["id"])["check_every"] == work.CHECK_EVERY, out
 
         # Screens as Claude Code and Codex draw them: blank padding above the bottom box, and dialogs Herdr reads as idle.
         pad = "\n" * 40
