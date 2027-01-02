@@ -17580,7 +17580,7 @@ class Companion:
                 self.inbox.promote(ahead)
                 self.inbox.promote(lambda e: media.is_urgent(e[1][0], e[1][1], e[1][2:]))
                 continue
-            if keep == "yield_timer":  # A due task timer arrived while a non-timer waited on an unknown mic read.
+            if keep == "yield_timer":  # A task timer can go ahead of a held report or an unknown mic read.
                 self.inbox.requeue_first([(arrived, item)])
                 self.inbox.promote(lambda e: e[1][0] == "timer")
                 continue
@@ -17594,13 +17594,15 @@ class Companion:
                     self.held_timers.pop((arrived, text), None)
                 self.inbox.done(arrived, event, text)
 
-    def reach(self, locked):
+    def reach(self, locked, event=None):
         """Where Rook can reach the owner now for an unprompted turn: "desk", "phone", or None, so the turn waits.
-        The one presence-routing seam. The desk comes first while the owner is there (matt_here). Else a paired phone
-        reachable via open SSE, Web Push, or an active phone session takes it so a locked or idle desk stays quiet.
+        The desk comes first while the owner is there (matt_here). A morning report waits for their return.
+        Other updates can reach a paired phone via open SSE, Web Push, or an active phone session.
         Later sources, such as room sensors and speakers, belong here too."""
         if self.matt_here(locked):
             return "desk"
+        if self.morning_ids and event in ("back", "startup"):
+            return None
         if self._phone_can_deliver_away():
             return "phone"
         return None
@@ -17695,7 +17697,7 @@ class Companion:
                     # once a second here, while the turn waits; the check at the hand-over below reads it again.
                     if probed_at is None or time.monotonic() - probed_at >= 1:
                         probed_at, locked = time.monotonic(), await self.screen_locked()
-                    facts["away"] = self.hold_seen["away"] = self.reach(locked) is None
+                    facts["away"] = self.hold_seen["away"] = self.reach(locked, event) is None
                 if clear() and held_since is not None:
                     held += time.monotonic() - held_since
                     held_since, self.holding, self.back_at = None, False, time.time()
@@ -17747,6 +17749,9 @@ class Companion:
                         self.held_note = None
                     return "dark"
                 if reason == "away":
+                    if (event in ("back", "startup") and self.morning_ids
+                            and self.inbox.has_urgent(lambda e: e[1][0] == "timer") and self._phone_can_deliver_away()):
+                        return "yield_timer"
                     if held_since is None:
                         held_since = time.monotonic()
                         if not self.holding:
@@ -17821,7 +17826,7 @@ class Companion:
                 async with self.turn_lock:  # Held from the last checks to the submit, so no other turn slips in.
                     await self.ensure_agent()
                     probed_at, locked = time.monotonic(), await self.screen_locked()
-                    self.reach_next = self.reach(locked)  # The submit under this lock takes it.
+                    self.reach_next = self.reach(locked, event)  # The submit under this lock takes it.
                     if delivery(event, urgent, **self.dark_states(), away=self.reach_next is None,
                                 busy=bool(self.busy_with(quiet=True)), gap=bool(self.speech_gap()))[0] != "deliver":
                         aborted = True  # Something changed meanwhile: the next pass tries again.

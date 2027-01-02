@@ -672,6 +672,13 @@ class PhoneSessionProximityTests(unittest.TestCase):
             self.assertTrue(comp._away_routed_proactive())
             self.assertEqual(ps._event_route("t-watch-sse", "request"), "phone")
 
+        # A morning report waits for the desk, including after a restart. A due timer can still reach the phone.
+        comp.morning_ids = frozenset({1})
+        self.assertIsNone(comp.reach(True, "back"))
+        self.assertIsNone(comp.reach(False, "startup"))
+        self.assertEqual(comp.reach(True, "timer"), "phone")
+        comp.morning_ids = frozenset()
+
         # 3. Native iOS briefly drops SSE in background during an active phone session (no Web Push sub):
         # proactive updates still deliver for SSE reconnect replay and keep desktop speakers muted.
         ps.server = types.SimpleNamespace(_streams_by_device={})
