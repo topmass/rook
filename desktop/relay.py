@@ -2832,12 +2832,11 @@ def work_command(argv):
                "Nothing is open on the work list."))
         return
     if command == "supervise":
-        import herdr
         usage = "Usage: relay.py work supervise ID|THREAD [--machine NAME] [--every DURATION|off]"
         machine, every = take_option(args, "--machine"), take_option(args, "--every", str(work.CHECK_EVERY // 60) + "m")
         if len(args) != 1 or args[0].startswith("--"):
             leave(usage)
-        if machine and machine not in watch.machines() and machine not in herdr.machines():
+        if machine and machine not in watch.machines() and machine not in watch.herdr.machines():
             leave(no_machine_error(machine))
         seconds = 0 if every.lower() == "off" else _parse_mailbox_duration(every)
         if seconds is None:
